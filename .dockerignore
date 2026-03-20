@@ -1,0 +1,81 @@
+# Version control
+.git
+.gitignore
+
+# Python artifacts
+__pycache__
+*.py[cod]
+*.egg-info
+.venv
+venv
+
+# IDE / editor / AI agent configs
+.vscode
+.idea
+.cursor
+.cursorrules
+.cursorignore
+.claude
+.codex
+.gemini
+.copilot
+.windsurf
+.windsurfrules
+.cline
+.clinerules
+.roomodes
+.aider*
+.amazonq
+.qdeveloper
+*.swp
+*.swo
+*~
+
+# Environment and config (secrets)
+.env
+.env.local
+.cogtrix.json
+.cogtrix.yaml
+
+# Runtime data
+data/
+*.log
+*.db
+*.sqlite
+*.faiss
+*.pkl
+
+# OS
+.DS_Store
+Thumbs.db
+
+# CI / build files (not needed at runtime)
+.github
+tests
+Dockerfile
+.dockerignore
+requirements.txt
+setup.cfg
+mypy_report
+htmlcov
+.pytest_cache
+.mypy_cache
+.ruff_cache
+node_modules
+LICENSE
+NOTICE
+
+# Root-level markdown (dev-only)
+AGENTS.md
+CLAUDE.md
+CHANGELOG.md
+CODE_OF_CONDUCT.md
+CONTRIBUTING.md
+README.md
+
+# Docs: keep user-facing docs/*.md and API reference; exclude dev-only subdirs and binaries
+docs/adr
+docs/bugs
+docs/prompts
+docs/ux
+docs/*.pdf

@@ -1,0 +1,63 @@
+name: Feature Request
+description: Suggest a new tool, capability, or improvement
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to suggest an improvement.
+        Check [existing issues](../issues?q=is%3Aissue+label%3Aenhancement) first to avoid duplicates.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the use case or pain point. What are you trying to do that you can't do today?
+      placeholder: "When I ask Cogtrix to monitor a directory for changes, there's no way to..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe what you'd like to see. Be as specific as possible.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches you've thought about, or workarounds you're currently using.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature area
+      options:
+        - New tool
+        - CLI / slash commands
+        - Assistant mode (WhatsApp / Telegram)
+        - REST API
+        - Memory / context management
+        - RAG / knowledge base
+        - LLM provider support
+        - Config / setup wizard
+        - MCP integration
+        - Performance
+        - Security
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and this has not been requested before
+          required: true
+        - label: This request is specific enough to be actionable
+          required: true

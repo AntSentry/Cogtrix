@@ -1,0 +1,6202 @@
+openapi: 3.1.0
+info:
+  title: Cogtrix API
+  description: REST + WebSocket API for the Cogtrix AI assistant platform. Powers
+    the React web frontend with full access to sessions, messages, tools, memory,
+    MCP servers, assistant mode, RAG, and system controls.
+  version: 1.1.0
+paths:
+  /api/v1/health:
+    get:
+      tags:
+      - Health
+      summary: Liveness check
+      description: Returns HTTP 200 as long as the API process is alive. No authentication
+        required. Suitable for load balancer health probes.
+      operationId: liveness_api_v1_health_get
+      responses:
+        '200':
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_HealthOut_'
+  /api/v1/health/ready:
+    get:
+      tags:
+      - Health
+      summary: Readiness check
+      description: 'Returns HTTP 200 when all critical components are healthy, HTTP
+        503 when one or more are not. Checks: database connectivity. No authentication
+        required.'
+      operationId: readiness_api_v1_health_ready_get
+      responses:
+        '200':
+          description: All components ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ReadinessOut_'
+        '503':
+          description: One or more components not ready.
+  /api/v1/auth/register:
+    post:
+      tags:
+      - Authentication
+      summary: Register a new user account
+      description: Create a new user account. Returns a token pair so the user can
+        immediately start making authenticated requests. The first registered user
+        is automatically granted the 'admin' role.
+      operationId: register_api_v1_auth_register_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+        required: true
+      responses:
+        '201':
+          description: Account created; token pair returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_TokenPair_'
+        '409':
+          description: Username or email already exists (VALIDATION_ERROR).
+        '422':
+          description: Request body validation failed (VALIDATION_ERROR).
+  /api/v1/auth/login:
+    post:
+      tags:
+      - Authentication
+      summary: Authenticate and receive tokens
+      description: Authenticate with username + password. Returns a short-lived access
+        token (1 hour) and a long-lived refresh token (30 days). Store both; use the
+        refresh token to silently renew the access token.
+      operationId: login_api_v1_auth_login_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+        required: true
+      responses:
+        '200':
+          description: Authenticated; token pair returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_TokenPair_'
+        '401':
+          description: Invalid credentials (UNAUTHORIZED).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/auth/refresh:
+    post:
+      tags:
+      - Authentication
+      summary: Renew access token using refresh token
+      description: Exchange a valid refresh token for a new access + refresh token
+        pair. The old refresh token is invalidated on success (rotation). Call this
+        endpoint when the frontend receives TOKEN_EXPIRED on any other endpoint.
+      operationId: refresh_api_v1_auth_refresh_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+        required: true
+      responses:
+        '200':
+          description: New token pair returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_TokenPair_'
+        '401':
+          description: Refresh token invalid or expired (TOKEN_EXPIRED).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/auth/logout:
+    post:
+      tags:
+      - Authentication
+      summary: Invalidate the current session
+      description: Revoke the refresh token associated with the current session. The
+        access token remains valid until it expires naturally.
+      operationId: logout_api_v1_auth_logout_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Refresh token revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated (UNAUTHORIZED).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/auth/me:
+    get:
+      tags:
+      - Authentication
+      summary: Get current user profile
+      description: Return the profile of the currently authenticated user.
+      operationId: get_me_api_v1_auth_me_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: User profile returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_UserOut_'
+        '401':
+          description: Not authenticated (UNAUTHORIZED or TOKEN_EXPIRED).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/auth/api-keys:
+    get:
+      tags:
+      - Authentication
+      summary: List API keys
+      description: List all API keys owned by the current user. Key values are never
+        returned — only the prefix.
+      operationId: list_api_keys_api_v1_auth_api_keys_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 20
+          title: Limit
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: API key list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_APIKeyOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Authentication
+      summary: Create an API key
+      description: Create a new API key for programmatic access. The full key value
+        is returned ONCE in this response and cannot be retrieved again. Store it
+        immediately.
+      operationId: create_api_key_api_v1_auth_api_keys_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/APIKeyCreateRequest'
+      responses:
+        '201':
+          description: API key created; full key value in response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_APIKeyOut_'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/auth/api-keys/{key_id}:
+    delete:
+      tags:
+      - Authentication
+      summary: Revoke an API key
+      description: Permanently revoke an API key. Requests authenticated with this
+        key will immediately receive 401.
+      operationId: revoke_api_key_api_v1_auth_api_keys__key_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: API key revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Key not found (NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/sessions:
+    post:
+      tags:
+      - Sessions
+      summary: Create a new session
+      description: Create a new agent session. The session starts in the 'idle' state
+        with default config values inherited from the application config unless overridden
+        in the request body. After creation, connect to the session WebSocket to stream
+        agent output.
+      operationId: create_session_api_v1_sessions_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionCreateRequest'
+      responses:
+        '201':
+          description: Session created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_SessionOut_'
+        '401':
+          description: Not authenticated (UNAUTHORIZED or TOKEN_EXPIRED).
+        '422':
+          description: Request body validation failed (VALIDATION_ERROR).
+    get:
+      tags:
+      - Sessions
+      summary: List sessions
+      description: List all sessions owned by the current user, ordered by last activity
+        (newest first). Uses cursor-based pagination. Pass the returned next_cursor
+        as the cursor query parameter to retrieve the next page.
+      operationId: list_sessions_api_v1_sessions_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 20
+          title: Limit
+      - name: include_archived
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Archived
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Session list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_SessionOut__'
+        '401':
+          description: Not authenticated.
+        '400':
+          description: Invalid cursor (INVALID_CURSOR).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/sessions/{session_id}:
+    get:
+      tags:
+      - Sessions
+      summary: Get session details
+      description: Return full details for a single session including current config,
+        agent state, active tools, and cumulative token counts.
+      operationId: get_session_api_v1_sessions__session_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Session details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_SessionOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Session belongs to another user (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Sessions
+      summary: Update session name or config
+      description: Partially update a session. All fields are optional. Config changes
+        (model, provider, memory_mode) take effect on the next agent turn. Changing
+        provider or model invalidates the LLM bind-tools cache.
+      operationId: patch_session_api_v1_sessions__session_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionPatchRequest'
+      responses:
+        '200':
+          description: Session updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_SessionOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+    delete:
+      tags:
+      - Sessions
+      summary: Terminate and archive a session
+      description: Stop any in-progress agent turn, persist memory to disk, and archive
+        the session. Archived sessions are excluded from list results by default but
+        can be retrieved with include_archived=true. Memory data is retained for 30
+        days after archival.
+      operationId: delete_session_api_v1_sessions__session_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Session archived.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/sessions/{session_id}/messages:
+    post:
+      tags:
+      - Messages
+      summary: Send a user message and initiate an agent turn
+      description: Submit a user message to the session. The message is persisted
+        immediately and an agent turn is queued. Connect to the session WebSocket
+        (WS /ws/v1/sessions/{id}) to receive streaming token output while the agent
+        processes the request. The REST response returns the persisted user message
+        — not the agent reply.
+      operationId: send_message_api_v1_sessions__session_id__messages_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+      responses:
+        '202':
+          description: Message accepted; agent turn queued. Stream output via WebSocket.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_MessageOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '409':
+          description: Agent turn already in progress for this session.
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+    get:
+      tags:
+      - Messages
+      summary: List message history
+      description: List the conversation history for a session ordered chronologically
+        (oldest first). Uses cursor-based pagination. AI messages include embedded
+        tool_calls records. Pass next_cursor from the response as the cursor parameter
+        for the next page.
+      operationId: list_messages_api_v1_sessions__session_id__messages_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Message history returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_MessageOut__'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '400':
+          description: Invalid cursor (INVALID_CURSOR).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Messages
+      summary: Clear conversation history
+      description: Clear the conversation history for a session. Optionally keep the
+        last N messages with keep_last. Memory summaries and vector index are also
+        reset unless keep_last > 0.
+      operationId: clear_history_api_v1_sessions__session_id__messages_delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/ClearHistoryRequest'
+              - type: 'null'
+              title: Body
+      responses:
+        '200':
+          description: History cleared.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/sessions/{session_id}/memory:
+    get:
+      tags:
+      - Memory
+      summary: Get memory state
+      description: 'Return the current memory snapshot for a session: active mode,
+        the LLM-generated summary of older messages, sliding window size, token usage,
+        and mode-specific metadata (goals, code tasks, entities, etc.).'
+      operationId: get_memory_api_v1_sessions__session_id__memory_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Memory state returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_MemoryStateOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Memory
+      summary: Clear session memory
+      description: 'Clear the full conversation memory for a session: wipe the sliding
+        window, the summary, the vector recall index, and all mode-specific state.
+        The session config (provider, model, memory mode) is preserved. Equivalent
+        to the /clear CLI command.'
+      operationId: clear_memory_api_v1_sessions__session_id__memory_delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Memory cleared.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Memory
+      summary: Switch memory mode
+      description: 'Switch the active memory mode for a session. Valid modes: ''conversation''
+        (sliding window + summarization of chat history), ''code'' (preserves code
+        tasks, file paths, and edit history), ''reasoning'' (tracks goals, decisions,
+        and reasoning chains). Switching mode does not clear existing memory — context
+        is migrated. Equivalent to the /mode CLI command.'
+      operationId: switch_memory_mode_api_v1_sessions__session_id__memory_patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryModeSwitchRequest'
+      responses:
+        '200':
+          description: Memory mode switched; updated memory state returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_MemoryStateOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+  /api/v1/tools:
+    get:
+      tags:
+      - Tools
+      summary: List all available tools
+      description: List every tool registered in the global tool registry — both built-in
+        tools and any tools discovered from connected MCP servers. Status tags reflect
+        the default state (not session-specific). Use GET /sessions/{id}/tools to
+        see per-session status.
+      operationId: list_tools_api_v1_tools_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 100
+          title: Limit
+      - name: search
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Filter by tool name or description (case-insensitive substring).
+          title: Search
+        description: Filter by tool name or description (case-insensitive substring).
+      - name: include_mcp
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Include tools from MCP servers.
+          default: true
+          title: Include Mcp
+        description: Include tools from MCP servers.
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Tool list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_ToolSummary__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/tools/{tool_name}:
+    get:
+      tags:
+      - Tools
+      summary: Get tool details
+      description: Return full details for a single tool including its parameter schema.
+      operationId: get_tool_api_v1_tools__tool_name__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: tool_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Tool Name
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Tool details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ToolOut_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Tool not found (TOOL_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/sessions/{session_id}/tools:
+    get:
+      tags:
+      - Tools
+      summary: Get session tool status
+      description: 'List all tools with their status relative to the given session:
+        active (agent-loaded), pinned (manually loaded, persists across prompts),
+        on_demand (loadable), disabled (blocked), or auto_approved (active + no confirmation).'
+      operationId: get_session_tools_api_v1_sessions__session_id__tools_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Session tool status returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_ToolSummary__'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Tools
+      summary: Manage session tool state
+      description: Load, unload, enable, disable, or auto-approve tools for a session.
+        Supply only the action fields you want to apply; the rest are ignored. Changes
+        take effect immediately on the next agent tool call. Loading an on-demand
+        tool moves it into the active set (equivalent to the agent calling request_tools).
+        Disabling prevents the agent from loading the tool even via request_tools.
+      operationId: patch_session_tools_api_v1_sessions__session_id__tools_patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ToolActionRequest'
+      responses:
+        '200':
+          description: Tool state updated; updated tool list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_ToolSummary__'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session or tool not found (SESSION_NOT_FOUND, TOOL_NOT_FOUND).
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+  /api/v1/config:
+    get:
+      tags:
+      - Configuration
+      summary: Get current configuration
+      description: Return a snapshot of the current application configuration. Sensitive
+        values (API keys) are masked. Admin users additionally receive the raw YAML
+        in the raw_yaml field.
+      operationId: get_config_api_v1_config_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Config snapshot returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ConfigOut_'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Configuration
+      summary: Partial runtime config update
+      description: Update a subset of runtime-configurable settings without touching
+        the config file. Changes persist only for the current process lifetime unless
+        saved via the wizard. Admin only.
+      operationId: patch_config_api_v1_config_patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigPatchRequest'
+      responses:
+        '200':
+          description: Config updated; new snapshot returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ConfigOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '422':
+          description: Validation error (VALIDATION_ERROR, CONFIG_INVALID).
+  /api/v1/config/reload:
+    post:
+      tags:
+      - Configuration
+      summary: Reload configuration from disk
+      description: Re-read the config file from disk and apply changes. Provider and
+        model changes take effect on the next agent turn. Admin only.
+      operationId: reload_config_api_v1_config_reload_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Config reloaded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ConfigReloadResponse_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '422':
+          description: Config file invalid (CONFIG_INVALID).
+  /api/v1/config/providers:
+    get:
+      tags:
+      - Configuration
+      summary: List configured providers
+      description: List all LLM providers defined in the config, with their settings
+        and active status.
+      operationId: list_providers_api_v1_config_providers_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Provider list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_ProviderOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/providers/{provider_name}:
+    get:
+      tags:
+      - Configuration
+      summary: Get provider details
+      description: Return details for a single configured provider.
+      operationId: get_provider_api_v1_config_providers__provider_name__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: provider_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Provider Name
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Provider details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ProviderOut_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Provider not found (NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/provider:
+    post:
+      tags:
+      - Configuration
+      summary: Switch active provider
+      description: Switch the globally active LLM provider. All new sessions and existing
+        sessions that use the global default will use the new provider from the next
+        agent turn. Invalidates the LLM bind-tools cache. Admin only.
+      operationId: switch_provider_api_v1_config_provider_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderSwitchRequest'
+      responses:
+        '200':
+          description: Provider switched; updated config snapshot returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ConfigOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Provider not found (NOT_FOUND).
+        '503':
+          description: Provider unreachable (PROVIDER_UNREACHABLE).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/providers/{provider_name}/health:
+    post:
+      tags:
+      - Configuration
+      summary: Provider connectivity check
+      description: Test connectivity to a provider and measure latency. Does not change
+        any state.
+      operationId: check_provider_health_api_v1_config_providers__provider_name__health_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: provider_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Provider Name
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Health check result returned (check the 'reachable' field).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ProviderHealthOut_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Provider not found (NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/models:
+    get:
+      tags:
+      - Configuration
+      summary: List available models
+      description: List all named model registry entries from the config. For Ollama
+        providers, also includes models returned by the /api/tags endpoint. The active
+        field indicates the currently selected model.
+      operationId: list_models_api_v1_config_models_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: provider
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Model list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_ModelOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/model:
+    post:
+      tags:
+      - Configuration
+      summary: Switch active model
+      description: Switch the globally active model. Accepts a model alias from the
+        models registry, or a 'provider/model_name' string. Invalidates the LLM bind-tools
+        cache. Admin only.
+      operationId: switch_model_api_v1_config_model_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ModelSwitchRequest'
+      responses:
+        '200':
+          description: Model switched; updated config snapshot returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ConfigOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Model not found (NOT_FOUND).
+        '503':
+          description: Provider unreachable (PROVIDER_UNREACHABLE).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/wizard:
+    post:
+      tags:
+      - Configuration
+      summary: Start a setup wizard session
+      description: Initiate an interactive setup wizard that guides the user through
+        provider selection, API key entry, model selection, and LLM-guided Q&A. Returns
+        the first wizard step. Use the wizard_id to advance steps. Admin only.
+      operationId: start_wizard_api_v1_config_wizard_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WizardStartRequest'
+      responses:
+        '201':
+          description: Wizard started; first step returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_WizardStepOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/wizard/{wizard_id}/step:
+    post:
+      tags:
+      - Configuration
+      summary: Advance the wizard by one step
+      description: Submit the user's answer to the current wizard question and advance
+        to the next step. On the final step, the wizard validates the generated YAML
+        and writes the config file.
+      operationId: advance_wizard_api_v1_config_wizard__wizard_id__step_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: wizard_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Wizard Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WizardStepRequest'
+      responses:
+        '200':
+          description: Step processed; next step (or completion) returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_WizardStepOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Wizard session not found (NOT_FOUND).
+        '422':
+          description: Wizard step failed (WIZARD_STEP_ERROR).
+  /api/v1/config/wizard/{wizard_id}:
+    delete:
+      tags:
+      - Configuration
+      summary: Cancel a wizard session
+      description: Cancel and discard an in-progress wizard session. No config changes
+        are saved.
+      operationId: cancel_wizard_api_v1_config_wizard__wizard_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: wizard_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Wizard Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Wizard cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Wizard session not found (NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/mcp/servers:
+    get:
+      tags:
+      - MCP Servers
+      summary: List connected MCP servers
+      description: List all MCP servers defined in the config with their current connection
+        status, discovered tools, and any connection error.
+      operationId: list_mcp_servers_api_v1_mcp_servers_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: MCP server list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_MCPServerOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - MCP Servers
+      summary: Add a new MCP server
+      description: Add a new MCP server configuration and attempt to connect immediately.
+        The server config is written to the active config file. Admin only.
+      operationId: add_mcp_server_api_v1_mcp_servers_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MCPServerAddRequest'
+      responses:
+        '201':
+          description: MCP server added and connection attempted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_MCPServerOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '409':
+          description: Server name already exists (VALIDATION_ERROR).
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+  /api/v1/mcp/servers/{server_name}:
+    get:
+      tags:
+      - MCP Servers
+      summary: Get MCP server details
+      description: Return details and tool list for a single MCP server.
+      operationId: get_mcp_server_api_v1_mcp_servers__server_name__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: server_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Name
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Server details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_MCPServerOut_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Server not found (MCP_SERVER_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - MCP Servers
+      summary: Remove an MCP server
+      description: Disconnect and remove an MCP server configuration. Any tools from
+        this server are immediately removed from all active sessions. Admin only.
+      operationId: remove_mcp_server_api_v1_mcp_servers__server_name__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: server_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Name
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Server removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Server not found (MCP_SERVER_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/mcp/servers/{server_name}/restart:
+    post:
+      tags:
+      - MCP Servers
+      summary: Restart an MCP server connection
+      description: Disconnect and reconnect an MCP server. Tools from this server
+        are temporarily unavailable during the restart. Admin only. Equivalent to
+        the /mcp restart CLI command.
+      operationId: restart_mcp_server_api_v1_mcp_servers__server_name__restart_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: server_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Name
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Server restarted; updated status returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_MCPServerOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Server not found (MCP_SERVER_NOT_FOUND).
+        '503':
+          description: Restart failed (MCP_RESTART_FAILED).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/status:
+    get:
+      tags:
+      - Assistant Mode
+      summary: Get assistant service status
+      description: Return the current status of the assistant daemon including per-channel
+        connectivity.
+      operationId: get_status_api_v1_assistant_status_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Status returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_AssistantStatusOut_'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/start:
+    post:
+      tags:
+      - Assistant Mode
+      summary: Start the assistant service
+      description: Start the WhatsApp/Telegram polling daemon. Admin only.
+      operationId: start_assistant_api_v1_assistant_start_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantStartRequest'
+      responses:
+        '200':
+          description: Service started (or already running if force_restart=false).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_AssistantStatusOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '409':
+          description: Already running and force_restart=false (ASSISTANT_ALREADY_RUNNING).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/stop:
+    post:
+      tags:
+      - Assistant Mode
+      summary: Stop the assistant service
+      description: Gracefully stop the assistant daemon. Pending scheduled messages
+        are preserved. Admin only.
+      operationId: stop_assistant_api_v1_assistant_stop_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Service stopped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_AssistantStatusOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '409':
+          description: Service is not running (ASSISTANT_NOT_RUNNING).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/chats:
+    get:
+      tags:
+      - Assistant Mode
+      summary: List active chat sessions
+      description: List all in-memory chat sessions managed by the assistant daemon.
+        Ordered by last activity (newest first).
+      operationId: list_chats_api_v1_assistant_chats_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      - name: channel
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Chat session list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_ChatSessionOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/chats/{session_key}/messages:
+    get:
+      tags:
+      - Assistant Mode
+      summary: Get per-chat conversation history
+      description: 'Return the conversation history for a specific assistant chat
+        session. session_key uses the format ''{channel}::{chat_id}'' (URL-encode
+        the :: separator).'
+      operationId: get_chat_messages_api_v1_assistant_chats__session_key__messages_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Key
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Message history returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_MessageOut__'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Chat session not found (NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/scheduled:
+    get:
+      tags:
+      - Assistant Mode
+      summary: List scheduled messages
+      description: List pending scheduled messages with optional filters.
+      operationId: list_scheduled_api_v1_assistant_scheduled_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      - name: channel
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+      - name: chat_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Chat Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Scheduled message list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_ScheduledMessageOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/scheduled/{message_id}:
+    patch:
+      tags:
+      - Assistant Mode
+      summary: Edit a scheduled message
+      description: Update the text or delivery time of a pending scheduled message.
+        Only pending messages can be edited (not those in 'firing', 'sent', or 'failed'
+        state).
+      operationId: edit_scheduled_api_v1_assistant_scheduled__message_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: message_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Message Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduledMessageEditRequest'
+      responses:
+        '200':
+          description: Scheduled message updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ScheduledMessageOut_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Scheduled message not found or not editable (SCHEDULED_MSG_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Assistant Mode
+      summary: Cancel a scheduled message
+      description: Cancel and remove a pending scheduled message.
+      operationId: cancel_scheduled_api_v1_assistant_scheduled__message_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: message_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Message Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Scheduled message cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Scheduled message not found or already sent/cancelled (SCHEDULED_MSG_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/deferred:
+    get:
+      tags:
+      - Assistant Mode
+      summary: List deferred re-processing records
+      description: List all pending deferred re-processing records managed by the
+        DeferralManager.
+      operationId: list_deferred_api_v1_assistant_deferred_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: channel
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Deferred record list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_DeferredRecordOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/deferred/{session_key}:
+    delete:
+      tags:
+      - Assistant Mode
+      summary: Cancel a deferred re-processing record
+      description: Cancel a pending deferred record for the given session key.
+      operationId: cancel_deferred_api_v1_assistant_deferred__session_key__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Key
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Deferred record cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Deferred record not found (DEFERRED_MSG_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/contacts:
+    get:
+      tags:
+      - Assistant Mode
+      summary: List phonebook contacts
+      description: Return the merged phonebook from all configured channels.
+      operationId: list_contacts_api_v1_assistant_contacts_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Contact list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_ContactOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/guardrails:
+    get:
+      tags:
+      - Assistant Mode
+      summary: Guardrail pipeline status
+      description: 'Return the current guardrail status: blacklisted chats, recent
+        violations, rate limiter stats.'
+      operationId: get_guardrails_api_v1_assistant_guardrails_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Guardrail status returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_GuardrailStatusOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/guardrails/blacklist/{chat_id}:
+    delete:
+      tags:
+      - Assistant Mode
+      summary: Remove a chat from the blacklist
+      description: Remove a chat from the auto-blacklist so it can send messages again.
+        Admin only.
+      operationId: remove_from_blacklist_api_v1_assistant_guardrails_blacklist__chat_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: chat_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Chat Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Chat removed from blacklist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Chat not in blacklist (NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/knowledge:
+    get:
+      tags:
+      - Assistant Mode
+      summary: List knowledge store facts
+      description: Browse all facts in the shared knowledge store (paginated, newest
+        first).
+      operationId: list_knowledge_api_v1_assistant_knowledge_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      - name: source_chat
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Chat
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Fact list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_KnowledgeFactOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/knowledge/search:
+    post:
+      tags:
+      - Assistant Mode
+      summary: Semantic search over knowledge facts
+      description: Perform a vector similarity search over the shared knowledge store.
+      operationId: search_knowledge_api_v1_assistant_knowledge_search_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KnowledgeSearchRequest'
+      responses:
+        '200':
+          description: Search results returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_KnowledgeFactOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+  /api/v1/assistant/knowledge/{fact_id}:
+    delete:
+      tags:
+      - Assistant Mode
+      summary: Delete a knowledge fact
+      description: Permanently delete a fact from the shared knowledge store. Admin
+        only.
+      operationId: delete_fact_api_v1_assistant_knowledge__fact_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: fact_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Fact Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Fact deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Fact not found (FACT_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/rag/documents:
+    post:
+      tags:
+      - RAG / Documents
+      summary: Upload and ingest a document
+      description: 'Upload a file for ingestion into the RAG knowledge base. Supported
+        formats: PDF, TXT, MD, DOCX, HTML. Ingestion (chunking + embedding) runs asynchronously;
+        poll GET /documents/{id} until status is ''indexed''. Admin only.'
+      operationId: ingest_document_api_v1_rag_documents_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_ingest_document_api_v1_rag_documents_post'
+      responses:
+        '202':
+          description: 'Upload accepted; ingestion queued (status: pending).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_DocumentOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '413':
+          description: File too large (max 50 MB).
+        '415':
+          description: Unsupported file type (VALIDATION_ERROR).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - RAG / Documents
+      summary: List ingested documents
+      description: List all documents in the RAG index with their ingestion status.
+      operationId: list_documents_api_v1_rag_documents_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Filter by ingestion status: pending, processing, indexed,
+            failed.'
+          title: Status
+        description: 'Filter by ingestion status: pending, processing, indexed, failed.'
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Document list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_DocumentOut__'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/rag/documents/{document_id}:
+    get:
+      tags:
+      - RAG / Documents
+      summary: Get document details
+      description: Return details and current ingestion status for a single document.
+      operationId: get_document_api_v1_rag_documents__document_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: document_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Document Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Document details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_DocumentOut_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Document not found (DOCUMENT_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - RAG / Documents
+      summary: Delete a document
+      description: Remove a document and all its chunks from the RAG index. Admin
+        only.
+      operationId: delete_document_api_v1_rag_documents__document_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: document_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Document Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Document deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Document not found (DOCUMENT_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/rag/search:
+    post:
+      tags:
+      - RAG / Documents
+      summary: Semantic search over the knowledge base
+      description: Perform a vector similarity search over all indexed documents.
+        Returns the top-k most relevant chunks ranked by cosine similarity.
+      operationId: search_rag_api_v1_rag_search_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RAGSearchRequest'
+      responses:
+        '200':
+          description: Search results returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_RAGSearchResponse_'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+  /api/v1/system/info:
+    get:
+      tags:
+      - System
+      summary: System information
+      description: Return Cogtrix version, API version, platform details, and server
+        uptime.
+      operationId: system_info_api_v1_system_info_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: System info returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_SystemInfoOut_'
+        '401':
+          description: Not authenticated.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/system/debug:
+    post:
+      tags:
+      - System
+      summary: Toggle debug or verbose logging
+      description: Enable or disable debug and verbose logging at runtime. Admin only.
+      operationId: toggle_debug_api_v1_system_debug_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebugToggleRequest'
+      responses:
+        '200':
+          description: Log level updated; system info returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_SystemInfoOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+components:
+  schemas:
+    APIError:
+      properties:
+        code:
+          type: string
+          title: Code
+          description: Machine-readable error code (e.g. SESSION_NOT_FOUND).
+          examples:
+          - SESSION_NOT_FOUND
+        message:
+          type: string
+          title: Message
+          description: Human-readable error description.
+          examples:
+          - The requested session does not exist.
+        details:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Details
+          description: Optional extra context (validation errors, upstream error,
+            etc.).
+      type: object
+      required:
+      - code
+      - message
+      title: APIError
+      description: 'Structured error payload included in every error response envelope.
+
+
+        ``code`` is a machine-readable constant (SCREAMING_SNAKE_CASE).
+
+        ``message`` is a human-readable description safe to display in the UI.
+
+        ``details`` carries optional extra context (validation field errors, etc.).'
+    APIKeyCreateRequest:
+      properties:
+        label:
+          type: string
+          maxLength: 128
+          title: Label
+          description: Human-readable label to identify this key.
+          examples:
+          - CI pipeline key
+        expires_in_days:
+          anyOf:
+          - type: integer
+            maximum: 3650.0
+            minimum: 1.0
+          - type: 'null'
+          title: Expires In Days
+          description: Optional expiry in days from creation; null means no expiry.
+          examples:
+          - 90
+      type: object
+      required:
+      - label
+      title: APIKeyCreateRequest
+      description: Request body for POST /api/v1/auth/api-keys.
+    APIKeyOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 identifying this API key.
+        label:
+          type: string
+          title: Label
+          description: Human-readable label.
+        key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key
+          description: Full API key — present ONLY on creation response; null on all
+            other responses.
+          examples:
+          - cgx_live_XXXXX
+        key_prefix:
+          type: string
+          title: Key Prefix
+          description: First 12 characters of the key for identification (always present).
+          examples:
+          - cgx_live_XXX
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC creation timestamp.
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+          description: UTC expiry timestamp; null if key never expires.
+        last_used_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Used At
+          description: UTC timestamp of the last authenticated request using this
+            key.
+      type: object
+      required:
+      - id
+      - label
+      - key_prefix
+      - created_at
+      title: APIKeyOut
+      description: 'API key response — the raw key is returned ONLY on creation.
+
+
+        Store the ``key`` value immediately; it cannot be retrieved again.
+
+        Subsequent GET responses show a masked ``key_prefix`` only.'
+    APIResponse_APIKeyOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/APIKeyOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[APIKeyOut]
+    APIResponse_AssistantStatusOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/AssistantStatusOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[AssistantStatusOut]
+    APIResponse_ConfigOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/ConfigOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[ConfigOut]
+    APIResponse_ConfigReloadResponse_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/ConfigReloadResponse'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[ConfigReloadResponse]
+    APIResponse_CursorPage_APIKeyOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_APIKeyOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[APIKeyOut]]
+    APIResponse_CursorPage_ChatSessionOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_ChatSessionOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[ChatSessionOut]]
+    APIResponse_CursorPage_DocumentOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_DocumentOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[DocumentOut]]
+    APIResponse_CursorPage_KnowledgeFactOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_KnowledgeFactOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[KnowledgeFactOut]]
+    APIResponse_CursorPage_MessageOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_MessageOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[MessageOut]]
+    APIResponse_CursorPage_ScheduledMessageOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_ScheduledMessageOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[ScheduledMessageOut]]
+    APIResponse_CursorPage_SessionOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_SessionOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[SessionOut]]
+    APIResponse_CursorPage_ToolSummary__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_ToolSummary_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[ToolSummary]]
+    APIResponse_DocumentOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/DocumentOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[DocumentOut]
+    APIResponse_GuardrailStatusOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/GuardrailStatusOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[GuardrailStatusOut]
+    APIResponse_HealthOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/HealthOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[HealthOut]
+    APIResponse_MCPServerOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/MCPServerOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[MCPServerOut]
+    APIResponse_MemoryStateOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/MemoryStateOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[MemoryStateOut]
+    APIResponse_MessageOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/MessageOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[MessageOut]
+    APIResponse_NoneType_:
+      properties:
+        data:
+          type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[NoneType]
+    APIResponse_ProviderHealthOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/ProviderHealthOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[ProviderHealthOut]
+    APIResponse_ProviderOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/ProviderOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[ProviderOut]
+    APIResponse_RAGSearchResponse_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/RAGSearchResponse'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[RAGSearchResponse]
+    APIResponse_ReadinessOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/ReadinessOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[ReadinessOut]
+    APIResponse_ScheduledMessageOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/ScheduledMessageOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[ScheduledMessageOut]
+    APIResponse_SessionOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/SessionOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[SessionOut]
+    APIResponse_SystemInfoOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/SystemInfoOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[SystemInfoOut]
+    APIResponse_TokenPair_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/TokenPair'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[TokenPair]
+    APIResponse_ToolOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/ToolOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[ToolOut]
+    APIResponse_UserOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/UserOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[UserOut]
+    APIResponse_WizardStepOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/WizardStepOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[WizardStepOut]
+    APIResponse_list_ContactOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ContactOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[ContactOut]]
+    APIResponse_list_DeferredRecordOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/DeferredRecordOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[DeferredRecordOut]]
+    APIResponse_list_KnowledgeFactOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/KnowledgeFactOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[KnowledgeFactOut]]
+    APIResponse_list_MCPServerOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/MCPServerOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[MCPServerOut]]
+    APIResponse_list_ModelOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ModelOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[ModelOut]]
+    APIResponse_list_ProviderOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ProviderOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[ProviderOut]]
+    APIResponse_list_ToolSummary__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ToolSummary'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[ToolSummary]]
+    AssistantStartRequest:
+      properties:
+        force_restart:
+          type: boolean
+          title: Force Restart
+          description: Stop and restart the service if it is already running.
+          default: false
+      type: object
+      title: AssistantStartRequest
+      description: Request body for POST /api/v1/assistant/start (admin only).
+    AssistantStatusOut:
+      properties:
+        status:
+          type: string
+          enum:
+          - running
+          - stopped
+          - starting
+          - stopping
+          - error
+          title: Status
+          description: Overall service status.
+        channels:
+          items:
+            $ref: '#/components/schemas/ChannelStatusOut'
+          type: array
+          title: Channels
+          description: Per-channel runtime status.
+        started_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Started At
+          description: UTC timestamp when the service was last started.
+        uptime_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Uptime S
+          description: Service uptime in seconds; null when stopped.
+      type: object
+      required:
+      - status
+      title: AssistantStatusOut
+      description: Full assistant service status.
+    Body_ingest_document_api_v1_rag_documents_post:
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          title: File
+          description: Document to ingest (PDF, TXT, MD, DOCX, HTML; max 50 MB).
+      type: object
+      required:
+      - file
+      title: Body_ingest_document_api_v1_rag_documents_post
+    ChannelStatusOut:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Channel name (e.g. 'whatsapp', 'telegram').
+        type:
+          type: string
+          enum:
+          - whatsapp
+          - telegram
+          title: Type
+          description: Channel type.
+        enabled:
+          type: boolean
+          title: Enabled
+          description: True when the channel is configured and enabled.
+        connected:
+          type: boolean
+          title: Connected
+          description: True when the channel is actively polling.
+        active_chats:
+          type: integer
+          title: Active Chats
+          description: Number of chat sessions currently in memory.
+          examples:
+          - 3
+        poll_interval_s:
+          type: number
+          title: Poll Interval S
+          description: Current adaptive poll interval in seconds.
+          examples:
+          - 5.0
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+          description: Last connection error; null when healthy.
+      type: object
+      required:
+      - name
+      - type
+      - enabled
+      - connected
+      - active_chats
+      - poll_interval_s
+      title: ChannelStatusOut
+      description: Runtime status of a single assistant channel.
+    ChatSessionOut:
+      properties:
+        session_key:
+          type: string
+          title: Session Key
+          description: 'Composite key: ''{channel}::{chat_id}''.'
+          examples:
+          - whatsapp::+1234567890
+        channel:
+          type: string
+          title: Channel
+          description: Channel name.
+        chat_id:
+          type: string
+          title: Chat Id
+          description: Channel-specific chat identifier.
+          examples:
+          - +1234567890@c.us
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+          description: Resolved display name from phonebook; null if not in phonebook.
+          examples:
+          - Alice
+        message_count:
+          type: integer
+          title: Message Count
+          description: Total messages in this chat session's memory.
+        last_activity:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Activity
+          description: UTC timestamp of the last message processed.
+        memory_mode:
+          type: string
+          title: Memory Mode
+          description: Active memory mode for this chat session.
+        is_locked:
+          type: boolean
+          title: Is Locked
+          description: True when a message is currently being processed for this chat.
+      type: object
+      required:
+      - session_key
+      - channel
+      - chat_id
+      - message_count
+      - memory_mode
+      - is_locked
+      title: ChatSessionOut
+      description: An active assistant chat session (one per chat_id/channel pair).
+    ClearHistoryRequest:
+      properties:
+        keep_last:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Keep Last
+          description: Keep the last N messages; null or 0 clears all history.
+          examples:
+          - 10
+      type: object
+      title: ClearHistoryRequest
+      description: 'Request body for DELETE /api/v1/sessions/{id}/messages.
+
+
+        Optionally keep the last N messages instead of clearing everything.'
+    ConfigOut:
+      properties:
+        provider:
+          type: string
+          title: Provider
+          description: Active provider alias.
+          examples:
+          - ollama
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+          description: Active model alias; null uses provider default.
+        memory_mode:
+          type: string
+          title: Memory Mode
+          description: Default memory mode for new sessions.
+          examples:
+          - conversation
+        prompt_optimizer:
+          type: boolean
+          title: Prompt Optimizer
+          description: Whether the prompt optimizer is enabled globally.
+        parallel_tool_execution:
+          type: boolean
+          title: Parallel Tool Execution
+          description: Whether parallel tool execution is enabled globally.
+        context_compression:
+          type: boolean
+          title: Context Compression
+          description: Whether context compression is enabled globally.
+        debug:
+          type: boolean
+          title: Debug
+          description: Whether debug logging is active.
+        verbose:
+          type: boolean
+          title: Verbose
+          description: Whether verbose logging is active.
+        config_file_path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Config File Path
+          description: Path to the loaded config file; null if using defaults only.
+        providers:
+          items:
+            $ref: '#/components/schemas/ProviderOut'
+          type: array
+          title: Providers
+          description: All configured provider entries.
+        models:
+          items:
+            $ref: '#/components/schemas/ModelOut'
+          type: array
+          title: Models
+          description: All named model registry entries.
+        raw_yaml:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Raw Yaml
+          description: Raw YAML of the config file (admin only; null for regular users).
+      type: object
+      required:
+      - provider
+      - memory_mode
+      - prompt_optimizer
+      - parallel_tool_execution
+      - context_compression
+      - debug
+      - verbose
+      title: ConfigOut
+      description: Current application configuration snapshot (sensitive fields masked).
+    ConfigPatchRequest:
+      properties:
+        debug:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Debug
+          description: Toggle debug logging.
+        verbose:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Verbose
+          description: Toggle verbose logging.
+        prompt_optimizer:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Prompt Optimizer
+          description: Toggle the prompt optimizer globally.
+        parallel_tool_execution:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Parallel Tool Execution
+          description: Toggle parallel tool execution globally.
+        context_compression:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Context Compression
+          description: Toggle context compression globally.
+      type: object
+      title: ConfigPatchRequest
+      description: 'Request body for PATCH /api/v1/config.
+
+
+        All fields are optional; only supplied fields are changed.
+
+        Setting a field to null resets it to the built-in default.'
+    ConfigReloadResponse:
+      properties:
+        reloaded:
+          type: boolean
+          title: Reloaded
+          description: True when the config was successfully reloaded from disk.
+        config_file_path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Config File Path
+          description: Path of the file that was reloaded; null if using defaults.
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: Non-fatal warnings encountered during reload.
+      type: object
+      required:
+      - reloaded
+      title: ConfigReloadResponse
+      description: Result of POST /api/v1/config/reload.
+    ContactOut:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Contact display name (phonebook key).
+          examples:
+          - Alice
+        identifiers:
+          items:
+            type: string
+          type: array
+          title: Identifiers
+          description: List of channel identifiers for this contact.
+          examples:
+          - - '+1234567890'
+            - alice_tg
+        channels:
+          items:
+            type: string
+          type: array
+          title: Channels
+          description: Channels this contact is configured for.
+          examples:
+          - - whatsapp
+            - telegram
+        prompt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Prompt
+          description: Per-contact system prompt override; null uses the global prompt.
+        filter_mode:
+          anyOf:
+          - type: string
+            enum:
+            - none
+            - allow
+            - ignore
+            - blacklist
+          - type: 'null'
+          title: Filter Mode
+          description: Per-contact filter mode override; null uses the channel default.
+      type: object
+      required:
+      - name
+      - identifiers
+      title: ContactOut
+      description: A phonebook contact entry.
+    CursorPage_APIKeyOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/APIKeyOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[APIKeyOut]
+    CursorPage_ChatSessionOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ChatSessionOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[ChatSessionOut]
+    CursorPage_DocumentOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/DocumentOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[DocumentOut]
+    CursorPage_KnowledgeFactOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/KnowledgeFactOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[KnowledgeFactOut]
+    CursorPage_MessageOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/MessageOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[MessageOut]
+    CursorPage_ScheduledMessageOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ScheduledMessageOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[ScheduledMessageOut]
+    CursorPage_SessionOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/SessionOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[SessionOut]
+    CursorPage_ToolSummary_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/ToolSummary'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[ToolSummary]
+    DebugToggleRequest:
+      properties:
+        debug:
+          type: boolean
+          title: Debug
+          description: Target debug mode state.
+        verbose:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Verbose
+          description: Target verbose mode state; null leaves unchanged.
+      type: object
+      required:
+      - debug
+      title: DebugToggleRequest
+      description: Request body for POST /api/v1/system/debug.
+    DeferredRecordOut:
+      properties:
+        session_key:
+          type: string
+          title: Session Key
+          description: Chat session key this record belongs to.
+          examples:
+          - whatsapp::+1234567890
+        fire_at:
+          type: string
+          format: date-time
+          title: Fire At
+          description: UTC timestamp when re-processing will fire.
+        pending_messages:
+          items:
+            type: string
+          type: array
+          title: Pending Messages
+          description: Message texts queued for the re-processing batch.
+        depth:
+          type: integer
+          title: Depth
+          description: Current deferral depth.
+          examples:
+          - 1
+        max_depth:
+          type: integer
+          title: Max Depth
+          description: Maximum allowed deferral depth.
+          examples:
+          - 3
+        status:
+          type: string
+          enum:
+          - pending
+          - firing
+          title: Status
+          description: Record state.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC creation timestamp.
+      type: object
+      required:
+      - session_key
+      - fire_at
+      - pending_messages
+      - depth
+      - max_depth
+      - status
+      - created_at
+      title: DeferredRecordOut
+      description: A pending deferred re-processing record.
+    DocumentOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 document identifier.
+          examples:
+          - 9a3c1b2e-5d4f-11ee-be56-0242ac120002
+        filename:
+          type: string
+          title: Filename
+          description: Original uploaded filename.
+          examples:
+          - climate_policy.pdf
+        content_type:
+          type: string
+          title: Content Type
+          description: MIME type of the uploaded file.
+          examples:
+          - application/pdf
+        size_bytes:
+          type: integer
+          title: Size Bytes
+          description: File size in bytes.
+          examples:
+          - 204800
+        chunk_count:
+          type: integer
+          title: Chunk Count
+          description: Number of text chunks produced during ingestion.
+          examples:
+          - 47
+        status:
+          type: string
+          enum:
+          - pending
+          - processing
+          - indexed
+          - failed
+          title: Status
+          description: Ingestion status.
+          examples:
+          - indexed
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+          description: Error description when status is 'failed'; null otherwise.
+        ingested_at:
+          type: string
+          format: date-time
+          title: Ingested At
+          description: UTC timestamp when ingestion completed.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC timestamp when the upload was received.
+      type: object
+      required:
+      - id
+      - filename
+      - content_type
+      - size_bytes
+      - chunk_count
+      - status
+      - ingested_at
+      - created_at
+      title: DocumentOut
+      description: An ingested document in the RAG index.
+    GuardrailStatusOut:
+      properties:
+        blacklisted_chats:
+          items:
+            type: string
+          type: array
+          title: Blacklisted Chats
+          description: Chat IDs currently on the auto-blacklist.
+        total_violations:
+          type: integer
+          title: Total Violations
+          description: Total recorded violations across all chats.
+          examples:
+          - 12
+        recent_violations:
+          items:
+            $ref: '#/components/schemas/ViolationRecordOut'
+          type: array
+          title: Recent Violations
+          description: Most recent 50 violation records.
+      type: object
+      required:
+      - blacklisted_chats
+      - total_violations
+      title: GuardrailStatusOut
+      description: Guardrail pipeline status snapshot.
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    HealthOut:
+      properties:
+        status:
+          type: string
+          const: ok
+          title: Status
+          description: Always 'ok' for a live server (HTTP 200).
+          default: ok
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+          description: UTC timestamp of the liveness check.
+      type: object
+      required:
+      - timestamp
+      title: HealthOut
+      description: Liveness check response from GET /api/v1/health.
+    KnowledgeFactOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 fact identifier.
+        text:
+          type: string
+          title: Text
+          description: Fact text.
+        source_chat:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Chat
+          description: Chat session key that produced this fact.
+        source_channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Channel
+          description: Channel name that produced this fact.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC extraction timestamp.
+        relevance_score:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Relevance Score
+          description: Cosine similarity score from the last retrieval (null when
+            listed directly).
+          examples:
+          - 0.87
+      type: object
+      required:
+      - id
+      - text
+      - created_at
+      title: KnowledgeFactOut
+      description: A fact in the shared knowledge store.
+    KnowledgeSearchRequest:
+      properties:
+        query:
+          type: string
+          maxLength: 1024
+          minLength: 1
+          title: Query
+          description: Semantic search query.
+          examples:
+          - What does Alice prefer for breakfast?
+        top_k:
+          type: integer
+          maximum: 100.0
+          minimum: 1.0
+          title: Top K
+          description: Maximum number of facts to return.
+          default: 10
+          examples:
+          - 10
+      type: object
+      required:
+      - query
+      title: KnowledgeSearchRequest
+      description: Request body for POST /api/v1/assistant/knowledge/search.
+    LoginRequest:
+      properties:
+        username:
+          type: string
+          title: Username
+          description: Username or email address.
+          examples:
+          - alice
+        password:
+          type: string
+          title: Password
+          description: Account password.
+          examples:
+          - s3cur3P@ss
+      type: object
+      required:
+      - username
+      - password
+      title: LoginRequest
+      description: Request body for POST /api/v1/auth/login.
+    MCPServerAddRequest:
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          pattern: ^[a-zA-Z0-9_-]+$
+          title: Name
+          description: Server alias (alphanumeric, underscores, hyphens).
+          examples:
+          - my-mcp-server
+        transport:
+          type: string
+          enum:
+          - stdio
+          - sse
+          title: Transport
+          description: Transport type.
+          examples:
+          - stdio
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: SSE endpoint URL (required for sse transport).
+        command:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Command
+          description: Subprocess command (required for stdio transport).
+          examples:
+          - npx
+        args:
+          items:
+            type: string
+          type: array
+          title: Args
+          description: Subprocess arguments.
+          examples:
+          - - '@modelcontextprotocol/server-filesystem'
+            - /tmp
+        requires_confirmation:
+          type: boolean
+          title: Requires Confirmation
+          description: Whether tools from this server require confirmation.
+          default: true
+        env:
+          anyOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Env
+          description: Optional environment variables for the subprocess.
+      type: object
+      required:
+      - name
+      - transport
+      title: MCPServerAddRequest
+      description: Request body for POST /api/v1/mcp/servers.
+    MCPServerOut:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Server alias (config key).
+          examples:
+          - my-mcp-server
+        status:
+          type: string
+          enum:
+          - connected
+          - disconnected
+          - error
+          - connecting
+          title: Status
+          description: Current connection status.
+          examples:
+          - connected
+        transport:
+          type: string
+          enum:
+          - stdio
+          - sse
+          title: Transport
+          description: 'Transport type: stdio (subprocess) or sse (HTTP).'
+          examples:
+          - stdio
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: SSE endpoint URL (sse transport only).
+        command:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Command
+          description: Subprocess command (stdio transport only).
+          examples:
+          - npx
+        args:
+          items:
+            type: string
+          type: array
+          title: Args
+          description: Subprocess arguments (stdio transport only).
+          examples:
+          - - '@modelcontextprotocol/server-filesystem'
+            - /tmp
+        requires_confirmation:
+          type: boolean
+          title: Requires Confirmation
+          description: True when all tools from this server require confirmation before
+            use.
+        tools:
+          items:
+            $ref: '#/components/schemas/MCPToolSummary'
+          type: array
+          title: Tools
+          description: Tools discovered from this server; empty when disconnected.
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+          description: Last connection error message; null when connected.
+        connected_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Connected At
+          description: UTC timestamp of the last successful connection.
+      type: object
+      required:
+      - name
+      - status
+      - transport
+      - requires_confirmation
+      title: MCPServerOut
+      description: An MCP server configuration and runtime status.
+    MCPToolSummary:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Tool name as registered by the MCP server.
+        description:
+          type: string
+          title: Description
+          description: One-line tool description.
+      type: object
+      required:
+      - name
+      - description
+      title: MCPToolSummary
+      description: Lightweight MCP tool entry.
+    MemoryModeSwitchRequest:
+      properties:
+        mode:
+          type: string
+          enum:
+          - conversation
+          - code
+          - reasoning
+          title: Mode
+          description: Target memory mode to switch to.
+          examples:
+          - reasoning
+      type: object
+      required:
+      - mode
+      title: MemoryModeSwitchRequest
+      description: Request body for PATCH /api/v1/sessions/{id}/memory.
+    MemoryStateOut:
+      properties:
+        session_id:
+          type: string
+          title: Session Id
+          description: UUID v4 of the owning session.
+        mode:
+          type: string
+          enum:
+          - conversation
+          - code
+          - reasoning
+          title: Mode
+          description: Active memory mode.
+          examples:
+          - conversation
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Summary
+          description: LLM-generated summary of messages outside the sliding window;
+            null when empty.
+        window_messages:
+          type: integer
+          title: Window Messages
+          description: Number of messages kept verbatim in the sliding window.
+          examples:
+          - 20
+        summarized_messages:
+          type: integer
+          title: Summarized Messages
+          description: Number of messages compressed into the summary.
+          examples:
+          - 45
+        tokens_used:
+          type: integer
+          title: Tokens Used
+          description: Estimated token count of the current serialized context.
+          examples:
+          - 8400
+        context_window:
+          type: integer
+          title: Context Window
+          description: Maximum context window for the current model (tokens).
+          examples:
+          - 131072
+        vector_recall_enabled:
+          type: boolean
+          title: Vector Recall Enabled
+          description: True when the optional vector recall index is active.
+        mode_meta:
+          additionalProperties: true
+          type: object
+          title: Mode Meta
+          description: 'Mode-specific metadata: goals/decisions for reasoning mode,
+            code tasks for code mode, entities for conversation mode.'
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+          description: UTC timestamp of the last memory update.
+      type: object
+      required:
+      - session_id
+      - mode
+      - window_messages
+      - summarized_messages
+      - tokens_used
+      - context_window
+      - vector_recall_enabled
+      - updated_at
+      title: MemoryStateOut
+      description: 'Current memory state for a session.
+
+
+        ``mode`` is the active memory strategy.
+
+        ``summary`` is the most recent LLM-generated summary of older messages.
+
+        ``window_messages`` is the count of messages kept verbatim in the sliding
+        window.
+
+        ``summarized_messages`` is the count of messages compressed into the summary.
+
+        ``tokens_used`` is the estimated token count of the current context.
+
+        ``vector_recall_enabled`` indicates whether evicted messages are embedded
+        for retrieval.
+
+        ``mode_meta`` contains mode-specific state (goals for reasoning mode, code
+        tasks, etc.).'
+    MessageOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 uniquely identifying this message.
+          examples:
+          - 7a3c1b2e-5d4f-11ee-be56-0242ac120002
+        session_id:
+          type: string
+          title: Session Id
+          description: UUID v4 of the session this message belongs to.
+        role:
+          type: string
+          enum:
+          - user
+          - assistant
+          - system
+          - tool
+          title: Role
+          description: 'Message role: ''user'', ''assistant'', ''tool'', or ''system''.'
+          examples:
+          - user
+        content:
+          type: string
+          title: Content
+          description: Text content of the message.
+          examples:
+          - What is the capital of France?
+        tool_calls:
+          items:
+            $ref: '#/components/schemas/ToolCallRecord'
+          type: array
+          title: Tool Calls
+          description: Tool calls emitted during this message (assistant messages
+            only).
+        token_counts:
+          anyOf:
+          - additionalProperties:
+              type: integer
+            type: object
+          - type: 'null'
+          title: Token Counts
+          description: 'Per-message token breakdown: {input, output}.'
+          examples:
+          - input: 320
+            output: 88
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC timestamp when the message was created.
+      type: object
+      required:
+      - id
+      - session_id
+      - role
+      - content
+      - created_at
+      title: MessageOut
+      description: 'A single message in the conversation history.
+
+
+        ``role`` is ''user'' for human input, ''assistant'' for agent responses,
+
+        ''tool'' for tool result summaries, and ''system'' for injected context.
+
+        ``tool_calls`` is non-empty only on ''assistant'' messages where the agent
+
+        invoked one or more tools.'
+    ModelOut:
+      properties:
+        alias:
+          type: string
+          title: Alias
+          description: Model alias (registry key) or raw model name.
+          examples:
+          - gpt-4.1-mini
+        provider:
+          type: string
+          title: Provider
+          description: Provider alias that serves this model.
+          examples:
+          - openai
+        model_name:
+          type: string
+          title: Model Name
+          description: Actual model name sent to the provider API.
+          examples:
+          - gpt-4.1-mini
+        num_ctx:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Num Ctx
+          description: Context window size (tokens); null uses provider default.
+          examples:
+          - 131072
+        temperature:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Temperature
+          description: Sampling temperature override; null uses provider default.
+        max_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Tokens
+          description: Max output tokens override; null uses provider default.
+        is_active:
+          type: boolean
+          title: Is Active
+          description: True when this is the currently selected model.
+      type: object
+      required:
+      - alias
+      - provider
+      - model_name
+      - is_active
+      title: ModelOut
+      description: A named model entry from the models registry or provider default
+        list.
+    ModelSwitchRequest:
+      properties:
+        model:
+          type: string
+          title: Model
+          description: Model alias or 'provider/model_name' string.
+          examples:
+          - gpt-4.1-mini
+      type: object
+      required:
+      - model
+      title: ModelSwitchRequest
+      description: Request body for POST /api/v1/config/model.
+    ProviderHealthOut:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Provider alias.
+        reachable:
+          type: boolean
+          title: Reachable
+          description: True when the provider responded successfully.
+        latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Latency Ms
+          description: Round-trip latency in milliseconds; null when unreachable.
+          examples:
+          - 142
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+          description: Error description when unreachable; null on success.
+      type: object
+      required:
+      - name
+      - reachable
+      title: ProviderHealthOut
+      description: Provider connectivity health check result.
+    ProviderOut:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Provider alias used in config (e.g. 'ollama', 'openai').
+          examples:
+          - openai
+        type:
+          type: string
+          title: Type
+          description: 'Provider type: ''openai'', ''ollama'', ''anthropic'', or ''google''.'
+          examples:
+          - openai
+        base_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Base Url
+          description: API base URL (null uses the provider default).
+          examples:
+          - https://api.openai.com/v1
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+          description: Default model name for this provider.
+          examples:
+          - gpt-4.1-mini
+        has_api_key:
+          type: boolean
+          title: Has Api Key
+          description: True when an API key is configured (key value is never returned).
+        temperature:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Temperature
+          description: Default sampling temperature (0.0–2.0).
+          examples:
+          - 0.7
+        max_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Tokens
+          description: Default max output tokens per call.
+          examples:
+          - 4096
+        is_active:
+          type: boolean
+          title: Is Active
+          description: True when this is the currently selected provider.
+      type: object
+      required:
+      - name
+      - type
+      - has_api_key
+      - is_active
+      title: ProviderOut
+      description: A configured LLM provider.
+    ProviderSwitchRequest:
+      properties:
+        provider:
+          type: string
+          title: Provider
+          description: Provider alias to switch to.
+          examples:
+          - anthropic
+      type: object
+      required:
+      - provider
+      title: ProviderSwitchRequest
+      description: Request body for POST /api/v1/config/provider.
+    RAGChunkOut:
+      properties:
+        document_id:
+          type: string
+          title: Document Id
+          description: UUID v4 of the source document.
+        document_name:
+          type: string
+          title: Document Name
+          description: Original filename of the source document.
+        chunk_index:
+          type: integer
+          title: Chunk Index
+          description: Zero-based chunk position within the document.
+        text:
+          type: string
+          title: Text
+          description: Chunk text content.
+        score:
+          type: number
+          title: Score
+          description: Cosine similarity score (0.0–1.0).
+          examples:
+          - 0.92
+      type: object
+      required:
+      - document_id
+      - document_name
+      - chunk_index
+      - text
+      - score
+      title: RAGChunkOut
+      description: A retrieved document chunk from a RAG search.
+    RAGSearchRequest:
+      properties:
+        query:
+          type: string
+          maxLength: 2048
+          minLength: 1
+          title: Query
+          description: Semantic search query.
+          examples:
+          - What are the main climate mitigation strategies?
+        top_k:
+          type: integer
+          maximum: 50.0
+          minimum: 1.0
+          title: Top K
+          description: Maximum number of chunks to return.
+          default: 5
+          examples:
+          - 5
+        document_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Document Ids
+          description: Restrict search to specific document IDs; null searches all
+            documents.
+      type: object
+      required:
+      - query
+      title: RAGSearchRequest
+      description: Request body for POST /api/v1/rag/search.
+    RAGSearchResponse:
+      properties:
+        query:
+          type: string
+          title: Query
+          description: The submitted query.
+        chunks:
+          items:
+            $ref: '#/components/schemas/RAGChunkOut'
+          type: array
+          title: Chunks
+          description: Retrieved chunks ranked by relevance.
+        total_documents_searched:
+          type: integer
+          title: Total Documents Searched
+          description: Number of documents searched.
+          examples:
+          - 12
+      type: object
+      required:
+      - query
+      - chunks
+      - total_documents_searched
+      title: RAGSearchResponse
+      description: Results of a RAG semantic search.
+    ReadinessComponentStatus:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Component name.
+          examples:
+          - llm_provider
+        ok:
+          type: boolean
+          title: Ok
+          description: True when the component is ready.
+        latency_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Latency Ms
+          description: Check latency in milliseconds; null when not applicable.
+        detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
+          description: Human-readable status detail or error message.
+      type: object
+      required:
+      - name
+      - ok
+      title: ReadinessComponentStatus
+      description: Status of a single system component checked during readiness.
+    ReadinessOut:
+      properties:
+        ready:
+          type: boolean
+          title: Ready
+          description: True when all critical components are healthy.
+        components:
+          items:
+            $ref: '#/components/schemas/ReadinessComponentStatus'
+          type: array
+          title: Components
+          description: Per-component readiness status.
+      type: object
+      required:
+      - ready
+      - components
+      title: ReadinessOut
+      description: 'Readiness check response from GET /api/v1/health/ready.
+
+
+        Returns 200 when all critical components are ready, 503 when any are not.'
+    RefreshRequest:
+      properties:
+        refresh_token:
+          type: string
+          title: Refresh Token
+          description: Refresh token obtained from a previous login or refresh.
+      type: object
+      required:
+      - refresh_token
+      title: RefreshRequest
+      description: Request body for POST /api/v1/auth/refresh.
+    RegisterRequest:
+      properties:
+        username:
+          type: string
+          maxLength: 64
+          minLength: 3
+          pattern: ^[a-zA-Z0-9_-]+$
+          title: Username
+          description: Unique username (alphanumeric, underscores, hyphens; 3–64 chars).
+          examples:
+          - alice
+        email:
+          type: string
+          format: email
+          title: Email
+          description: Email address used for account recovery.
+          examples:
+          - alice@example.com
+        password:
+          type: string
+          maxLength: 128
+          minLength: 8
+          title: Password
+          description: Password (8–128 chars; bcrypt hashed server-side).
+          examples:
+          - s3cur3P@ss
+      type: object
+      required:
+      - username
+      - email
+      - password
+      title: RegisterRequest
+      description: Request body for POST /api/v1/auth/register.
+    ResponseMeta:
+      properties:
+        request_id:
+          type: string
+          title: Request Id
+          description: UUID v4 identifying this specific request.
+          examples:
+          - 3f2504e0-4f89-11d3-9a0c-0305e82c3301
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+          description: UTC timestamp of the response in ISO 8601 format.
+          examples:
+          - '2026-03-04T12:34:56.789Z'
+      type: object
+      title: ResponseMeta
+      description: 'Metadata attached to every API response.
+
+
+        ``request_id`` is a UUID v4 that the frontend can log for support traces.
+
+        ``timestamp`` is the server-side UTC moment the response was generated.'
+    ScheduledMessageEditRequest:
+      properties:
+        text:
+          anyOf:
+          - type: string
+            maxLength: 4096
+          - type: 'null'
+          title: Text
+          description: New message text; null leaves unchanged.
+        send_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Send At
+          description: New delivery UTC timestamp; null leaves unchanged.
+      type: object
+      title: ScheduledMessageEditRequest
+      description: Request body for PATCH /api/v1/assistant/scheduled/{id}.
+    ScheduledMessageOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 message ID.
+        chat_id:
+          type: string
+          title: Chat Id
+          description: Target chat identifier.
+        channel:
+          type: string
+          title: Channel
+          description: Target channel name.
+        recipient:
+          type: string
+          title: Recipient
+          description: Human-readable recipient (resolved phone / name / chat_id).
+        text:
+          type: string
+          title: Text
+          description: Message text to send.
+        send_at:
+          type: string
+          format: date-time
+          title: Send At
+          description: Scheduled delivery UTC timestamp.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC creation timestamp.
+        attempts:
+          type: integer
+          title: Attempts
+          description: Delivery attempt count.
+          examples:
+          - 0
+        max_attempts:
+          type: integer
+          title: Max Attempts
+          description: Maximum allowed delivery attempts.
+          examples:
+          - 3
+        status:
+          type: string
+          enum:
+          - pending
+          - firing
+          - sent
+          - failed
+          - cancelled
+          title: Status
+          description: Delivery status.
+      type: object
+      required:
+      - id
+      - chat_id
+      - channel
+      - recipient
+      - text
+      - send_at
+      - created_at
+      - attempts
+      - max_attempts
+      - status
+      title: ScheduledMessageOut
+      description: A pending scheduled message.
+    SendMessageRequest:
+      properties:
+        content:
+          type: string
+          maxLength: 65536
+          minLength: 1
+          title: Content
+          description: User message text.
+          examples:
+          - What is the capital of France?
+        mode:
+          type: string
+          enum:
+          - normal
+          - think
+          - delegate
+          title: Mode
+          description: 'Agent execution mode: ''normal'' for standard turn, ''think''
+            to force the deep-think pipeline, ''delegate'' to force research delegation.'
+          default: normal
+          examples:
+          - normal
+        optimize_prompt:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Optimize Prompt
+          description: Override session-level prompt_optimizer for this turn only;
+            null uses session setting.
+      type: object
+      required:
+      - content
+      title: SendMessageRequest
+      description: 'Request body for POST /api/v1/sessions/{id}/messages.
+
+
+        Initiates an agent turn.  The response is the queued user message;
+
+        the agent reply streams over the WebSocket connection for this session.'
+    SessionConfig:
+      properties:
+        provider:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider
+          description: Provider alias from the providers registry (e.g. 'ollama',
+            'openai').
+          examples:
+          - openai
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+          description: Model alias from the models registry or raw model name.
+          examples:
+          - gpt-4.1-mini
+        memory_mode:
+          anyOf:
+          - type: string
+            enum:
+            - conversation
+            - code
+            - reasoning
+          - type: 'null'
+          title: Memory Mode
+          description: 'Memory strategy: ''conversation'', ''code'', or ''reasoning''.'
+          examples:
+          - conversation
+        system_prompt:
+          anyOf:
+          - type: string
+            maxLength: 32768
+          - type: 'null'
+          title: System Prompt
+          description: Override the default system prompt for this session.
+        prompt_optimizer:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Prompt Optimizer
+          description: Enable/disable the one-shot prompt rewriter for this session.
+        parallel_tool_execution:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Parallel Tool Execution
+          description: Enable/disable parallel tool execution for this session.
+        context_compression:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Context Compression
+          description: Enable/disable context compression for this session.
+        max_steps:
+          anyOf:
+          - type: integer
+            maximum: 200.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Steps
+          description: Maximum agent steps (tool calls) per turn.
+          examples:
+          - 25
+      type: object
+      title: SessionConfig
+      description: Mutable session configuration settable at creation and via PATCH.
+    SessionCreateRequest:
+      properties:
+        name:
+          type: string
+          maxLength: 256
+          title: Name
+          description: Human-readable name for the new session.
+          default: New session
+          examples:
+          - Research — climate policy
+        config:
+          $ref: '#/components/schemas/SessionConfig'
+          description: Initial session configuration; all fields are optional.
+      type: object
+      title: SessionCreateRequest
+      description: Request body for POST /api/v1/sessions.
+    SessionOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 uniquely identifying this session.
+          examples:
+          - 3f2504e0-4f89-11d3-9a0c-0305e82c3301
+        name:
+          type: string
+          title: Name
+          description: Human-readable session name (editable).
+          examples:
+          - Research — climate policy
+        owner_id:
+          type: string
+          title: Owner Id
+          description: UUID v4 of the user who owns this session.
+        state:
+          type: string
+          enum:
+          - idle
+          - thinking
+          - analyzing
+          - researching
+          - deep_thinking
+          - writing
+          - delegating
+          - done
+          - error
+          title: State
+          description: Current agent state for this session.
+          examples:
+          - idle
+        config:
+          $ref: '#/components/schemas/SessionConfig'
+          description: Active configuration for this session.
+        token_counts:
+          $ref: '#/components/schemas/TokenCounts'
+          description: Cumulative token usage in this session.
+        active_tools:
+          items:
+            type: string
+          type: array
+          title: Active Tools
+          description: Names of tools currently loaded in the active set.
+          examples:
+          - - read_file
+            - web_search
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC timestamp when the session was created.
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+          description: UTC timestamp of the last activity in this session.
+        archived_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Archived At
+          description: UTC timestamp when the session was archived (null if active).
+      type: object
+      required:
+      - id
+      - name
+      - owner_id
+      - state
+      - config
+      - token_counts
+      - created_at
+      - updated_at
+      title: SessionOut
+      description: Full session representation returned from GET/POST/PATCH endpoints.
+    SessionPatchRequest:
+      properties:
+        name:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Name
+          description: New session name.
+          examples:
+          - Renamed session
+        config:
+          anyOf:
+          - $ref: '#/components/schemas/SessionConfig'
+          - type: 'null'
+          description: Partial config update; only supplied sub-fields are changed.
+      type: object
+      title: SessionPatchRequest
+      description: 'Request body for PATCH /api/v1/sessions/{id}.
+
+
+        All fields are optional; only supplied fields are updated.'
+    SystemInfoOut:
+      properties:
+        version:
+          type: string
+          title: Version
+          description: Cogtrix version string.
+          examples:
+          - 0.1.14
+        api_version:
+          type: string
+          title: Api Version
+          description: API version prefix.
+          examples:
+          - v1
+        platform:
+          type: string
+          title: Platform
+          description: Host OS platform string.
+          examples:
+          - Linux 6.14.0
+        python_version:
+          type: string
+          title: Python Version
+          description: Python interpreter version.
+          examples:
+          - 3.12.2
+        debug:
+          type: boolean
+          title: Debug
+          description: True when debug logging is active.
+        verbose:
+          type: boolean
+          title: Verbose
+          description: True when verbose logging is active.
+        uptime_s:
+          type: number
+          title: Uptime S
+          description: API server uptime in seconds.
+          examples:
+          - 3600.0
+        started_at:
+          type: string
+          format: date-time
+          title: Started At
+          description: UTC timestamp when the API server started.
+      type: object
+      required:
+      - version
+      - api_version
+      - platform
+      - python_version
+      - debug
+      - verbose
+      - uptime_s
+      - started_at
+      title: SystemInfoOut
+      description: System information returned from GET /api/v1/system/info.
+    TokenCounts:
+      properties:
+        input_tokens:
+          type: integer
+          title: Input Tokens
+          description: Cumulative input tokens sent to the LLM in this session.
+          examples:
+          - 12400
+        output_tokens:
+          type: integer
+          title: Output Tokens
+          description: Cumulative output tokens received from the LLM in this session.
+          examples:
+          - 3200
+        context_window:
+          type: integer
+          title: Context Window
+          description: Maximum context window for the current model (tokens).
+          examples:
+          - 131072
+      type: object
+      required:
+      - input_tokens
+      - output_tokens
+      - context_window
+      title: TokenCounts
+      description: Token usage snapshot for a session.
+    TokenPair:
+      properties:
+        access_token:
+          type: string
+          title: Access Token
+          description: Short-lived JWT for API authentication (attach as Bearer token).
+        refresh_token:
+          type: string
+          title: Refresh Token
+          description: Long-lived opaque token for silent access token renewal.
+        token_type:
+          type: string
+          const: bearer
+          title: Token Type
+          description: Always 'bearer'.
+          default: bearer
+        expires_in:
+          type: integer
+          title: Expires In
+          description: Seconds until the access token expires.
+          examples:
+          - 3600
+      type: object
+      required:
+      - access_token
+      - refresh_token
+      - expires_in
+      title: TokenPair
+      description: 'Access + refresh token pair returned on login or refresh.
+
+
+        ``access_token`` is a short-lived JWT (default 1 hour).
+
+        ``refresh_token`` is a long-lived opaque token (default 30 days).
+
+        The frontend should store both and use ``refresh_token`` to silently
+
+        renew the access token when it receives a TOKEN_EXPIRED error.'
+    ToolActionRequest:
+      properties:
+        load:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Load
+          description: Tool names to move from on-demand catalog into the active set.
+          examples:
+          - - web_search
+            - read_file
+        unload:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Unload
+          description: Tool names to move back from active to on-demand.
+          examples:
+          - - read_file
+        enable:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Enable
+          description: Tool names to re-enable after being disabled.
+          examples:
+          - - shell
+        disable:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Disable
+          description: Tool names to disable (block) for this session.
+          examples:
+          - - shell
+        auto_approve:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Auto Approve
+          description: Tool names to auto-approve (skip confirmation) for this session.
+          examples:
+          - - web_search
+        revoke_approval:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Revoke Approval
+          description: Tool names to remove from the auto-approved set.
+          examples:
+          - - web_search
+      type: object
+      title: ToolActionRequest
+      description: 'Request body for PATCH /api/v1/sessions/{id}/tools.
+
+
+        Supply exactly one of the action fields; the rest should be omitted or null.'
+    ToolCallRecord:
+      properties:
+        tool_call_id:
+          type: string
+          title: Tool Call Id
+          description: Unique ID assigned by the LLM for this tool call.
+          examples:
+          - call_abc123
+        tool_name:
+          type: string
+          title: Tool Name
+          description: Name of the tool that was invoked.
+          examples:
+          - web_search
+        input:
+          additionalProperties: true
+          type: object
+          title: Input
+          description: Arguments passed to the tool.
+        output:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Output
+          description: Tool output string; null if the call is still in progress.
+        duration_ms:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Duration Ms
+          description: Tool execution duration in milliseconds.
+          examples:
+          - 340
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+          description: Error string if the tool call failed; null on success.
+      type: object
+      required:
+      - tool_call_id
+      - tool_name
+      - input
+      title: ToolCallRecord
+      description: A single tool invocation embedded inside an AI message.
+    ToolOut:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Tool identifier (snake_case).
+          examples:
+          - web_search
+        description:
+          type: string
+          title: Description
+          description: Full tool description shown to the LLM and in the UI.
+          examples:
+          - Search the web using the configured search provider.
+        short_description:
+          type: string
+          title: Short Description
+          description: One-line summary (≤120 chars).
+          examples:
+          - Search the web.
+        status:
+          type: string
+          enum:
+          - active
+          - on_demand
+          - disabled
+          - auto_approved
+          - pinned
+          title: Status
+          description: Current tool status within the session.
+          examples:
+          - on_demand
+        requires_confirmation:
+          type: boolean
+          title: Requires Confirmation
+          description: True when the tool requires human confirmation before execution.
+        parameters:
+          items:
+            $ref: '#/components/schemas/ToolParameterSchema'
+          type: array
+          title: Parameters
+          description: Tool input parameter schemas.
+        module:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Module
+          description: Source module name (e.g. 'web_search', 'file_ops').
+          examples:
+          - web_search
+        is_mcp:
+          type: boolean
+          title: Is Mcp
+          description: True when this tool comes from an MCP server.
+          default: false
+        mcp_server:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mcp Server
+          description: MCP server name when is_mcp is true; null for built-in tools.
+      type: object
+      required:
+      - name
+      - description
+      - short_description
+      - status
+      - requires_confirmation
+      title: ToolOut
+      description: 'Full tool representation including parameter schema.
+
+
+        ``status`` reflects the tool''s current state within the session:
+
+        - ''active''       — loaded in the agent''s active tool set (agent-loaded, ephemeral)
+
+        - ''pinned''       — manually loaded via API or CLI (persists across prompt cycles)
+
+        - ''on_demand''    — available in the catalog, not yet loaded
+
+        - ''disabled''     — blocked for this session
+
+        - ''auto_approved''— active and pre-approved (no confirmation required)'
+    ToolParameterSchema:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Parameter name.
+          examples:
+          - query
+        type:
+          type: string
+          title: Type
+          description: JSON Schema type string (string, integer, boolean, array, object).
+          examples:
+          - string
+        description:
+          type: string
+          title: Description
+          description: Human-readable parameter description.
+          examples:
+          - The search query string.
+        required:
+          type: boolean
+          title: Required
+          description: Whether this parameter must be supplied on every call.
+        default:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: Default
+          description: Default value when the parameter is omitted (null if required).
+        enum:
+          anyOf:
+          - items: {}
+            type: array
+          - type: 'null'
+          title: Enum
+          description: Allowed values when the parameter is an enum; null otherwise.
+      type: object
+      required:
+      - name
+      - type
+      - description
+      - required
+      title: ToolParameterSchema
+      description: JSON Schema description of a single tool parameter.
+    ToolSummary:
+      properties:
+        name:
+          type: string
+          title: Name
+          description: Tool identifier.
+          examples:
+          - web_search
+        short_description:
+          type: string
+          title: Short Description
+          description: One-line summary.
+          examples:
+          - Search the web.
+        status:
+          type: string
+          enum:
+          - active
+          - on_demand
+          - disabled
+          - auto_approved
+          - pinned
+          title: Status
+          description: Current tool status.
+          examples:
+          - on_demand
+        requires_confirmation:
+          type: boolean
+          title: Requires Confirmation
+          description: True when confirmation is required before execution.
+        is_mcp:
+          type: boolean
+          title: Is Mcp
+          description: True when this tool comes from an MCP server.
+          default: false
+      type: object
+      required:
+      - name
+      - short_description
+      - status
+      - requires_confirmation
+      title: ToolSummary
+      description: Lightweight tool entry for list responses.
+    UserOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 uniquely identifying this user.
+          examples:
+          - 3f2504e0-4f89-11d3-9a0c-0305e82c3301
+        username:
+          type: string
+          title: Username
+          description: Display username.
+          examples:
+          - alice
+        email:
+          type: string
+          title: Email
+          description: Registered email address.
+          examples:
+          - alice@example.com
+        role:
+          type: string
+          title: Role
+          description: 'Role controlling access level: ''admin'' or ''user''.'
+          examples:
+          - user
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC timestamp of account creation.
+      type: object
+      required:
+      - id
+      - username
+      - email
+      - role
+      - created_at
+      title: UserOut
+      description: Public user profile returned from GET /api/v1/auth/me.
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+    ViolationRecordOut:
+      properties:
+        chat_id:
+          type: string
+          title: Chat Id
+          description: Chat that generated the violation.
+        channel:
+          type: string
+          title: Channel
+          description: Channel name.
+        violation_type:
+          type: string
+          title: Violation Type
+          description: 'Guard that triggered: ''input'', ''encoding'', ''tool_call'',
+            ''rate_limit'', ''llm_judge''.'
+          examples:
+          - input
+        detail:
+          type: string
+          title: Detail
+          description: Human-readable violation description.
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+          description: UTC timestamp of the violation.
+      type: object
+      required:
+      - chat_id
+      - channel
+      - violation_type
+      - detail
+      - timestamp
+      title: ViolationRecordOut
+      description: A security violation event recorded by the guardrail pipeline.
+    WizardStartRequest:
+      properties:
+        docs_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Docs Url
+          description: URL to fetch configuration docs for wizard context (SSRF-guarded).
+        edit_existing:
+          type: boolean
+          title: Edit Existing
+          description: True to load and edit the existing config file; false to start
+            fresh.
+          default: false
+      type: object
+      title: WizardStartRequest
+      description: Request body for POST /api/v1/config/wizard.
+    WizardStepOut:
+      properties:
+        wizard_id:
+          type: string
+          title: Wizard Id
+          description: Opaque wizard session identifier.
+        step:
+          type: integer
+          title: Step
+          description: Current step index (0-based).
+          examples:
+          - 1
+        total_steps:
+          type: integer
+          title: Total Steps
+          description: Total number of wizard steps.
+          examples:
+          - 3
+        step_name:
+          type: string
+          title: Step Name
+          description: Human-readable step name.
+          examples:
+          - Connect to LLM
+        question:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Question
+          description: LLM-generated question for the user; null on the final step.
+        yaml_preview:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Yaml Preview
+          description: Masked YAML preview of the config so far; populated on the
+            final step.
+        complete:
+          type: boolean
+          title: Complete
+          description: True when all steps are done and the config has been saved.
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: Non-fatal warnings from this step.
+      type: object
+      required:
+      - wizard_id
+      - step
+      - total_steps
+      - step_name
+      - complete
+      title: WizardStepOut
+      description: Current wizard step result.
+    WizardStepRequest:
+      properties:
+        answer:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Answer
+          description: Free-text answer to the current wizard question.
+        data:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Data
+          description: 'Structured step data (e.g. {provider_type: ''openai'', api_key:
+            ''...''}).'
+      type: object
+      title: WizardStepRequest
+      description: 'Request body for POST /api/v1/config/wizard/{wizard_id}/step.
+
+
+        Advances the wizard by one step.  ``answer`` contains the user''s response
+
+        to the current wizard question.  ``data`` carries structured fields such as
+
+        provider type, API key, or model name depending on the current step.'
+  securitySchemes:
+    HTTPBearer:
+      type: http
+      scheme: bearer

@@ -1,0 +1,43 @@
+name: Question / Help
+description: Ask a question about configuration, usage, or behaviour
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before asking, please check:
+        - [README](../blob/main/README.md) and [docs/](../tree/main/docs)
+        - [CONFIGURATION.md](../blob/main/docs/CONFIGURATION.md)
+        - [Existing questions](../issues?q=is%3Aissue+label%3Aquestion)
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: Be as specific as possible — include config snippets, error messages, or command output where relevant.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Topic
+      options:
+        - Installation / setup
+        - Provider / model configuration
+        - Tools and capabilities
+        - Assistant mode (WhatsApp / Telegram)
+        - REST API
+        - Memory and context
+        - RAG / knowledge base
+        - MCP integration
+        - Performance / resource usage
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Cogtrix version
+      placeholder: "0.1.21  (run: grep '^version' pyproject.toml)"
