@@ -46,3 +46,4 @@ class AgentRunConfig:
     llm_timeout: int = 180  # per-call LLM request timeout (seconds)
     bound_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
     compression_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
+    checkpoint_store: Any | None = None  # CheckpointStore for checkpoint tool

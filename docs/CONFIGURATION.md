@@ -448,9 +448,31 @@ docker run -it -e COGTRIX_ALLOWED_WRITE_PATHS="/app:/data" -w /tmp ghcr.io/north
 cogtrix.py --allow-write-path /data/output --allow-write-path /shared/workspace
 ```
 
-Read operations are not affected — they already allow access to both the working directory and the application install directory.
+Read operations default to the working directory and application install directory. To allow reads from additional directories, use `allowed_read_paths`.
 
 **Priority:** CLI (`--allow-write-path`) > env var (`COGTRIX_ALLOWED_WRITE_PATHS`) > config file.
+
+### Allowed Read Paths
+
+By default, file read operations (`read_file`, `list_directory`) are restricted to the current working directory and the application install directory. You can extend this with additional directories for read access:
+
+```yaml
+allowed_read_paths:
+  - /workspace
+  - /data/external
+```
+
+This is especially useful in Docker deployments where the project is mounted at a different location than the working directory. For example, if you mount your project at `/workspace` but the container's working directory is `/app`:
+
+```bash
+# Via environment variable (colon-separated)
+docker run -v /home/user/project:/workspace:ro            -e COGTRIX_ALLOWED_READ_PATHS=/workspacecogtrix --prompt "Analyze /workspace/docs"
+
+# Via CLI flag (repeatable)
+cogtrix.py --allow-read-path /workspace
+```
+
+**Priority:** CLI (`--allow-read-path`) > env var (`COGTRIX_ALLOWED_READ_PATHS`) > config file.
 
 ### MCP Servers
 

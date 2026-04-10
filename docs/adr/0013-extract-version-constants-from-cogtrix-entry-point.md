@@ -170,7 +170,7 @@ from `src/cli/args.py` (which already exports `color_enabled()`):
 from src.cli.args import color_enabled
 ```
 
-The release automation (`pyproject.toml` or `.release-please-config.json`)
+The release automation (`pyproject.toml` or ``.github/release/release-please-config.json` (and `release-please-manifest.json`) `)
 must be updated to target `src/_version.py` as the version file.
 
 ---
@@ -207,4 +207,4 @@ must be updated to target `src/_version.py` as the version file.
 | `cogtrix.py` | Replace inline `__version__` / `__copyright__` with `from src._version import ...` |
 | `src/cli/banner.py` | Replace deferred `from cogtrix import ...` with top-level `from src._version import ...`; remove `_get_version_info()` function or simplify it |
 | `src/setup_wizard.py` | Replace duplicated color-support logic with `from src.cli.args import color_enabled` |
-| `.release-please-config.json` or equivalent | Add `src/_version.py` as a version file target |
+| ``.github/release/release-please-config.json` (and `release-please-manifest.json`) ` or equivalent | Add `src/_version.py` as a version file target |
