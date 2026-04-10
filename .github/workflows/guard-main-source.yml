@@ -4,6 +4,10 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   check-source:
     name: Source branch must be next
@@ -18,3 +22,4 @@ jobs:
             exit 1
           fi
           echo "Source branch '$src' — OK"
+

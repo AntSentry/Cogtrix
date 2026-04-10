@@ -5,6 +5,7 @@ Endpoints:
     POST   /api/v1/assistant/start                     — start the assistant service (admin)
     POST   /api/v1/assistant/stop                      — stop the assistant service (admin)
     POST   /api/v1/assistant/outbound                  — send an outbound message (admin)
+    POST   /api/v1/assistant/simulate                  — simulate a message turn (no delivery)
     GET    /api/v1/assistant/chats                     — list active chat sessions (paginated)
     GET    /api/v1/assistant/chats/{key}/messages      — per-chat conversation history
     GET    /api/v1/assistant/scheduled                 — list scheduled messages (paginated)
@@ -57,6 +58,8 @@ from src.api.schemas.assistant import (
     OutboundResponse,
     ScheduledMessageEditRequest,
     ScheduledMessageOut,
+    SimulateOut,
+    SimulateRequest,
     ViolationRecordOut,
 )
 from src.api.schemas.common import APIResponse, CursorPage
@@ -264,10 +267,10 @@ async def start_assistant(
     tool_registry = getattr(request.app.state, "tool_registry", None)
     if app_config is None or tool_registry is None:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
-                "code": "INTERNAL_ERROR",
-                "message": "Cannot start assistant: config or tool registry not available.",
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "Cannot start assistant: server configuration or tool registry is not loaded.",
             },
         )
 
@@ -278,8 +281,11 @@ async def start_assistant(
         request.app.state.assistant_service = new_svc
     except Exception as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "INTERNAL_ERROR", "message": f"Failed to start assistant: {exc}"},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "ASSISTANT_START_FAILED",
+                "message": f"Failed to start assistant: {exc}",
+            },
         ) from exc
 
     return APIResponse(data=_build_status(request.app.state.assistant_service))
@@ -350,8 +356,11 @@ async def send_outbound(
     handler = getattr(svc, "_handler", None)
     if handler is None:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "INTERNAL_ERROR", "message": "Handler not available."},
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "Assistant message handler is not available.",
+            },
         )
 
     services_config: dict = getattr(handler, "_services_config", {})
@@ -393,6 +402,79 @@ async def send_outbound(
         contact_name=contact_name,
         response_text=response_text,
         message_id=message_id,
+    )
+    return APIResponse(data=out)
+
+
+@router.post(
+    "/simulate",
+    summary="Simulate a message turn",
+    description=(
+        "Run the full agent pipeline for a synthetic message without delivering anything "
+        "to the real channel. Useful for testing system-prompt behaviour, workflow responses, "
+        "guardrail reactions, and deferral logic without touching live contacts. "
+        "Supports both inbound (user → agent) and outbound (operator → agent) directions. "
+        "Memory is only updated when persist=true is explicitly set."
+    ),
+    response_model=APIResponse[SimulateOut],
+    responses={
+        200: {"description": "Simulation completed; result returned."},
+        401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
+        409: {"description": "Service not running (ASSISTANT_NOT_RUNNING)."},
+        503: {"description": "Handler not available (SERVICE_UNAVAILABLE)."},
+    },
+)
+async def simulate_turn(
+    request: Request,
+    body: SimulateRequest,
+    current_user: TokenData = Depends(require_admin),
+) -> APIResponse[SimulateOut]:
+    """Simulate a single message turn without sending anything to a real channel (admin only).
+
+    Auth: admin bearer token required.
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, ASSISTANT_NOT_RUNNING,
+    SERVICE_UNAVAILABLE.
+    """
+    svc = _require_service(request)
+
+    handler = getattr(svc, "_handler", None)
+    if handler is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "SERVICE_UNAVAILABLE",
+                "message": "Assistant message handler is not available.",
+            },
+        )
+
+    from src.assistant.handler import SimulateResult
+
+    sim_result: SimulateResult = await asyncio.to_thread(
+        handler.simulate,
+        channel_name=body.channel,
+        chat_id=body.chat_id,
+        message=body.message,
+        direction=body.direction,
+        instructions=body.instructions,
+        sender_id=body.sender_id,
+        sender_name=body.sender_name,
+        persist=body.persist,
+    )
+
+    session_key = f"{body.channel}::{body.chat_id}"
+    out = SimulateOut(
+        channel=body.channel,
+        chat_id=body.chat_id,
+        session_key=session_key,
+        direction=body.direction,
+        response=sim_result.response,
+        suppressed=sim_result.suppressed,
+        deferred=sim_result.deferred,
+        blocked_by_guardrails=sim_result.blocked_by_guardrails,
+        guardrail_reason=sim_result.guardrail_reason,
+        duration_ms=sim_result.duration_ms,
+        memory_persisted=sim_result.memory_persisted,
     )
     return APIResponse(data=out)
 
@@ -521,7 +603,7 @@ async def list_chats(
                     break
         except Exception:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"code": "INVALID_CURSOR", "message": "The pagination cursor is malformed."},
             ) from None
 
@@ -642,7 +724,7 @@ async def get_chat_messages(
             start = decoded_idx
         except Exception:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"code": "INVALID_CURSOR", "message": "The pagination cursor is malformed."},
             ) from None
 
@@ -756,7 +838,7 @@ async def list_scheduled(
                     break
         except Exception:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"code": "INVALID_CURSOR", "message": "The pagination cursor is malformed."},
             ) from None
 
@@ -838,7 +920,9 @@ async def edit_scheduled(
     if body.send_at is not None:
         new_send_at = body.send_at.timestamp()
 
-    ok = scheduler.edit_message(message_id, new_text=body.text, new_send_at=new_send_at)
+    ok = await asyncio.to_thread(
+        scheduler.edit_message, message_id, new_text=body.text, new_send_at=new_send_at
+    )
     if not ok:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -895,7 +979,7 @@ async def cancel_scheduled(
                 message_id = mid
                 break
 
-    ok = scheduler.cancel_message(message_id)
+    ok = await asyncio.to_thread(scheduler.cancel_message, message_id)
     if not ok:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1239,9 +1323,9 @@ async def remove_from_blacklist(
                 )
             del violations_dict[chat_id]
 
-    # Persist the update
+    # Persist the update — offload blocking JSON I/O to a thread
     try:
-        violation_tracker.save()
+        await asyncio.to_thread(violation_tracker.save)
     except Exception as exc:
         log.warning("Failed to persist violation tracker: %s", exc)
 
@@ -1335,7 +1419,7 @@ async def list_knowledge(
                     break
         except Exception:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"code": "INVALID_CURSOR", "message": "The pagination cursor is malformed."},
             ) from None
 
@@ -1385,7 +1469,8 @@ async def search_knowledge(
 
     try:
         results_text = await asyncio.to_thread(knowledge_store.recall, body.query, body.top_k)
-    except Exception:
+    except Exception as exc:
+        log.warning("Knowledge recall failed for query %r: %s", body.query, exc)
         results_text = None
 
     if not results_text:
@@ -1472,7 +1557,7 @@ async def delete_fact(
         ) from None
 
     try:
-        knowledge_store.save()
+        await asyncio.to_thread(knowledge_store.save)
     except Exception as exc:
         log.warning("Failed to persist knowledge store: %s", exc)
 

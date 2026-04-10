@@ -27,6 +27,31 @@ DEFAULT_LOG_FILE = "cogtrix.log"
 # Verbose logging flag - when True, log full content without truncation
 _verbose_logging: bool = False
 
+# Verbosity level: 0=normal, 1=debug, 2=verbose, 3=trace
+_verbosity: int = 0
+
+
+def get_verbosity() -> int:
+    """Return the current verbosity level (0–3)."""
+    return _verbosity
+
+
+def set_verbosity(level: int) -> None:
+    """Set the verbosity level (0–3), clamped to valid range."""
+    global _verbosity, _verbose_logging
+    _verbosity = max(0, min(3, int(level)))
+    _verbose_logging = _verbosity >= 2
+
+
+def is_verbose() -> bool:
+    """Return True when verbosity is 2 (verbose) or higher."""
+    return _verbosity >= 2
+
+
+def is_trace() -> bool:
+    """Return True when verbosity is 3 (trace)."""
+    return _verbosity >= 3
+
 
 # Patterns that look like secrets (compiled once at import time)
 _SENSITIVE_RE = _re.compile(
@@ -92,35 +117,80 @@ class CogtrixLoggerAdapter(logging.LoggerAdapter):  # type: ignore[type-arg]
         return msg, kwargs
 
 
+class _MaxLevelFilter(logging.Filter):
+    """Passes only records strictly below a given level (used to split stdout/stderr)."""
+
+    def __init__(self, max_level: int) -> None:
+        super().__init__()
+        self.max_level = max_level
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno < self.max_level
+
+
 def setup_logging(
     log_file: str | None = None,
     debug: bool = False,
     console_output: bool = False,
     verbose: bool = True,
+    stream_output: bool = False,
+    verbosity: int = 0,
 ) -> logging.Logger:
     """
     Configure logging for Cogtrix application.
 
     Args:
-        log_file: Path to log file. If None, logging is disabled.
-                  If empty string, uses DEFAULT_LOG_FILE.
+        log_file: Path to log file. If None and stream_output is False, logging
+                  is disabled. If empty string, uses DEFAULT_LOG_FILE.
         debug: Enable debug level logging with verbose output.
         console_output: Also output logs to console (stderr).
         verbose: Log full message content without truncation (default: True).
+        stream_output: Route logs to stdout/stderr instead of a file.
+                       DEBUG/INFO → stdout; WARNING/ERROR/CRITICAL → stderr.
+                       Ignored when log_file is explicitly provided.
+        verbosity: Verbosity level 0–3.  0=INFO, 1+=DEBUG.  Levels 2+ enable
+                   full tool I/O logging; level 3 enables LangGraph/memory trace
+                   logging.  When provided, overrides the ``debug`` bool for
+                   level selection and sets the module-level ``_verbosity`` flag
+                   so ``is_verbose()`` / ``is_trace()`` reflect the active level.
 
     Returns:
         Configured logger instance.
     """
     global _verbose_logging
-    _verbose_logging = verbose
+    # verbosity takes precedence over the legacy debug/verbose booleans when non-zero
+    if verbosity:
+        set_verbosity(verbosity)
+        debug = verbosity >= 1
+        verbose = verbosity >= 2
+    else:
+        _verbose_logging = verbose
 
     # Clear any existing handlers
     logger.handlers.clear()
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
 
+    # --log-file always takes priority; stream_output only applies when no file is given
+    if log_file is None and stream_output:
+        fmt = CogtrixFormatter(debug=debug)
+        level = logging.DEBUG if debug else logging.INFO
+
+        stdout_handler = logging.StreamHandler(sys.stdout)
+        stdout_handler.setLevel(level)
+        stdout_handler.addFilter(_MaxLevelFilter(logging.WARNING))
+        stdout_handler.setFormatter(fmt)
+        logger.addHandler(stdout_handler)
+
+        stderr_handler = logging.StreamHandler(sys.stderr)
+        stderr_handler.setLevel(logging.WARNING)
+        stderr_handler.setFormatter(fmt)
+        logger.addHandler(stderr_handler)
+
+        logger.info("Logging initialized: stdout/stderr (debug=%s)", debug)
+        return logger
+
     # If no log file specified, return logger without handlers (no-op logging)
     if log_file is None:
-        # Add null handler to prevent "no handlers" warning
         logger.addHandler(logging.NullHandler())
         return logger
 
@@ -150,7 +220,7 @@ def setup_logging(
         logger.addHandler(console_handler)
 
     # Log initial message
-    logger.info(f"Logging initialized: {log_file} (debug={debug})")
+    logger.info("Logging initialized: %s (debug=%s)", log_file, debug)
 
     return logger
 
@@ -181,15 +251,15 @@ def clear_request_id() -> None:
 def log_user_message(message: str) -> None:
     """Log a user message."""
     log = get_logger()
-    log.info(f"User: {_truncate(message, 200)}")
+    log.info("User: %s", _truncate(message, 200))
 
 
 def log_agent_response(response: str, token_count: int | None = None) -> None:
     """Log an agent response."""
     log = get_logger()
     token_info = f" ({token_count} tokens)" if token_count else ""
-    log.info(f"Agent response{token_info}")
-    log.debug(f"Agent: {_truncate(response, 500)}")
+    log.info("Agent response%s", token_info)
+    log.debug("Agent: %s", _truncate(response, 500))
 
 
 def log_tool_call(
@@ -203,18 +273,18 @@ def log_tool_call(
     log = get_logger()
 
     if error:
-        log.error(f"Tool failed: {tool_name} - {error}")
+        log.error("Tool failed: %s - %s", tool_name, error)
         if inputs:
-            log.debug(f"Tool input: {inputs}")
+            log.debug("Tool input: %s", inputs)
         return
 
     duration_str = f" ({duration:.2f}s)" if duration else ""
-    log.info(f"Tool: {tool_name}{duration_str}")
+    log.info("Tool: %s%s", tool_name, duration_str)
 
     if inputs:
-        log.debug(f"Tool input: {inputs}")
+        log.debug("Tool input: %s", inputs)
     if output:
-        log.debug(f"Tool output: {_truncate(output, 300)}")
+        log.debug("Tool output: %s", _truncate(output, 300))
 
 
 def log_llm_call(
@@ -226,10 +296,10 @@ def log_llm_call(
     """Log an LLM invocation."""
     log = get_logger()
     token_info = f", {token_count} tokens" if token_count else ""
-    log.info(f"LLM: {provider}/{model}{token_info}")
+    log.info("LLM: %s/%s%s", provider, model, token_info)
 
     if reasoning:
-        log.debug(f"LLM reasoning: {_truncate(reasoning, 400)}")
+        log.debug("LLM reasoning: %s", _truncate(reasoning, 400))
 
 
 def log_memory_context(
@@ -240,7 +310,7 @@ def log_memory_context(
     """Log memory context preparation."""
     log = get_logger()
     token_info = f", ~{token_estimate} tokens" if token_estimate else ""
-    log.debug(f"Context: mode={mode}, {message_count} messages{token_info}")
+    log.debug("Context: mode=%s, %d messages%s", mode, message_count, token_info)
 
 
 def log_error(
@@ -254,14 +324,14 @@ def log_error(
     error_msg = str(error)
 
     if context:
-        log.error(f"{context}: {error_type} - {error_msg}")
+        log.error("%s: %s - %s", context, error_type, error_msg)
     else:
-        log.error(f"{error_type}: {error_msg}")
+        log.error("%s: %s", error_type, error_msg)
 
     if include_trace:
         import traceback
 
-        log.debug(f"Traceback:\n{traceback.format_exc()}")
+        log.debug("Traceback:\n%s", traceback.format_exc())
 
 
 def log_session_info(
@@ -273,10 +343,10 @@ def log_session_info(
 ) -> None:
     """Log session information at startup."""
     log = get_logger()
-    log.info(f"Session started: {session_id}")
-    log.info(f"Provider: {provider}/{model}")
-    log.info(f"Memory mode: {memory_mode}")
-    log.debug(f"Existing messages: {message_count}")
+    log.info("Session started: %s", session_id)
+    log.info("Provider: %s/%s", provider, model)
+    log.info("Memory mode: %s", memory_mode)
+    log.debug("Existing messages: %d", message_count)
 
 
 def log_delegation(
@@ -292,12 +362,12 @@ def log_delegation(
     duration_str = f" ({duration:.2f}s)" if duration else ""
 
     if success:
-        log.info(f"Delegation to {target_model}: success{duration_str}")
+        log.info("Delegation to %s: success%s", target_model, duration_str)
     else:
-        log.error(f"Delegation to {target_model}: failed - {error}")
+        log.error("Delegation to %s: failed - %s", target_model, error)
 
-    log.debug(f"Delegation task: {_truncate(task, 200)}")
-    log.debug(f"Response format: {response_format}")
+    log.debug("Delegation task: %s", _truncate(task, 200))
+    log.debug("Response format: %s", response_format)
 
 
 # LangChain callback handler for LLM observability

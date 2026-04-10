@@ -23,6 +23,7 @@ import socket
 import sys
 import tempfile
 import threading
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from string import Template
@@ -37,12 +38,14 @@ try:
     from rich.console import Console as _RichConsole
     from rich.markdown import Markdown as _RichMarkdown
     from rich.panel import Panel as _RichPanel
+    from rich.syntax import Syntax as _RichSyntax
 
     _rich_console: Any = _RichConsole()
 except ImportError:
     _RichConsole = None  # type: ignore[assignment, misc]
     _RichMarkdown = None  # type: ignore[assignment, misc]
     _RichPanel = None  # type: ignore[assignment, misc]
+    _RichSyntax = None  # type: ignore[assignment, misc]
     _rich_console = None
 
 log = logging.getLogger("cogtrix")
@@ -88,6 +91,17 @@ def _BC(t: str) -> str:
 def _BG(t: str) -> str:
     """Bold green."""
     return f"\033[1;32m{t}\033[0m" if color_enabled() else t
+
+
+def _mask_api_key(key: str) -> str:
+    """Return a display-safe masked version of an API key.
+
+    Shows the first 3 and last 4 characters when the key is at least 10
+    characters long; otherwise returns ``***`` to avoid revealing short keys.
+    """
+    if len(key) < 10:
+        return "***"
+    return key[:3] + "***" + key[-4:]
 
 
 # ── Spinner ──────────────────────────────────────────────────────────
@@ -152,10 +166,26 @@ def _print_banner() -> None:
 
 
 def _print_config_box(yaml_text: str) -> None:
-    """Print YAML content inside a box-drawn frame."""
-    lines = yaml_text.rstrip().split("\n")
-    inner_w = max((len(line) for line in lines), default=0) + 2
-    inner_w = max(inner_w, 30)  # minimum width
+    """Print YAML content with syntax highlighting at full terminal width."""
+    if _rich_console is not None and _RichPanel is not None and _RichSyntax is not None:
+        _rich_console.print()
+        _rich_console.print(
+            _RichPanel(
+                _RichSyntax(
+                    yaml_text.rstrip(), "yaml", theme="monokai", background_color="default"
+                ),
+                title="Generated Configuration",
+                border_style="cyan",
+                padding=(1, 2),
+            )
+        )
+        return
+
+    # Plain-text fallback: use terminal width
+    import shutil
+
+    term_w = shutil.get_terminal_size((80, 24)).columns
+    inner_w = max(term_w - 4, 30)  # 2 chars indent + 2 border chars
 
     header = " Generated Configuration "
     bar_len = inner_w - len(header)
@@ -165,7 +195,8 @@ def _print_config_box(yaml_text: str) -> None:
     print(
         f"  {_C('\u256d')}{_C('\u2500' * bar_l)}{_BC(header)}{_C('\u2500' * bar_r)}{_C('\u256e')}"
     )
-    for line in lines:
+    masked = _mask_secrets(yaml_text)
+    for line in masked.rstrip().split("\n"):
         padded = line.ljust(inner_w)
         print(f"  {_C('\u2502')}{padded}{_C('\u2502')}")
     print(f"  {_C('\u2570')}{_C('\u2500' * inner_w)}{_C('\u256f')}")
@@ -182,13 +213,97 @@ _DOCS_PATH = Path(__file__).resolve().parent.parent / "docs" / "CONFIGURATION.md
 _MAX_DOC_SIZE = 10 * 1024 * 1024  # 10 MB
 _DEFAULT_OUTPUT_PATH = Path.home() / ".cogtrix.yaml"
 
+# ── Doc section helpers ───────────────────────────────────────────────
+
+#: Matches H1/H2/H3 headings for doc section splitting.
+_SECTION_RE = re.compile(r"^#{1,3} (.+)$", re.MULTILINE)
+
+
+def _index_docs(docs_text: str) -> dict[str, str]:
+    """Split docs into sections keyed by heading text (lowercase).
+
+    Returns an ordered dict so the first entry is always the intro/overview.
+    Returns an empty dict when *docs_text* is empty or has no recognisable headings.
+    """
+    if not docs_text.strip():
+        return {}
+    matches = list(_SECTION_RE.finditer(docs_text))
+    if not matches:
+        return {}
+    sections: dict[str, str] = {}
+    for i, match in enumerate(matches):
+        heading = match.group(1).strip()
+        start = match.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(docs_text)
+        content = docs_text[start:end].strip()
+        key = heading.lower()
+        # Deduplicate keys that share the same heading text
+        if key in sections:
+            key = f"{key}_{i}"
+        sections[key] = content
+    return sections
+
+
+def _retrieve_relevant_sections(
+    query: str,
+    docs_index: dict[str, str],
+    max_chars: int = 6000,
+) -> str:
+    """Return doc sections most relevant to *query*, up to *max_chars* total.
+
+    Matching: a section is included when its heading (key) contains any
+    non-trivial word (length > 2) from *query*, case-insensitively.
+
+    Always prepends the first section (intro/overview) when there are matches
+    and space allows.  Falls back to the first *max_chars* of the full docs
+    when no sections match.  Returns ``""`` for an empty index.
+    """
+    if not docs_index:
+        return ""
+
+    keys = list(docs_index.keys())
+    words = [w.lower() for w in re.split(r"\W+", query) if len(w) > 2]
+
+    matched_keys = [k for k in keys if any(word in k for word in words)]
+
+    if not matched_keys:
+        # Fallback: first max_chars of full docs (sections in order)
+        full = "\n\n".join(docs_index.values())
+        return full[:max_chars]
+
+    # Build ordered result: intro first, then matched sections (no duplicates)
+    result_keys: list[str] = []
+    seen: set[str] = set()
+    if keys:
+        result_keys.append(keys[0])
+        seen.add(keys[0])
+    for k in matched_keys:
+        if k not in seen:
+            result_keys.append(k)
+            seen.add(k)
+
+    parts: list[str] = []
+    total = 0
+    for k in result_keys:
+        content = docs_index[k]
+        gap = 2 if parts else 0  # "\n\n" separator
+        if total + gap + len(content) > max_chars:
+            remaining = max_chars - total - gap
+            if remaining > 200:
+                parts.append(content[:remaining])
+            break
+        parts.append(content)
+        total += gap + len(content)
+
+    return "\n\n".join(parts)
+
+
 _WIZARD_SYSTEM_PROMPT = Template("""\
 You are the Cogtrix setup wizard. Your job is to help the user create a \
 configuration file for Cogtrix by asking targeted questions.
 
-## Documentation
-
-$docs
+Reference the documentation sections provided in each user message when relevant. \
+Ask one question at a time. Output only valid YAML in fenced blocks when ready.
 
 ## Existing Configuration
 
@@ -196,12 +311,27 @@ $existing_config
 
 ## Bootstrap Provider
 
-The user already has a working LLM connection with these settings:
+The user completed Step 1 and already has a verified, working LLM connection:
 - Provider name: $bootstrap_provider
+- Provider type: $bootstrap_type
+- Base URL: $bootstrap_base_url
 - Model: $bootstrap_model
+- API key configured: $bootstrap_has_key
 
-Include this as a provider entry (connection info only) and create a model entry \
-referencing it in the generated config. Use ``models.default`` to set it as active.
+**Use these values directly in the YAML config. Do NOT ask the user about the \
+bootstrap provider — type, base URL, model name, and API key are already known.**
+
+## Active (Production) Model
+
+$production_context
+
+All API keys are managed outside the config and will be injected automatically. \
+Use the literal placeholder ``"your-api-key-here"`` for every api_key field. \
+Do NOT ask for any key value, do NOT include any real key or secret — not in \
+the YAML values, not in comments, not in "Next steps" or anywhere else.
+
+Include all configured providers as entries (connection info only) and create \
+model entries referencing them. Use ``models.default`` to set the active model.
 
 ## Instructions
 
@@ -216,14 +346,67 @@ Do not ask about features the user does not need.
 - When you have enough information, produce the COMPLETE configuration as a \
 YAML block enclosed in ```yaml``` and ``` markers.
 - Include comments in the YAML explaining each section.
-- Never include actual API keys in the output \u2014 use placeholder values like \
-"your-api-key-here" and tell the user to replace them.
+- Never include actual API keys or secrets anywhere in your output (not in values, \
+not in comments). Use ``"your-api-key-here"`` as the only placeholder — the real \
+key is injected automatically and the user never needs to copy-paste it.
 - If editing an existing config, preserve settings the user does not want to change.
 - Providers should contain only connection info (type, base_url, api_key). \
 Model settings (model name, temperature, context_window, max_tokens) go in the models section.
 - Use ``models.default: <alias>`` to set the active model.
 - Do not use top-level ``provider`` or ``model`` keys — those are deprecated.\
 """)
+
+
+# ── YAML secret sanitization ─────────────────────────────────────────
+
+
+#: Case-insensitive substrings that identify secret-bearing keys.
+_SECRET_KEY_PATTERNS = (
+    "api_key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "credential",
+    "private_key",
+    "client_secret",
+)
+
+
+def _sanitize_yaml_for_prompt(yaml_str: str) -> str:
+    """Redact secret values from a YAML string before injecting into an LLM prompt.
+
+    Walks the parsed YAML tree recursively and replaces the value of any key
+    whose name contains a secret-bearing substring (case-insensitive) with
+    ``"***"``.  Non-secret fields (model, provider, base_url, etc.) are
+    preserved unchanged so the wizard can still read the existing config.
+
+    Returns ``"[existing config redacted — could not parse]"`` if the YAML
+    cannot be parsed, and an empty string unchanged if the input is empty.
+    """
+    if not yaml_str or not yaml_str.strip():
+        return yaml_str
+
+    def _is_secret_key(key: str) -> bool:
+        low = str(key).lower()
+        return any(pat in low for pat in _SECRET_KEY_PATTERNS)
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: ("***" if _is_secret_key(k) else _walk(v)) for k, v in node.items()}
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        return node
+
+    try:
+        parsed = yaml.safe_load(yaml_str)
+        if parsed is None:
+            return yaml_str  # empty YAML (e.g. whitespace-only) — return as-is
+        sanitized = _walk(parsed)
+        return yaml.dump(sanitized, default_flow_style=False, allow_unicode=True)
+    except yaml.YAMLError:
+        return "[existing config redacted — could not parse]"
 
 
 # ── Main wizard ──────────────────────────────────────────────────────
@@ -270,26 +453,37 @@ def run_setup_wizard(
 
     # Build system prompt — Template uses $placeholder syntax so curly braces in
     # docs/config content are passed through without escaping.
-    existing_config_raw = existing_yaml or "No existing configuration."
+    # Sanitize the existing config so API keys are not sent to the LLM.
+    existing_config_raw = (
+        _sanitize_yaml_for_prompt(existing_yaml) if existing_yaml else "No existing configuration."
+    )
+    production_info = _maybe_configure_production_model(bootstrap_info, env)
     system_prompt = _WIZARD_SYSTEM_PROMPT.substitute(
-        docs=docs,
         existing_config=existing_config_raw,
         bootstrap_provider=bootstrap_info["provider"],
+        bootstrap_type=bootstrap_info.get("type", "openai"),
+        bootstrap_base_url=bootstrap_info.get("base_url") or "(default)",
         bootstrap_model=bootstrap_info["model"],
+        bootstrap_has_key="yes" if bootstrap_info.get("api_key") else "no",
+        production_context=_format_production_context(bootstrap_info, production_info),
     )
+
+    docs_index = _index_docs(docs)
 
     # ── Step 2: LLM conversation ─────────────────────────────────
     _step(2, "Configure")
     print(f"  {_D('Type quit to cancel at any time.')}\n")
-    final_response = _run_conversation(llm, system_prompt)
+    final_response = _run_conversation(llm, system_prompt, docs_index=docs_index)
 
     # ── Step 3: validate and write ───────────────────────────────
     _step(3, "Save")
     yaml_content = _extract_yaml(final_response)
-    _validate_and_write(yaml_content, bootstrap_info, output)
+    _validate_and_write(yaml_content, bootstrap_info, output, production_info=production_info)
 
     print(f"\n  {_BG(chr(0x2713))} Config written to {_B(str(output))}")
-    print(f"  {_D('Run')} python cogtrix.py {_D('to start Cogtrix.')}\n")
+    print(
+        f"  {_D('Run')} python cogtrix.py {_D('to start Cogtrix.')}\n"
+    )  # codeql[py/clear-text-logging-sensitive-data] no credentials in this message; api_key from bootstrap_info is masked before any display via _mask_secrets()
 
 
 # ── Phase 1: bootstrap ──────────────────────────────────────────────
@@ -323,14 +517,21 @@ def _detect_environment() -> dict[str, Any]:
         ollama_url = _parse_ollama_address(cogtrix_ollama.strip())
     else:
         ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
-    try:
-        req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
-        with urllib.request.urlopen(req, timeout=2) as resp:  # nosec B310
-            if resp.status == 200:
-                env["ollama_running"] = True
-                env["ollama_url"] = ollama_url
-    except Exception:
-        pass
+    if _is_safe_ollama_url(ollama_url):
+        try:
+            req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
+            with urllib.request.urlopen(req, timeout=2) as resp:  # nosec B310
+                if resp.status == 200:
+                    env["ollama_running"] = True
+                    env["ollama_url"] = ollama_url
+        except Exception:
+            pass
+    else:
+        log.warning(
+            "Skipping Ollama auto-detection — OLLAMA_BASE_URL %r resolves to a "
+            "restricted address and will not be probed automatically.",
+            _redact_url_creds(ollama_url),
+        )
 
     return env
 
@@ -406,8 +607,98 @@ def _extract_config_info(yaml_content: str) -> dict[str, Any]:
         return {}
 
 
+def _maybe_configure_production_model(
+    bootstrap_info: dict[str, Any],
+    env: dict[str, Any],
+) -> dict[str, Any]:
+    """Offer to configure a separate production model after Step 1.
+
+    The bootstrap model (used to run the wizard) may be small or cheap.
+    This scripted prompt lets the user configure a more capable model for
+    Cogtrix's day-to-day use without leaving the wizard.
+
+    Returns either *bootstrap_info* unchanged (same model for both roles)
+    or a fresh ``production_info`` dict from a second ``_bootstrap_llm`` run.
+    """
+    model = bootstrap_info["model"]
+    provider = bootstrap_info["provider"]
+    print(
+        f"\n  {_D('Wizard ran with:')} {_B(model)} "
+        f"{_D('on')} {_B(provider)}"
+        f"  {_D('(this will be your active Cogtrix model)')}"
+    )
+    choice = _ask_choice(
+        "Configure a different model for Cogtrix",
+        choices=["yes", "no"],
+        default="no",
+    )
+    if choice != "yes":
+        return bootstrap_info
+
+    print(
+        f"\n  {_D('Enter the connection details for your production model.')}\n"
+        f"  {_D('The wizard will test the connection before proceeding.')}\n"
+    )
+    _, production_info = _bootstrap_llm(env, {})
+    return production_info
+
+
+def _format_production_context(
+    bootstrap_info: dict[str, Any],
+    production_info: dict[str, Any],
+) -> str:
+    """Render the production-model block for the wizard system prompt.
+
+    When bootstrap == production the LLM is told to use the bootstrap as
+    the active model.  When they differ it receives the full production
+    connection context so it can write a two-provider config without asking.
+    """
+    if production_info is bootstrap_info or (
+        production_info.get("provider") == bootstrap_info.get("provider")
+        and production_info.get("model") == bootstrap_info.get("model")
+    ):
+        return (
+            f"Same as bootstrap: use {bootstrap_info['provider']} / "
+            f"{bootstrap_info['model']} as models.default."
+        )
+
+    return (
+        "The user configured a separate production model in Step 1:\n"
+        f"- Provider name: {production_info['provider']}\n"
+        f"- Provider type: {production_info.get('type', 'openai')}\n"
+        f"- Base URL: {production_info.get('base_url') or '(default)'}\n"
+        f"- Model: {production_info['model']}\n"
+        f"- API key configured: {'yes' if production_info.get('api_key') else 'no'}\n"  # codeql[py/clear-text-logging-sensitive-data] only presence is reported, not the key value itself
+        "\n"
+        "Add this as a second provider entry in the config and set it as "
+        "models.default. Keep the bootstrap provider in the providers section "
+        "too, but do NOT set it as the active model."
+    )
+
+
 def _list_ollama_models(base_url: str) -> list[str]:
     """Fetch and display installed Ollama models. Returns model names."""
+    from urllib.parse import urlparse as _urlparse
+
+    _parsed = _urlparse(base_url)
+    _hostname = _parsed.hostname or ""
+    _port = _parsed.port or 80
+    try:
+        socket.getaddrinfo(_hostname, _port)
+    except OSError:
+        log.warning(
+            "Cannot reach Ollama at %r — hostname did not resolve. "
+            "If running inside Docker, try --network host.",
+            _redact_url_creds(base_url),
+        )
+        return []
+    if not _is_safe_ollama_url(base_url, allow_private=True):
+        log.warning(
+            "Skipping model list — %r resolved to a restricted address "
+            "(link-local or reserved range). Use a loopback or LAN address.",
+            _redact_url_creds(base_url),
+        )
+        return []
     try:
         req = urllib.request.Request(f"{base_url}/api/tags")
         with urllib.request.urlopen(req, timeout=5) as resp:  # nosec B310
@@ -432,6 +723,35 @@ def _list_ollama_models(base_url: str) -> list[str]:
         return []
 
 
+def _extract_connection_error(exc: Exception) -> str:
+    """Extract a human-readable message from an LLM API exception.
+
+    The openai SDK builds ``exc.message`` as
+    ``"Error code: {status} - {body_repr}"`` which is noisy.  The clean
+    human-readable message is nested inside ``exc.body``.
+
+    For ``APIConnectionError`` (host unreachable) there is no HTTP status code,
+    so ``exc.message`` is already a clean short string like ``"Connection error."``
+    with no ``"Error code:"`` prefix — that is returned as-is.
+    """
+    # openai SDK: APIStatusError.body is the parsed JSON response body.
+    # The actual message is at body['error']['message'] or body['message'].
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])
+        if body.get("message"):
+            return str(body["message"])
+    # APIConnectionError and similar non-HTTP errors: exc.message is already
+    # a clean short string ("Connection error.", "Timeout.", etc.) with no
+    # "Error code:" prefix.
+    msg = getattr(exc, "message", None)
+    if isinstance(msg, str) and msg and not msg.startswith("Error code:"):
+        return msg
+    return str(exc)
+
+
 def _test_connection(
     provider_type: str,
     model: str,
@@ -440,21 +760,21 @@ def _test_connection(
 ) -> Any | None:
     """Test LLM connectivity. Returns the LLM instance on success, None on failure."""
 
-    from src.agent.core import create_llm_from_provider_config
-    from src.config import ModelConfig, ProviderConfig
-
-    pc = ProviderConfig(
-        name=provider_type,
-        type=provider_type,
-        api_key=api_key,
-        base_url=base_url,
-    )
-    mc = ModelConfig(provider=provider_type, model=model)
+    from src.providers import create_chat_model
 
     try:
-        llm = create_llm_from_provider_config(pc, mc)
+        # Use max_retries=0: we want the connection test to fail fast rather than
+        # retrying internally on network errors (which would make the wizard appear
+        # to hang when the host is truly unreachable).
+        llm = create_chat_model(
+            provider_type,
+            model=model,
+            api_key=api_key,
+            base_url=base_url,
+            max_retries=0,
+        )
     except Exception as exc:
-        print(f"  {_R(chr(0x2717))} Provider setup failed: {exc}")
+        print(f"  {_R(chr(0x2717))} Provider setup failed: {_extract_connection_error(exc)}")
         return None
 
     try:
@@ -468,7 +788,7 @@ def _test_connection(
         print(f"  {_BG(chr(0x2713))} Connected to {_B(provider_type)}/{_B(model)}\n")
         return llm
     except Exception as exc:
-        print(f"  {_R(chr(0x2717))} Connection failed: {exc}\n")
+        print(f"  {_R(chr(0x2717))} Connection failed: {_extract_connection_error(exc)}\n")
         return None
 
 
@@ -479,9 +799,10 @@ def _bootstrap_llm(
     """Phase 1: scripted prompts to get a working LLM instance.
 
     Wraps the provider/model/key questions in a retry loop so that
-    connection failures don't kill the wizard.
+    connection failures don't kill the wizard.  All entered values are
+    carried forward as defaults on each retry attempt.
     """
-    # Determine default provider type from existing config or environment
+    # Determine initial default provider type from existing config or environment
     if existing_info.get("type"):
         default_type = existing_info["type"]
     elif env.get("ollama_running"):
@@ -497,120 +818,135 @@ def _bootstrap_llm(
     else:
         default_type = "openai"
 
+    last: dict[str, Any] = {}  # carries entered values across retry iterations
+
     while True:
-        provider_type = _ask_choice(
+        selected_type = _ask_choice(
             "Provider type",
             choices=["ollama", "openai", "anthropic", "google", "xai"],
-            default=default_type,
+            default=last.get("selected_type") or default_type,
         )
 
         api_key: str | None = None
         base_url: str | None = None
-        provider_name: str = provider_type
-        default_model: str
+        provider_name: str = selected_type
+        provider_type: str = selected_type  # may be remapped (xai → openai)
 
-        if provider_type == "ollama":
-            default_url = env.get("ollama_url", "http://127.0.0.1:11434")
-            if existing_info.get("type") == "ollama" and existing_info.get("base_url"):
-                default_url = existing_info["base_url"]
+        if selected_type == "ollama":
+            default_url = (
+                last.get("base_url")
+                or (
+                    existing_info.get("base_url") if existing_info.get("type") == "ollama" else None
+                )
+                or env.get("ollama_url", "http://127.0.0.1:11434")
+            )
             base_url = _ask_input("Ollama URL", default=default_url)
-
             available = _list_ollama_models(base_url)
-
-            default_model = existing_info.get("model") or "qwen3:8b"
+            default_model = last.get("model") or existing_info.get("model") or "qwen3:8b"
             if available and default_model not in available:
                 default_model = available[0]
             model = _ask_input("Model", default=default_model)
 
-        elif provider_type == "openai":
+        elif selected_type == "openai":
+            prior_key = last.get("api_key") or (
+                existing_info.get("api_key") if existing_info.get("type") == "openai" else None
+            )
             if env.get("openai_key"):
                 print(f"  {_G(chr(0x2713))} Using OPENAI_API_KEY from environment")
                 api_key = env["openai_key"]
-            elif existing_info.get("api_key"):
-                existing_key = existing_info["api_key"]
-                masked = (
-                    existing_key[:4] + "***" + existing_key[-4:] if len(existing_key) > 8 else "***"
-                )
+            elif prior_key:
+                masked = _mask_api_key(prior_key)
                 entered = _ask_input("API key", default=masked, secret=True)
-                api_key = existing_key if entered == masked else entered
+                api_key = prior_key if entered == masked else (entered or None)
             else:
-                api_key = _ask_input("API key", secret=True)
+                entered = _ask_input("API key", secret=True)
+                api_key = entered or None
 
-            default_base = "https://api.openai.com/v1"
-            if existing_info.get("type") == "openai" and existing_info.get("base_url"):
-                default_base = existing_info["base_url"]
+            default_base = (
+                last.get("base_url")
+                or (
+                    existing_info.get("base_url") if existing_info.get("type") == "openai" else None
+                )
+                or "https://api.openai.com/v1"
+            )
             base_url = _ask_input("Base URL", default=default_base)
-
             if base_url != "https://api.openai.com/v1":
                 provider_name = _ask_input(
                     "Provider name",
-                    default=existing_info.get("provider", "openai"),
+                    default=last.get("provider_name") or existing_info.get("provider") or "openai",
                 )
             else:
                 provider_name = "openai"
-
-            default_model = existing_info.get("model") or "gpt-4.1-mini"
+            default_model = last.get("model") or existing_info.get("model") or "gpt-4.1-mini"
             model = _ask_input("Model", default=default_model)
 
-        elif provider_type == "anthropic":
+        elif selected_type == "anthropic":
+            prior_key = last.get("api_key") or (
+                existing_info.get("api_key") if existing_info.get("type") == "anthropic" else None
+            )
             if env.get("anthropic_key"):
                 print(f"  {_G(chr(0x2713))} Using ANTHROPIC_API_KEY from environment")
                 api_key = env["anthropic_key"]
-            elif existing_info.get("api_key") and existing_info.get("type") == "anthropic":
-                existing_key = existing_info["api_key"]
-                masked = (
-                    existing_key[:4] + "***" + existing_key[-4:] if len(existing_key) > 8 else "***"
-                )
+            elif prior_key:
+                masked = _mask_api_key(prior_key)
                 entered = _ask_input("API key", default=masked, secret=True)
-                api_key = existing_key if entered == masked else entered
+                api_key = prior_key if entered == masked else (entered or None)
             else:
-                api_key = _ask_input("API key", secret=True)
-
+                entered = _ask_input("API key", secret=True)
+                api_key = entered or None
             provider_name = "anthropic"
-            default_model = existing_info.get("model") or "claude-sonnet-4-5"
+            default_model = last.get("model") or existing_info.get("model") or "claude-sonnet-4-5"
             model = _ask_input("Model", default=default_model)
 
-        elif provider_type == "google":
+        elif selected_type == "google":
+            prior_key = last.get("api_key") or (
+                existing_info.get("api_key") if existing_info.get("type") == "google" else None
+            )
             if env.get("gemini_key"):
                 print(f"  {_G(chr(0x2713))} Using GEMINI_API_KEY from environment")
                 api_key = env["gemini_key"]
-            elif existing_info.get("api_key") and existing_info.get("type") == "google":
-                existing_key = existing_info["api_key"]
-                masked = (
-                    existing_key[:4] + "***" + existing_key[-4:] if len(existing_key) > 8 else "***"
-                )
+            elif prior_key:
+                masked = _mask_api_key(prior_key)
                 entered = _ask_input("API key", default=masked, secret=True)
-                api_key = existing_key if entered == masked else entered
+                api_key = prior_key if entered == masked else (entered or None)
             else:
-                api_key = _ask_input("API key", secret=True)
-
+                entered = _ask_input("API key", secret=True)
+                api_key = entered or None
             provider_name = "google"
-            default_model = existing_info.get("model") or "gemini-2.5-flash"
+            default_model = last.get("model") or existing_info.get("model") or "gemini-2.5-flash"
             model = _ask_input("Model", default=default_model)
 
         else:  # xai
+            prior_key = last.get("api_key") or (
+                existing_info.get("api_key")
+                if existing_info.get("type") == "openai" and existing_info.get("provider") == "xai"
+                else None
+            )
             if env.get("xai_key"):
                 print(f"  {_G(chr(0x2713))} Using XAI_API_KEY from environment")
                 api_key = env["xai_key"]
-            elif (
-                existing_info.get("api_key")
-                and existing_info.get("type") == "openai"
-                and existing_info.get("provider") == "xai"
-            ):
-                existing_key = existing_info["api_key"]
-                masked = (
-                    existing_key[:4] + "***" + existing_key[-4:] if len(existing_key) > 8 else "***"
-                )
+            elif prior_key:
+                masked = _mask_api_key(prior_key)
                 entered = _ask_input("API key", default=masked, secret=True)
-                api_key = existing_key if entered == masked else entered
+                api_key = prior_key if entered == masked else (entered or None)
             else:
-                api_key = _ask_input("API key", secret=True)
-
+                entered = _ask_input("API key", secret=True)
+                api_key = entered or None
             provider_name = "xai"
             base_url = "https://api.x.ai/v1"
             provider_type = "openai"
-            default_model = existing_info.get("model") or "grok-4.1-fast"
+            default_model = last.get("model") or existing_info.get("model") or "grok-4.1-fast"
             model = _ask_input("Model", default=default_model)
+
+        # Persist all entered values so the next retry uses them as defaults
+        last = {
+            "selected_type": selected_type,
+            "type": provider_type,
+            "model": model,
+            "api_key": api_key,
+            "base_url": base_url,
+            "provider_name": provider_name,
+        }
 
         # Test connection
         llm = _test_connection(provider_type, model, api_key, base_url)
@@ -634,11 +970,70 @@ def _bootstrap_llm(
 # ── Documentation & config loading ───────────────────────────────────
 
 
-def _is_safe_url(url: str) -> bool:
-    """Return True if all resolved IP addresses for *url* are publicly routable.
+def _redact_url_creds(url: str) -> str:
+    """Return *url* with any embedded username/password stripped for safe logging."""
+    try:
+        p = urllib.parse.urlparse(url)
+        netloc = p.hostname or ""
+        if p.port:
+            netloc += f":{p.port}"
+        return urllib.parse.urlunparse(p._replace(netloc=netloc))
+    except Exception:
+        return "<unparseable URL>"
 
-    Blocks loopback, RFC-1918 private, link-local, reserved, and unspecified
-    addresses to prevent SSRF attacks when the wizard fetches docs from a URL.
+
+def _is_safe_ollama_url(url: str, *, allow_private: bool = False) -> bool:
+    """Return True if *url* is safe to probe as an Ollama endpoint.
+
+    Like ``_is_safe_url`` but permits loopback addresses (127.x.x.x /
+    ::1) so that a locally-running Ollama instance is always reachable.
+
+    *allow_private* controls RFC-1918 handling:
+
+    - ``False`` (default) — used for untrusted sources such as the
+      ``OLLAMA_BASE_URL`` env-var probe (BUG-229): RFC-1918 private
+      addresses are blocked alongside link-local, reserved, and unspecified.
+    - ``True`` — used for user-typed wizard input (BUG-230): RFC-1918
+      addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x) are allowed so
+      that Ollama servers on a LAN are reachable.  Link-local (169.254.x.x /
+      AWS metadata), reserved, and unspecified are always blocked.
+
+    Returns False on any parse or DNS resolution failure.
+    """
+    from urllib.parse import urlparse as _urlparse
+
+    try:
+        parsed = _urlparse(url)
+        hostname = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not hostname:
+            return False
+        resolved = socket.getaddrinfo(hostname, port)
+        for _, _, _, _, sockaddr in resolved:
+            ip = ipaddress.ip_address(sockaddr[0])
+            if ip.is_loopback:
+                continue  # always allow localhost (canonical Ollama address)
+            if ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                return False  # always block — never legitimate Ollama targets
+            if not allow_private and ip.is_private:
+                return False  # block RFC-1918 in strict (env-var) mode only
+    except Exception:
+        return False
+    return True
+
+
+def _is_safe_url(url: str, *, allow_local: bool = False) -> bool:
+    """Return True if all resolved IP addresses for *url* are safe to fetch.
+
+    *allow_local* controls what is permitted:
+
+    - ``False`` (default) — strict mode for untrusted URL sources: blocks
+      loopback, RFC-1918 private, link-local, reserved, and unspecified.
+    - ``True`` — relaxed mode for explicitly user-provided URLs (e.g.
+      ``--setup-docs``, API admin wizard ``docs_url``): allows loopback and
+      RFC-1918 private so local/LAN doc servers work. Link-local (169.254.x.x
+      / AWS metadata), reserved, and unspecified are still blocked.
+
     Returns False on any DNS resolution failure.
     """
     from urllib.parse import urlparse as _urlparse
@@ -652,14 +1047,10 @@ def _is_safe_url(url: str) -> bool:
         resolved = socket.getaddrinfo(hostname, port)
         for _, _, _, _, sockaddr in resolved:
             ip = ipaddress.ip_address(sockaddr[0])
-            if (
-                ip.is_private
-                or ip.is_loopback
-                or ip.is_link_local
-                or ip.is_reserved
-                or ip.is_unspecified
-            ):
-                return False
+            if ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                return False  # always block — never a legitimate doc server
+            if not allow_local and (ip.is_loopback or ip.is_private):
+                return False  # block private ranges in strict mode only
     except Exception:
         return False
     return True
@@ -680,8 +1071,11 @@ def _load_docs(url: str | None = None) -> str:
                 raise ValueError(
                     f"Unsupported URL scheme: {parsed.scheme!r} (only http/https allowed)"
                 )
-            if not _is_safe_url(url):
-                log.warning("Blocked potentially unsafe docs URL: %s (using embedded docs)", url)
+            if not _is_safe_url(url, allow_local=True):
+                log.warning(
+                    "Docs URL %s could not be fetched (address not permitted) — using built-in documentation.",
+                    url,
+                )
             else:
                 req = urllib.request.Request(url)
                 with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
@@ -727,18 +1121,43 @@ def _load_existing_config() -> tuple[str, Path | None]:
 # ── Phase 2: conversation ───────────────────────────────────────────
 
 
-def _run_conversation(llm: Any, system_prompt: str) -> str:
+def _run_conversation(
+    llm: Any,
+    system_prompt: str,
+    docs_index: dict[str, str] | None = None,
+) -> str:
     """Phase 2: interactive LLM conversation loop.
 
     The LLM asks questions one at a time; the user responds. When the LLM
     produces a ```yaml``` block, the user is asked to confirm.
+
+    Args:
+        docs_index: Optional section index built by :func:`_index_docs`.
+            When provided, relevant sections are injected as a prefix to each
+            human message so the LLM has just-in-time documentation context
+            without embedding the entire file upfront.
 
     Returns:
         The final LLM response containing the YAML configuration.
     """
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-    messages: list[Any] = [SystemMessage(content=system_prompt)]
+    def _augment(user_input: str) -> str:
+        """Prepend relevant doc sections to *user_input* when available."""
+        if not docs_index:
+            return user_input
+        relevant = _retrieve_relevant_sections(user_input, docs_index)
+        if not relevant:
+            return user_input
+        return f"[Relevant documentation]\n{relevant}\n\n[User question]\n{user_input}"
+
+    # Strict OpenAI-compatible backends (vLLM, LiteLLM) reject a messages list
+    # that contains only a SystemMessage — they require at least one HumanMessage.
+    # Seed the conversation with a minimal trigger so the wizard LLM opens first.
+    messages: list[Any] = [
+        SystemMessage(content=system_prompt),
+        HumanMessage(content="Start."),
+    ]
 
     with _spinner("Thinking"):
         response = llm.invoke(messages)
@@ -766,7 +1185,7 @@ def _run_conversation(llm: Any, system_prompt: str) -> str:
             if user_input.lower() in ("quit", "exit", "cancel"):
                 print(f"  {_D('Setup cancelled.')}")
                 raise SystemExit(0)
-            messages.append(HumanMessage(content=user_input))
+            messages.append(HumanMessage(content=_augment(user_input)))
             with _spinner("Thinking"):
                 response = llm.invoke(messages)
             ai_text = response.content if hasattr(response, "content") else str(response)
@@ -786,7 +1205,7 @@ def _run_conversation(llm: Any, system_prompt: str) -> str:
             print(f"  {_D('Setup cancelled.')}")
             raise SystemExit(0)
 
-        messages.append(HumanMessage(content=user_input))
+        messages.append(HumanMessage(content=_augment(user_input)))
         with _spinner("Thinking"):
             response = llm.invoke(messages)
         ai_text = response.content if hasattr(response, "content") else str(response)
@@ -825,31 +1244,52 @@ def _has_yaml_block(text: str) -> bool:
     return "```" in after
 
 
+def _strip_nulls(obj: Any) -> Any:
+    """Recursively remove None values and empty dicts from a config structure.
+
+    Prevents ``services: null`` and similar LLM-generated placeholders from
+    appearing in the written config file.
+    """
+    if not isinstance(obj, dict):
+        return obj
+    result: dict[str, Any] = {}
+    for k, v in obj.items():
+        if v is None:
+            continue
+        stripped = _strip_nulls(v)
+        if isinstance(stripped, dict) and not stripped:
+            continue
+        result[k] = stripped
+    return result
+
+
 def _extract_yaml(text: str) -> str:
     """Extract YAML content from the last ```yaml``` code fence in *text*.
+
+    Uses plain string search so code blocks that appear after the YAML (e.g.
+    shell commands in a "Next steps" section) never bleed into the result.
 
     Raises:
         ValueError: If no ```yaml``` block is found.
     """
-    # Non-greedy first: handles clean cases without nested backticks
-    pattern = re.compile(r"```yaml\s*\n(.*?)```", re.DOTALL)
-    iter_matches = list(pattern.finditer(text))
-    if not iter_matches:
-        # Greedy fallback: from first ```yaml to last ```
-        greedy = re.compile(r"```yaml\s*\n(.*)```", re.DOTALL)
-        greedy_matches = greedy.findall(text)
-        if not greedy_matches:
-            raise ValueError("No ```yaml``` block found in LLM response")
-        return greedy_matches[-1].strip()
-    last = iter_matches[-1]
-    if "```" in text[last.end() :]:
-        # Non-greedy terminated early at a nested ``` inside the block; use greedy
-        # to span from the first ```yaml opener to the last ``` in the text.
-        greedy = re.compile(r"```yaml\s*\n(.*)```", re.DOTALL)
-        greedy_matches = greedy.findall(text)
-        if greedy_matches:
-            return greedy_matches[-1].strip()
-    return last.group(1).strip()
+    start_marker = "```yaml"
+    last_start = text.rfind(start_marker)
+    if last_start == -1:
+        raise ValueError("No ```yaml``` block found in LLM response")
+
+    # Skip past the ```yaml header line to the content
+    newline_pos = text.find("\n", last_start)
+    if newline_pos == -1:
+        raise ValueError("No ```yaml``` block found in LLM response")
+    content_start = newline_pos + 1
+
+    # Stop at the very next ``` (the closing fence), not the last one in the file
+    end_pos = text.find("```", content_start)
+    if end_pos == -1:
+        # Unclosed block — take everything to end of string
+        return text[content_start:].strip()
+
+    return text[content_start:end_pos].strip()
 
 
 # ── Phase 3: validate & write ────────────────────────────────────────
@@ -859,6 +1299,7 @@ def _validate_and_write(
     yaml_content: str,
     bootstrap_info: dict[str, Any],
     output_path: Path,
+    production_info: dict[str, Any] | None = None,
 ) -> None:
     """Phase 3: parse, inject secrets, validate, and write config."""
     try:
@@ -872,7 +1313,8 @@ def _validate_and_write(
         print(f"  {_R('\u2717')} Generated config is not a valid mapping.")
         raise SystemExit(1)
 
-    _inject_bootstrap(data, bootstrap_info)
+    _inject_bootstrap(data, bootstrap_info, production_info=production_info)
+    data = _strip_nulls(data)
 
     # Validate by round-tripping through load_config
     tmp_path: Path | None = None
@@ -900,7 +1342,9 @@ def _validate_and_write(
 
     # Serialize the bootstrap-injected data (not the original LLM text)
     final_yaml = yaml.dump(data, default_flow_style=False, sort_keys=False)
-    masked = _mask_secrets(final_yaml)
+    masked = _mask_secrets(
+        final_yaml
+    )  # codeql[py/clear-text-logging-sensitive-data] api_key values are replaced by _mask_secrets() before any display
     print()
     _print_config_box(masked)
     print()
@@ -918,35 +1362,54 @@ def _validate_and_write(
         os.close(fd)
 
 
-def _inject_bootstrap(data: dict[str, Any], bootstrap_info: dict[str, Any]) -> None:
-    """Replace placeholder API keys with real values from bootstrap."""
-    provider = bootstrap_info["provider"]
-    api_key = bootstrap_info.get("api_key")
-    model = bootstrap_info["model"]
-    base_url = bootstrap_info.get("base_url")
+def _inject_bootstrap(
+    data: dict[str, Any],
+    bootstrap_info: dict[str, Any],
+    production_info: dict[str, Any] | None = None,
+) -> None:
+    """Inject real connection credentials from bootstrap (and optionally production).
 
-    # Ensure provider entry has connection info only (no model fields)
-    providers = data.setdefault("providers", {})
-    provider_cfg = providers.setdefault(provider, {})
-    provider_cfg["type"] = bootstrap_info["type"]
-    if api_key:
-        provider_cfg["api_key"] = api_key
-    if base_url:
-        provider_cfg["base_url"] = base_url
-    # Remove any legacy model field from provider entry
-    provider_cfg.pop("model", None)
-    provider_cfg.pop("temperature", None)
-    provider_cfg.pop("num_ctx", None)
-    provider_cfg.pop("context_window", None)
-    provider_cfg.pop("max_tokens", None)
+    *bootstrap_info* is always written into the providers section.
+    When *production_info* is provided and differs from *bootstrap_info*,
+    it is also written and used as models.default; otherwise the bootstrap
+    provider is the active model.
+    """
+
+    def _write_provider(info: dict[str, Any]) -> None:
+        providers = data.setdefault("providers", {})
+        cfg = providers.setdefault(info["provider"], {})
+        cfg["type"] = info["type"]
+        if info.get("api_key"):
+            cfg["api_key"] = info["api_key"]
+        if info.get("base_url"):
+            cfg["base_url"] = info["base_url"]
+        for legacy in ("model", "temperature", "num_ctx", "context_window", "max_tokens"):
+            cfg.pop(legacy, None)
+
+    _write_provider(bootstrap_info)
+
+    # Determine which provider/model is the active (production) one
+    is_separate = (
+        production_info is not None
+        and production_info is not bootstrap_info
+        and (
+            production_info.get("provider") != bootstrap_info.get("provider")
+            or production_info.get("model") != bootstrap_info.get("model")
+        )
+    )
+    active: dict[str, Any] = bootstrap_info
+    if is_separate:
+        assert production_info is not None  # narrowed by is_separate condition above
+        _write_provider(production_info)
+        active = production_info
 
     # Ensure a default model entry exists in the models registry
     models = data.setdefault("models", {})
     alias = "default_model"
     if alias not in models:
         models[alias] = {
-            "provider": provider,
-            "model": model,
+            "provider": active["provider"],
+            "model": active["model"],
         }
     models["default"] = alias
 
@@ -976,6 +1439,95 @@ def _mask_secrets(yaml_text: str) -> str:
 
 
 # ── Input helpers ────────────────────────────────────────────────────
+
+
+def _read_masked_input(prompt: str) -> str:
+    """Read a line of input displaying '*' for each character typed.
+
+    Uses character-by-character raw terminal reads so the user sees ``*``
+    feedback without the actual characters being echoed.  Falls back to
+    ``getpass`` when stdin is not a TTY or ``termios`` is unavailable
+    (e.g. Windows or piped input).
+
+    Correctly handles multi-byte UTF-8 characters and ANSI escape sequences
+    of arbitrary length (BUG-228, BUG-235).
+    """
+    if not sys.stdin.isatty():
+        return getpass.getpass(prompt)
+    try:
+        import select
+        import termios
+        import tty
+    except ImportError:
+        return getpass.getpass(prompt)
+
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    chars: list[str] = []
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+
+    def _read_byte() -> bytes:
+        return os.read(fd, 1)
+
+    def _read_char() -> str:
+        """Read one complete UTF-8 character from fd."""
+        b0 = _read_byte()
+        if not b0:
+            return ""
+        v = b0[0]
+        if v < 0x80:
+            return b0.decode("utf-8", errors="replace")
+        extra = 1 if v < 0xE0 else (2 if v < 0xF0 else 3)
+        data = b0 + b"".join(_read_byte() for _ in range(extra))
+        return data.decode("utf-8", errors="replace")
+
+    def _drain_escape() -> None:
+        """Consume the remainder of an ANSI/VT escape sequence.
+
+        Uses select with a short timeout so a lone ESC keypress doesn't block.
+        CSI sequences (ESC [) end at the first byte in 0x40–0x7E.
+        SS3 sequences (ESC O, used by F1–F4) have a single final byte.
+        """
+        ready, _, _ = select.select([fd], [], [], 0.05)
+        if not ready:
+            return  # standalone ESC key — nothing more to read
+        nxt = _read_byte()
+        if nxt == b"[":  # CSI — read until final byte (0x40–0x7E)
+            while True:
+                b = _read_byte()
+                if 0x40 <= b[0] <= 0x7E:
+                    break
+        elif nxt == b"O":  # SS3 — one final byte
+            _read_byte()
+        # other two-byte sequences: nxt already consumed
+
+    try:
+        tty.setcbreak(fd)
+        while True:
+            ch = _read_char()
+            if ch in ("\r", "\n"):
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                break
+            if ch in ("\x7f", "\x08"):  # backspace / delete
+                if chars:
+                    chars.pop()
+                    sys.stdout.write("\b \b")
+                    sys.stdout.flush()
+            elif ch == "\x1b":  # escape sequence (arrow keys etc.) — consume and ignore
+                _drain_escape()
+            elif ch.isprintable():
+                chars.append(ch)
+                sys.stdout.write("*")
+                sys.stdout.flush()
+    except KeyboardInterrupt:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        raise
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    return "".join(chars)
 
 
 def _ask_choice(prompt: str, choices: list[str], default: str | None = None) -> str:
@@ -1014,13 +1566,18 @@ def _ask_choice(prompt: str, choices: list[str], default: str | None = None) -> 
 
 
 def _ask_input(prompt: str, default: str | None = None, secret: bool = False) -> str:
-    """Ask the user for free-text input."""
+    """Ask the user for free-text input.
+
+    When *secret* is ``True`` each typed character is echoed as ``*``.
+    An empty response accepts *default* when provided, or returns an empty
+    string — callers treat an empty API key as "no authentication required".
+    """
     suffix = f" {_D(f'[{default}]')}" if default else ""
     full_prompt = f"  {_B(prompt)}{suffix}: "
 
     try:
         if secret:
-            raw = getpass.getpass(full_prompt)
+            raw = _read_masked_input(full_prompt)
         else:
             raw = input(full_prompt)
     except (EOFError, KeyboardInterrupt):
@@ -1030,7 +1587,4 @@ def _ask_input(prompt: str, default: str | None = None, secret: bool = False) ->
     raw = raw.strip()
     if not raw and default:
         return default
-    if not raw and secret:
-        print(f"  {_R('API key cannot be empty. Please try again.')}")
-        return _ask_input(prompt, default=default, secret=secret)
     return raw

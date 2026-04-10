@@ -35,6 +35,46 @@ class ProviderOut(BaseModel):
     )
 
 
+class ProviderCreateRequest(BaseModel):
+    """Request body for adding a new provider at runtime."""
+
+    name: str = Field(
+        ...,
+        description="Provider alias (must be unique). Used in model configs as 'provider'.",
+        examples=["my-openai"],
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$",
+    )
+    type: str = Field(
+        ...,
+        description="Provider type: 'openai', 'ollama', 'anthropic', or 'google'.",
+        examples=["openai"],
+    )
+    base_url: str | None = Field(
+        default=None,
+        description="API base URL. Null uses the provider-type default.",
+        examples=["https://api.openai.com/v1"],
+    )
+    api_key: str | None = Field(
+        default=None,
+        description="API key. Leave null for unauthenticated endpoints (e.g. local Ollama).",
+    )
+
+
+class ProviderPatchRequest(BaseModel):
+    """Request body for updating an existing provider at runtime (all fields optional)."""
+
+    base_url: str | None = Field(
+        default=None,
+        description="New API base URL. Null clears the override and uses the provider default.",
+    )
+    api_key: str | None = Field(
+        default=None,
+        description="New API key. Send an empty string to remove the key.",
+    )
+
+
 class ProviderHealthOut(BaseModel):
     """Provider connectivity health check result."""
 
@@ -159,6 +199,11 @@ class ConfigOut(BaseModel):
         default=None,
         description="Active guardrail configuration (assistant mode).",
     )
+    delegate_enabled: bool = Field(
+        default=True,
+        description="Whether the delegate (parallel delegation) mode is enabled. "
+        "When false, the 'delegate' option should be hidden in the chat UI.",
+    )
 
 
 class ConfigPatchRequest(BaseModel):
@@ -270,6 +315,15 @@ class WizardStepOut(BaseModel):
     complete: bool = Field(
         ...,
         description="True when all steps are done and the config has been saved.",
+    )
+    requires_acceptance: bool = Field(
+        default=False,
+        description=(
+            "True when the LLM has produced a YAML config and the user must explicitly "
+            "accept or reject it before the wizard advances to the save step. "
+            "When true, the frontend should render Accept/Cancel buttons instead of "
+            "a free-text answer input."
+        ),
     )
     warnings: list[str] = Field(
         default_factory=list,

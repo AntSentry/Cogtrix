@@ -63,6 +63,7 @@ jobs:
         run: uv lock
 
       - name: Commit updated lockfile
+        id: commit-lockfile
         if: steps.find-pr.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -87,22 +88,28 @@ jobs:
             --arg branch "$BRANCH" \
             '{message: $message, content: ($content | rtrimstr("\n")), sha: $sha, branch: $branch}' \
             > "$PAYLOAD"
-          gh api "repos/${{ github.repository }}/contents/uv.lock" \
+          RESPONSE=$(gh api "repos/${{ github.repository }}/contents/uv.lock" \
             --method PUT \
-            --input "$PAYLOAD"
+            --input "$PAYLOAD")
+          NEW_SHA=$(echo "$RESPONSE" | jq -r '.commit.sha')
           rm -f "$CONTENT_FILE" "$PAYLOAD"
           echo "Committed uv.lock via GitHub API (auto-signed)"
+          echo "new_sha=${NEW_SHA}" >> "$GITHUB_OUTPUT"
 
       # Release-please PRs are created by GITHUB_TOKEN, which cannot trigger
       # pull_request events — so required status checks never get populated.
       # Post them directly as commit statuses so the PR becomes mergeable.
       # The code itself was already validated before landing on next/main.
+      # Use the SHA from the Contents API response — after the API creates a
+      # new commit, git rev-parse HEAD still points to the pre-commit SHA.
       - name: Post required status checks for release PR
         if: steps.find-pr.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          SHA=$(git rev-parse HEAD)
+          # Use the new commit SHA if uv.lock was updated, otherwise fall back to HEAD
+          NEW_SHA="${{ steps.commit-lockfile.outputs.new_sha }}"
+          SHA="${NEW_SHA:-$(git rev-parse HEAD)}"
           REPO="${{ github.repository }}"
           for context in "Source branch must be next" "Code quality" "Test (Python 3.13)"; do
             gh api "repos/${REPO}/statuses/${SHA}" \

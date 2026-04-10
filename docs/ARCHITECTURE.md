@@ -64,7 +64,7 @@ Cogtrix is a modular LangChain-based AI agent built with a layered architecture:
 ┌───────────────┴───────────────┐ ┌───────────────┴───────────────┐
 │        Memory System          │ │        Tool Modules           │
 │       (src/memory/)           │ │       (src/tools/)            │
-│  • Mode managers              │ │  • 51 built-in tools          │
+│  • Mode managers              │ │  • 60 built-in tools          │
 │  • Context preparation        │ │  • Auto-discovery             │
 │  • JSON persistence           │ │  • Pydantic schemas           │
 └───────────────────────────────┘ └───────────────────────────────┘
@@ -148,7 +148,7 @@ src/
 │   │   ├── memory.py      # Get memory state, switch mode, clear memory (3 endpoints)
 │   │   ├── tools.py       # List tools, load, enable, disable (4 endpoints)
 │   │   ├── config.py      # Read/write config sections, provider management, model aliases (12 endpoints)
-│   │   ├── assistant.py   # Start/stop assistant, channel management, phonebook (16 endpoints)
+│   │   ├── assistant.py   # Start/stop assistant, channel management, phonebook, outbound, campaigns (23 endpoints)
 │   │   ├── workflows.py   # Workflow CRUD, per-workflow docs, chat bindings (11 endpoints)
 │   │   ├── users.py       # User management: list, create, update role, delete (4 admin endpoints)
 │   │   ├── rag.py         # Upload documents, list, delete, query knowledge base (5 endpoints)
@@ -204,10 +204,11 @@ src/
 │   ├── poller.py          # Per-channel polling threads
 │   ├── knowledge.py       # Cross-chat fact extraction + recall
 │   ├── guardrails.py      # Security guardrails (input/output/rate-limit/LLM judge)
-│   ├── deferral.py        # DeferralManager — deferred re-processing passes
-│   ├── scheduler.py       # MessageScheduler — deferred reply delivery
-│   ├── workflows.py       # WorkflowRegistry: YAML definitions, bindings, auto-detect
-│   └── service.py         # Main orchestrator (AssistantService)
+│   ├── deferral.py      # DeferralManager — deferred re-processing passes
+│   ├── scheduler.py     # MessageScheduler — deferred reply delivery
+│   ├── campaign.py      # CampaignManager — multi-contact outbound campaigns
+│   ├── workflows.py     # WorkflowRegistry: YAML definitions, bindings, auto-detect
+│   └── service.py       # Main orchestrator (AssistantService)
 ├── rag/
 │   ├── __init__.py        # RAG module
 │   └── ingest.py          # Document ingestion
@@ -219,9 +220,10 @@ src/
 │   ├── calculator.py      # Math expressions
 │   ├── datetime_tool.py   # Date/time utilities
 │   ├── deep_think.py      # Tree-of-Thought reasoning
-│   ├── delegate.py        # Task delegation
+│   ├── delegate.py        # Task delegation (2 tools)
 │   ├── exa_search.py      # Exa semantic search (3 tools)
-│   ├── file_ops.py        # File operations
+│   ├── file_ops.py        # File operations (6 tools, incl. patch_file)
+│   ├── git_tools.py       # Git operations (7 tools)
 │   ├── google_search.py   # Google Custom Search API
 │   ├── http_request.py    # HTTP requests with SSRF protection
 │   ├── json_tool.py       # JSON processing
@@ -233,7 +235,7 @@ src/
 │   ├── tavily_search.py   # Tavily AI search (2 tools)
 │   ├── text_tools.py      # Text processing
 │   ├── weather.py         # Weather information
-│   ├── web_search.py      # DuckDuckGo search
+│   ├── web_search.py      # DuckDuckGo search (2 tools: search_web, search_news)
 │   ├── whatsapp.py        # WhatsApp messaging (4 tools)
 │   ├── _whatsapp_client.py # Waha HTTP client
 │   ├── telegram.py        # Telegram messaging (4 tools)
@@ -343,7 +345,7 @@ User Input
 | `/quit` | `/exit`, `/q` | End session |
 | `/info` | `/i` | Session information (provider, model, system prompt size, mode) |
 | `/tools` | `/t`, `/tool` | List / manage tools (load, enable, disable) |
-| `/mcp` | | List or restart MCP server connections |
+| `/mcp [restart [name]]` | | List or restart MCP server connections |
 | `/think` | `/T` | Deep Tree-of-Thought reasoning |
 | `/delegate` | `/d` | Force task delegation across models |
 | `/mode` | `/M` | Show / switch memory mode |
@@ -447,8 +449,8 @@ Agent Response
 **Node responsibilities:**
 
 - `call_model` — binds active tools to the LLM via `bind_tools()`, prepends the system message, optionally runs context compression, and invokes the model. Uses `_bound_cache` (an `OrderedDict` with LRU eviction at capacity 8) keyed by a tuple of active tool names. The cache is only rebuilt when the active tool set changes, avoiding redundant `bind_tools()` calls on every LLM invocation.
-- `process_tools` — iterates the last AIMessage's `tool_calls`, executes known tools, and handles unknown tool names via `_resolve_tool_name()`. When the agent calls a tool not yet in the active set, `process_tools` auto-loads it from the on-demand pool (up to `_MAX_TOOL_EXPANSIONS = 3` auto-expansions per graph run). The `on_tool_expansion` callback decouples spinner updates from the orchestration layer — `graph.py` has no UI imports. `request_tools` calls are processed via `_detect_tool_request()` which scans only the current iteration's messages, not the full history.
-- `handle_phantom` — injects a correction hint when the model returns an empty AIMessage with `finish_reason=tool_calls` (a malformed-JSON failure mode seen in vLLM and some inference servers). Retries up to `_MAX_PHANTOM_RETRIES = 3` times before injecting a fallback response.
+- `process_tools` — iterates the last AIMessage's `tool_calls`, executes known tools, and handles unknown tool names via `_resolve_tool_name()`. When the agent calls a tool not yet in the active set, `process_tools` auto-loads it from the on-demand pool (up to `_MAX_TOOL_EXPANSIONS = 3` auto-expansions per graph run). The `on_tool_expansion` callback decouples spinner updates from the orchestration layer — `graph.py` has no UI imports. `request_tools` calls are processed via `_detect_tool_request()` which scans only the current iteration's messages, not the full history. Mid-turn guidance messages injected by this node are sent as `HumanMessage` (not `SystemMessage`) to remain compatible with providers that reject `SystemMessage` outside position 0.
+- `handle_phantom` — injects a correction hint when the model returns an empty AIMessage with `finish_reason=tool_calls` (a malformed-JSON failure mode seen in vLLM and some inference servers). The correction hint is sent as a `HumanMessage`, not a `SystemMessage`, so it is accepted by providers that reject `SystemMessage` outside position 0 (Qwen3, strict vLLM deployments). Retries up to `_MAX_PHANTOM_RETRIES = 3` times before injecting a fallback response.
 
 **Key exports from `graph.py`:**
 
@@ -526,14 +528,19 @@ class SessionState:
     deny_all: bool              # blanket forbid (reset each prompt cycle)
     no_confirm: bool            # True in assistant mode (auto-approve)
     approvals: set[str]         # tools auto-approved via 'a' or /approve
-    loaded_tools: set[str]      # tools dynamically loaded from on-demand pool
+    loaded_tools: set[str]      # agent-loaded + pinned tools currently active
+    pinned_tools: set[str]      # manually pinned tools (persist across prompt cycles)
     all_tool_descriptions: dict[str, str]   # process-scoped, populated at startup
     all_tool_originals: dict[str, Any]      # process-scoped, populated at startup
 ```
 
+**Two-tier tool loading:**
+- **Agent-loaded** tools are added to `loaded_tools` when the LLM calls `request_tools`. They are cleared at prompt boundaries by `reset_for_new_prompt()` (`loaded_tools &= pinned_tools`).
+- **Pinned** tools are in both `loaded_tools` and `pinned_tools`. They are loaded manually via `/tools load`, `PATCH /sessions/{id}/tools`, or `--activate-tools` and persist across prompt cycles until explicitly unloaded.
+
 **Lifetime mapping:**
-- `denials`, `loaded_tools`, `approvals` — session-scoped; cleared on session switch via `reset_for_new_session()`
-- `deny_all` — per-prompt; reset at the start of each new prompt cycle via `reset_for_new_prompt()`
+- `denials`, `loaded_tools`, `pinned_tools`, `approvals` — session-scoped; cleared on session switch via `reset_for_new_session()`
+- `deny_all` — per-prompt; reset at the start of each new prompt cycle via `reset_for_new_prompt()` (`loaded_tools &= pinned_tools` also runs here)
 - `no_confirm` — process-scoped; set once at startup
 - `all_tool_descriptions`, `all_tool_originals` — process-scoped; populated once at startup
 
@@ -594,8 +601,10 @@ Wraps sensitive tools with confirmation prompts.
 - `execute_shell_command`
 - `execute_python`
 - `write_file`
+- `patch_file`
 - `append_file`
 - `http_post`
+- `git_add`, `git_commit`, `git_create_branch`, `git_checkout` (confirmation required)
 - `whatsapp_send`, `whatsapp_send_image` (configurable)
 - `telegram_send`, `telegram_send_photo` (configurable)
 
@@ -605,6 +614,7 @@ Wraps sensitive tools with confirmation prompts.
 @runtime_checkable
 class ConfirmationUI(Protocol):
     def render_prompt(self, tool_name, tool_args) -> str
+    def read_choice(self) -> str
     def pause_spinner(self) -> None
     def resume_spinner(self) -> None
 ```
@@ -1018,7 +1028,7 @@ Incoming Message (from channel.poll())
 | Per-chat context | Private to each `(channel, chat_id)` | `data/history/{session_key}.json` | Independent conversation history, summarization, vector recall |
 | Shared knowledge | Cross-chat | `data/knowledge/facts.json` + `data/vectordb/knowledge/` | Entity-centric facts recalled when relevant to any chat |
 
-**Default Excluded Tools:** `whatsapp_send`, `whatsapp_check`, `whatsapp_send_image`, `whatsapp_contacts`, `telegram_send`, `telegram_check`, `telegram_send_photo`, `telegram_contacts`, `shell`, `write_file`, `append_file`, `read_file`, `read_pdf`, `list_directory`, `file_info`
+**Default Excluded Tools:** `whatsapp_send`, `whatsapp_check`, `whatsapp_send_image`, `whatsapp_contacts`, `telegram_send`, `telegram_check`, `telegram_send_photo`, `telegram_contacts`, `execute_shell_command`, `execute_python`, `write_file`, `append_file`, `read_file`, `read_pdf`, `list_directory`, `file_info`
 
 **Security Guardrails (`src/assistant/guardrails.py`):**
 
@@ -1080,11 +1090,11 @@ Idle 30+ minutes                → ApiSessionRegistry.evict_idle() saves + remo
 Process shutdown                → save_all() flushes all live sessions
 ```
 
-**Turn execution (`turn_runner.py`):** `run_message_turn()` runs `run_agent()` via `asyncio.to_thread` (never blocks the event loop). Three execution modes are supported: `normal` (standard agent run), `think` (deep reasoning via `force_deep_think`), and `delegate` (parallel sub-agent delegation via `force_delegation`). Intermediate agent states (`analyzing`, `deep_thinking`, `researching`, `delegating`) are streamed to the WebSocket for frontend progress visibility.
+**Turn execution (`turn_runner.py`):** `run_message_turn()` runs `run_agent()` via `asyncio.to_thread` (never blocks the event loop). Three execution modes are supported: `normal` (standard agent run), `think` (deep reasoning via `_run_think_pipeline`), and `delegate` (parallel sub-agent delegation via `_run_delegate_pipeline`). Intermediate agent states (`analyzing`, `deep_thinking`, `researching`, `delegating`) are streamed to the WebSocket for frontend progress visibility. Both pipeline helpers check `session.cancel_event.is_set()` between phases; if cancellation arrives during post-processing, an `except asyncio.CancelledError` block resets `session.agent_state = "idle"` before re-raising so the session is never left in a stale intermediate state. The `done` sentinel message uses `asyncio.wait_for(put(), timeout=5.0)` and catches only `TimeoutError` — `asyncio.Queue.put()` never raises `QueueFull` (BUG-AUDIT-001). The `callbacks.py` `WebSocketCallbackHandler` measures tool duration with `time.monotonic()` (consistent with `ToolCallLogger` in `runner.py`; immune to NTP clock-adjustment drift). Prompt character computation in `on_llm_start` is gated behind `log.isEnabledFor(logging.DEBUG)` to avoid an O(n) string scan on every LLM call in production.
 
 **WebSocket streaming (`ws.py`):** `ConnectionManager` maintains one WebSocket per session; a second connection gracefully displaces the first. Messages are typed via `ServerMessage` / `ClientMessage` Pydantic envelopes. A 30-second reconnect buffer with sequence-based replay handles brief disconnections. Server message types include `token`, `tool_start`, `tool_end`, `tool_confirm_request`, `agent_state`, `memory_update`, `error`, `done`, and `pong`.
 
-**Tool confirmation (`confirmation.py`):** `ApiConfirmationUI` implements the `ConfirmationUI` Protocol from `safety.py` over WebSocket, replacing the CLI Rich panel. `read_choice()` polls at 0.5 s intervals with a 5-minute timeout (defaults to deny).
+**Tool confirmation (`confirmation.py`):** `ApiConfirmationUI` implements the `ConfirmationUI` Protocol from `safety.py` over WebSocket, replacing the CLI Rich panel. `read_choice()` polls at 0.5 s intervals with a 5-minute timeout (defaults to deny). `_POLL_INTERVAL` and `_TIMEOUT_SECONDS` are module-level constants so they are assigned once at import time rather than on every poll iteration (BUG-AUDIT-002).
 
 **Database layer (`db/`):** Async SQLAlchemy with `aiosqlite` by default; switch to `asyncpg` via `COGTRIX_DB_URL`. ORM models: `User`, `ApiSessionRecord`, `Message`, `RefreshToken`, `ApiKey`. All access goes through repository classes in `db/repositories/`. Schema migrations use Alembic in production; `Base.metadata.create_all` is available for development.
 
@@ -1094,7 +1104,7 @@ Process shutdown                → save_all() flushes all live sessions
 |---------|--------|
 | Response envelope | `APIResponse[T]`: `{"data": T \| null, "error": APIError \| null}` |
 | Paginated lists | `CursorPage[T]`: opaque base64url cursors; compound `(created_at, id)` keyset for stable ordering |
-| Blocking I/O | All memory, LLM init, file stat, config I/O, and network calls run via `asyncio.to_thread` |
+| Blocking I/O | All memory, LLM init, file stat, config I/O, network calls, and assistant JSON persistence (`violation_tracker.save`, `knowledge_store.save`, `scheduler.edit_message`, `scheduler.cancel_message`) run via `asyncio.to_thread` |
 | Duplicate warm | Per-session `asyncio.Event` in `ApiSessionRegistry` prevents concurrent `warm_session()` races |
 | Thread safety | `WebSocketCallbackHandler` uses `call_soon_threadsafe` + `_try_put_nowait` for per-token enqueue |
 
@@ -1353,15 +1363,15 @@ memory_manager.save()
 
 | Category | Tools | Confirmation |
 |----------|-------|--------------|
-| Read-only | `read_file`, `list_directory`, `search_web` | No |
-| Sensitive | `execute_shell_command`, `write_file`, `execute_python` | Yes |
+| Read-only | `read_file`, `list_directory`, `search_web`, `git_status`, `git_diff`, `git_log` | No |
+| Sensitive | `execute_shell_command`, `write_file`, `patch_file`, `append_file`, `execute_python`, `git_add`, `git_commit`, `git_create_branch`, `git_checkout` | Yes |
 | External | `http_post` | Yes |
 
 Tool confirmation checks are serialized inside `_confirmation_lock` in `create_safe_tool_wrapper()` to eliminate TOCTOU races between `deny_all` / `denials` checks and the prompt display.
 
 ### File Path Safety
 
-All file operations (`read_file`, `write_file`, `append_file`, `list_directory`, `file_info`) validate paths through `_validate_path()` in `src/tools/file_ops.py` before any filesystem access.
+All file operations (`read_file`, `write_file`, `patch_file`, `append_file`, `list_directory`, `file_info`) validate paths through `_validate_path()` in `src/tools/file_ops.py` before any filesystem access.
 
 **Allowed roots:**
 

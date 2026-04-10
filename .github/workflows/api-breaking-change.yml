@@ -1,0 +1,238 @@
+name: API Breaking Change Check
+
+on:
+  pull_request:
+    branches: [main, master, next]
+
+jobs:
+  check-breaking-changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: Install dependencies
+        run: uv sync --extra api --extra dev
+
+      - name: Generate current OpenAPI spec
+        run: |
+          uv run python -c "
+          import json, os, sys
+          os.environ.setdefault('COGTRIX_JWT_SECRET', 'ci-placeholder-secret-32-characters-x')
+          os.environ.setdefault('COGTRIX_DB_URL', 'sqlite+aiosqlite:///ci_temp.db')
+          from src.api.app import create_app
+          app = create_app()
+          spec = app.openapi()
+          with open('/tmp/openapi-current.json', 'w') as f:
+              json.dump(spec, f, indent=2)
+          print(f'Generated spec: {len(spec.get(\"paths\", {}))} paths')
+          "
+
+      - name: Find last stable tag
+        id: find-tag
+        run: |
+          # Find the most recent semver tag (vMAJOR.MINOR.PATCH, no pre-release suffix)
+          LAST_TAG=$(git tag --list 'v*' --sort=-version:refname \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | head -1)
+          if [ -z "$LAST_TAG" ]; then
+            echo "No stable tag found — skipping diff"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=$LAST_TAG" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "Last stable tag: $LAST_TAG"
+          fi
+
+      - name: Generate baseline OpenAPI spec from last tag
+        if: steps.find-tag.outputs.skip == 'false'
+        env:
+          LAST_TAG: ${{ steps.find-tag.outputs.tag }}
+        run: |
+          # Attempt 1: read a pre-committed openapi.json from the tag
+          if git show "${LAST_TAG}:openapi.json" > /tmp/openapi-baseline.json 2>/dev/null; then
+            echo "Loaded baseline from committed openapi.json at ${LAST_TAG}"
+          else
+            # Attempt 2: check out the tag and generate the spec.
+            # Old tags may not have fastapi in core deps — use --extra api.
+            # uv.lock conflicts are expected across versions — reset it.
+            echo "No committed spec at ${LAST_TAG} — generating from source"
+            git stash --include-untracked || true
+            git checkout "${LAST_TAG}" -- . 2>/dev/null || git checkout "${LAST_TAG}"
+            git checkout HEAD -- uv.lock 2>/dev/null || true
+            uv sync --extra api --quiet 2>/dev/null || uv sync --quiet 2>/dev/null || true
+            uv run python -c "
+          import json, os
+          os.environ.setdefault('COGTRIX_JWT_SECRET', 'ci-placeholder-secret-32-characters-x')
+          os.environ.setdefault('COGTRIX_DB_URL', 'sqlite+aiosqlite:///ci_temp.db')
+          from src.api.app import create_app
+          app = create_app()
+          spec = app.openapi()
+          with open('/tmp/openapi-baseline.json', 'w') as f:
+              json.dump(spec, f, indent=2)
+          print(f'Baseline spec: {len(spec.get(\"paths\", {}))} paths')
+            " || echo '{}' > /tmp/openapi-baseline.json
+            # Restore PR branch
+            git checkout - 2>/dev/null || true
+            git stash pop 2>/dev/null || git checkout -- . 2>/dev/null || true
+            uv sync --extra api --extra dev --quiet
+          fi
+
+      - name: Diff OpenAPI specs
+        if: steps.find-tag.outputs.skip == 'false'
+        id: diff
+        run: |
+          python3 - <<'PYEOF'
+          import json, sys, os
+
+          try:
+              old = json.load(open('/tmp/openapi-baseline.json'))
+              new = json.load(open('/tmp/openapi-current.json'))
+          except Exception as e:
+              print(f"::warning::Could not load specs for comparison: {e}")
+              sys.exit(0)
+
+          old_paths = old.get('paths') or {}
+          new_paths = new.get('paths') or {}
+
+          breaking = []
+          warnings_list = []
+
+          # Removed endpoints
+          removed_paths = set(old_paths) - set(new_paths)
+          for path in sorted(removed_paths):
+              breaking.append(f"Removed endpoint: {path}")
+
+          # Removed HTTP methods on existing paths
+          for path in set(old_paths) & set(new_paths):
+              old_methods = set(old_paths[path].keys()) - {'parameters', 'summary', 'description'}
+              new_methods = set(new_paths[path].keys()) - {'parameters', 'summary', 'description'}
+              for method in sorted(old_methods - new_methods):
+                  breaking.append(f"Removed method: {method.upper()} {path}")
+
+          # Removed fields from response schemas (best-effort, shallow check)
+          def get_response_schema(op):
+              try:
+                  return op['responses']['200']['content']['application/json']['schema']
+              except (KeyError, TypeError):
+                  return {}
+
+          def schema_properties(schema):
+              props = schema.get('properties', {})
+              # Also unwrap $ref at top level if needed (shallow)
+              if not props and 'allOf' in schema:
+                  for s in schema['allOf']:
+                      props.update(s.get('properties', {}))
+              return set(props.keys())
+
+          for path in set(old_paths) & set(new_paths):
+              for method in set(old_paths[path].keys()) & set(new_paths[path].keys()):
+                  if method in ('parameters', 'summary', 'description'):
+                      continue
+                  old_schema = get_response_schema(old_paths[path][method])
+                  new_schema = get_response_schema(new_paths[path][method])
+                  old_props = schema_properties(old_schema)
+                  new_props = schema_properties(new_schema)
+                  removed_props = old_props - new_props
+                  if removed_props:
+                      warnings_list.append(
+                          f"Removed response fields from {method.upper()} {path}: "
+                          f"{', '.join(sorted(removed_props))}"
+                      )
+
+          # Write summary for GitHub step summary and PR comment
+          lines = []
+          if breaking:
+              lines.append("## Breaking Changes Detected\n")
+              lines.append(f"Found **{len(breaking)} breaking change(s)**:\n")
+              for item in breaking:
+                  lines.append(f"- {item}")
+              lines.append("")
+          if warnings_list:
+              lines.append("## Possible Breaking Changes (needs review)\n")
+              for item in warnings_list:
+                  lines.append(f"- {item}")
+              lines.append("")
+          if not breaking and not warnings_list:
+              lines.append("## No Breaking Changes Detected\n")
+              lines.append("The OpenAPI contract is backwards-compatible with the last stable release.")
+
+          summary = "\n".join(lines)
+          print(summary)
+
+          # Write to GitHub step summary
+          step_summary = os.environ.get('GITHUB_STEP_SUMMARY', '')
+          if step_summary:
+              with open(step_summary, 'a') as f:
+                  f.write(summary + "\n")
+
+          # Write comment body for next step
+          with open('/tmp/pr-comment.md', 'w') as f:
+              f.write(f"<!-- api-breaking-change-check -->\n")
+              f.write(summary)
+
+          # Exit non-zero only for hard breaking changes
+          if breaking:
+              print(f"\n::error::Breaking changes found. A MAJOR version bump is required, "
+                    f"or the changes must be reverted.")
+              sys.exit(1)
+          PYEOF
+
+      - name: Post PR comment
+        if: always() && steps.find-tag.outputs.skip == 'false' && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body;
+            try {
+              body = fs.readFileSync('/tmp/pr-comment.md', 'utf8');
+            } catch (e) {
+              body = '<!-- api-breaking-change-check -->\nCould not generate OpenAPI diff.';
+            }
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const existing = comments.find(c =>
+              c.body && c.body.startsWith('<!-- api-breaking-change-check -->')
+            );
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Save current spec as artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openapi-spec-${{ github.sha }}
+          path: /tmp/openapi-current.json
+          retention-days: 30

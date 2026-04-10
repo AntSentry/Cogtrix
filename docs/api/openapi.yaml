@@ -187,7 +187,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/APIResponse_UserOut_'
+                $ref: '#/components/schemas/src__api__schemas__common__APIResponse_UserOut___1'
         '401':
           description: Not authenticated (UNAUTHORIZED or TOKEN_EXPIRED).
         '422':
@@ -371,6 +371,8 @@ paths:
                 $ref: '#/components/schemas/APIResponse_SessionOut_'
         '401':
           description: Not authenticated (UNAUTHORIZED or TOKEN_EXPIRED).
+        '409':
+          description: Duplicate session name (SESSION_NAME_DUPLICATE).
         '422':
           description: Request body validation failed (VALIDATION_ERROR).
     get:
@@ -530,12 +532,71 @@ paths:
     delete:
       tags:
       - Sessions
-      summary: Terminate and archive a session
+      summary: Terminate and archive (or permanently delete) a session
       description: Stop any in-progress agent turn, persist memory to disk, and archive
         the session. Archived sessions are excluded from list results by default but
         can be retrieved with include_archived=true. Memory data is retained for 30
-        days after archival.
+        days after archival. Pass permanent=true to irreversibly delete the session
+        and all its messages.
       operationId: delete_session_api_v1_sessions__session_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      - name: permanent
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: When true, permanently delete the session and all its messages.
+            Non-recoverable. When false (default), archive the session.
+          default: false
+          title: Permanent
+        description: When true, permanently delete the session and all its messages.
+          Non-recoverable. When false (default), archive the session.
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Session archived or permanently deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Forbidden (FORBIDDEN).
+        '404':
+          description: Session not found (SESSION_NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/sessions/{session_id}/restore:
+    post:
+      tags:
+      - Sessions
+      summary: Restore (unarchive) a session
+      description: Clear the archived_at timestamp on an archived session, making
+        it visible in the default session listing again. Has no effect on active (non-archived)
+        sessions.
+      operationId: restore_session_api_v1_sessions__session_id__restore_post
       security:
       - HTTPBearer: []
       parameters:
@@ -557,11 +618,11 @@ paths:
         description: JWT for WebSocket connections that cannot set headers.
       responses:
         '200':
-          description: Session archived.
+          description: Session restored.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/APIResponse_NoneType_'
+                $ref: '#/components/schemas/APIResponse_SessionOut_'
         '401':
           description: Not authenticated.
         '403':
@@ -579,11 +640,11 @@ paths:
       tags:
       - Messages
       summary: Send a user message and initiate an agent turn
-      description: Submit a user message to the session. The message is persisted
-        immediately and an agent turn is queued. Connect to the session WebSocket
-        (WS /ws/v1/sessions/{id}) to receive streaming token output while the agent
-        processes the request. The REST response returns the persisted user message
-        — not the agent reply.
+      description: Submit a user message to the session. By default (sync=false) the
+        message is persisted immediately and an agent turn is queued; connect to the
+        session WebSocket to receive streaming output (HTTP 202). Pass ?sync=true
+        to block until the agent turn completes and receive the full response text
+        in the HTTP body (HTTP 200) — no WebSocket needed.
       operationId: send_message_api_v1_sessions__session_id__messages_post
       security:
       - HTTPBearer: []
@@ -594,6 +655,19 @@ paths:
         schema:
           type: string
           title: Session Id
+      - name: sync
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: When true, block until the agent turn completes and return
+            the full response. When false (default), queue the turn and return immediately
+            (HTTP 202).
+          default: false
+          title: Sync
+        description: When true, block until the agent turn completes and return the
+          full response. When false (default), queue the turn and return immediately
+          (HTTP 202).
       - name: token
         in: query
         required: false
@@ -611,12 +685,14 @@ paths:
             schema:
               $ref: '#/components/schemas/SendMessageRequest'
       responses:
-        '202':
-          description: Message accepted; agent turn queued. Stream output via WebSocket.
+        '200':
+          description: Sync turn complete; response text in body (sync=true).
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/APIResponse_MessageOut_'
+              schema: {}
+        '202':
+          description: Message accepted; agent turn queued. Stream output via WebSocket
+            (sync=false).
         '401':
           description: Not authenticated.
         '403':
@@ -1012,8 +1088,8 @@ paths:
       - Tools
       summary: Get session tool status
       description: 'List all tools with their status relative to the given session:
-        active (agent-loaded), pinned (manually loaded, persists across prompts),
-        on_demand (loadable), disabled (blocked), or auto_approved (active + no confirmation).'
+        active (loaded in agent''s tool set), on_demand (loadable), disabled (blocked),
+        or auto_approved (active + no confirmation).'
       operationId: get_session_tools_api_v1_sessions__session_id__tools_get
       security:
       - HTTPBearer: []
@@ -1250,6 +1326,48 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Configuration
+      summary: Add a new provider
+      description: Add a new LLM provider entry to the config file at runtime. The
+        change is persisted to disk and the in-memory config is reloaded immediately.
+        Admin only.
+      operationId: create_provider_api_v1_config_providers_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderCreateRequest'
+      responses:
+        '201':
+          description: Provider created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ProviderOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '409':
+          description: Provider name already exists (PROVIDER_EXISTS).
+        '422':
+          description: Validation error (VALIDATION_ERROR).
   /api/v1/config/providers/{provider_name}:
     get:
       tags:
@@ -1293,18 +1411,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-  /api/v1/config/provider:
-    post:
+    patch:
       tags:
       - Configuration
-      summary: Switch active provider
-      description: Switch the globally active LLM provider. All new sessions and existing
-        sessions that use the global default will use the new provider from the next
-        agent turn. Invalidates the LLM bind-tools cache. Admin only.
-      operationId: switch_provider_api_v1_config_provider_post
+      summary: Update a provider
+      description: Update the base_url and/or api_key of an existing provider. Changes
+        are persisted to disk and the in-memory config is updated immediately. Useful
+        for rotating API keys without re-running the wizard. Admin only.
+      operationId: update_provider_api_v1_config_providers__provider_name__patch
       security:
       - HTTPBearer: []
       parameters:
+      - name: provider_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Provider Name
       - name: token
         in: query
         required: false
@@ -1320,22 +1443,112 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProviderSwitchRequest'
+              $ref: '#/components/schemas/ProviderPatchRequest'
       responses:
         '200':
-          description: Provider switched; updated config snapshot returned.
+          description: Provider updated.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/APIResponse_ConfigOut_'
+                $ref: '#/components/schemas/APIResponse_ProviderOut_'
         '401':
           description: Not authenticated.
         '403':
           description: Admin required (FORBIDDEN).
         '404':
           description: Provider not found (NOT_FOUND).
-        '503':
-          description: Provider unreachable (PROVIDER_UNREACHABLE).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Configuration
+      summary: Remove a provider
+      description: Remove a provider from the config file. Fails with 409 if any active
+        model references this provider. Admin only.
+      operationId: delete_provider_api_v1_config_providers__provider_name__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: provider_name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Provider Name
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Provider removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: Provider not found (NOT_FOUND).
+        '409':
+          description: Provider has an active model (PROVIDER_IN_USE).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/config/provider:
+    post:
+      tags:
+      - Configuration
+      summary: Switch active provider — deprecated
+      description: 'Deprecated: provider switching is no longer supported. Use POST
+        /config/model to switch models instead.'
+      operationId: switch_provider_api_v1_config_provider_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              title: Body
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_ConfigOut_'
+        '410':
+          description: Endpoint removed (GONE).
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
         '422':
           description: Validation Error
           content:
@@ -1891,11 +2104,13 @@ paths:
           title: Token
         description: JWT for WebSocket connections that cannot set headers.
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AssistantStartRequest'
+              anyOf:
+              - $ref: '#/components/schemas/AssistantStartRequest'
+              - type: 'null'
+              title: Body
       responses:
         '200':
           description: Service started (or already running if force_restart=false).
@@ -1915,6 +2130,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+        '503':
+          description: >-
+            Infrastructure not ready (SERVICE_UNAVAILABLE — app config or tool
+            registry missing) or service failed to start (ASSISTANT_START_FAILED).
   /api/v1/assistant/stop:
     post:
       tags:
@@ -1949,6 +2168,55 @@ paths:
           description: Admin required (FORBIDDEN).
         '409':
           description: Service is not running (ASSISTANT_NOT_RUNNING).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/outbound:
+    post:
+      tags:
+      - Assistant Mode
+      summary: Send an outbound message
+      description: Instruct the assistant to initiate a conversation with a phonebook
+        contact. The agent runs with the operator's instructions and sends the generated
+        response to the contact. Admin only.
+      operationId: send_outbound_api_v1_assistant_outbound_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutboundRequest'
+      responses:
+        '200':
+          description: Message sent successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_OutboundResponse_'
+        '400':
+          description: Contact not found or channel not available (BAD_REQUEST).
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '409':
+          description: Service not running (ASSISTANT_NOT_RUNNING).
         '422':
           description: Validation Error
           content:
@@ -2581,6 +2849,297 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/campaigns:
+    get:
+      tags:
+      - Assistant Mode
+      summary: List campaigns
+      description: List all outbound campaigns, optionally filtered by status.
+      operationId: list_campaigns_api_v1_assistant_campaigns_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: status_filter
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - draft
+            - active
+            - paused
+            - completed
+            - cancelled
+            type: string
+          - type: 'null'
+          description: Filter by status.
+          title: Status Filter
+        description: Filter by status.
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Campaign list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_CampaignOut__'
+        '401':
+          description: Not authenticated.
+        '409':
+          description: Service not running.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Assistant Mode
+      summary: Create a campaign
+      description: Create a new multi-contact outbound campaign. Set auto_launch=true
+        to send initial messages immediately. Admin only.
+      operationId: create_campaign_api_v1_assistant_campaigns_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CampaignCreateRequest'
+      responses:
+        '200':
+          description: Campaign created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CampaignOut_'
+        '400':
+          description: Contact not found or channel not available.
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required.
+        '409':
+          description: Service not running.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/campaigns/{campaign_id}:
+    get:
+      tags:
+      - Assistant Mode
+      summary: Get a campaign
+      description: Get details of a specific campaign including per-target progress.
+      operationId: get_campaign_api_v1_assistant_campaigns__campaign_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: campaign_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Campaign Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Campaign returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CampaignOut_'
+        '401':
+          description: Not authenticated.
+        '404':
+          description: Campaign not found.
+        '409':
+          description: Service not running.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - Assistant Mode
+      summary: Update a campaign
+      description: Update campaign settings or status (pause/cancel). Admin only.
+      operationId: update_campaign_api_v1_assistant_campaigns__campaign_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: campaign_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Campaign Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CampaignUpdateRequest'
+      responses:
+        '200':
+          description: Campaign updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CampaignOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required.
+        '404':
+          description: Campaign not found.
+        '409':
+          description: Service not running.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Assistant Mode
+      summary: Delete a campaign
+      description: Delete a campaign permanently. Admin only.
+      operationId: delete_campaign_api_v1_assistant_campaigns__campaign_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: campaign_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Campaign Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Campaign deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required.
+        '404':
+          description: Campaign not found.
+        '409':
+          description: Service not running.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/campaigns/{campaign_id}/launch:
+    post:
+      tags:
+      - Assistant Mode
+      summary: Launch a campaign
+      description: Send initial outbound messages to all pending targets in the campaign.
+        Campaign status changes from 'draft' to 'active'. Admin only.
+      operationId: launch_campaign_api_v1_assistant_campaigns__campaign_id__launch_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: campaign_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Campaign Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Campaign launched; per-target results in response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CampaignOut_'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required.
+        '404':
+          description: Campaign not found.
+        '409':
+          description: Service not running or campaign not in draft/paused state.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v1/rag/documents:
     post:
       tags:
@@ -2873,11 +3432,13 @@ paths:
           title: Token
         description: JWT for WebSocket connections that cannot set headers.
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/DebugToggleRequest'
+              anyOf:
+              - $ref: '#/components/schemas/DebugToggleRequest'
+              - type: 'null'
+              title: Body
       responses:
         '200':
           description: Log level updated; system info returned.
@@ -2889,6 +3450,603 @@ paths:
           description: Not authenticated.
         '403':
           description: Admin required (FORBIDDEN).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/users:
+    get:
+      tags:
+      - Users
+      summary: List all users
+      description: Return all registered user accounts. Admin only.
+      operationId: list_users_api_v1_users_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: User list returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_UserOut__'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Users
+      summary: Create a user
+      description: Create a new user account with the specified role. Admin only.
+      operationId: create_user_api_v1_users_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+      responses:
+        '201':
+          description: User created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/src__api__schemas__common__APIResponse_UserOut___2'
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '409':
+          description: Username or email already exists (CONFLICT).
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+  /api/v1/users/{user_id}:
+    patch:
+      tags:
+      - Users
+      summary: Update user role
+      description: Update the role of an existing user account. Admin only.
+      operationId: update_user_api_v1_users__user_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdateRequest'
+      responses:
+        '200':
+          description: User updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/src__api__schemas__common__APIResponse_UserOut___2'
+        '400':
+          description: Cannot demote own account (BAD_REQUEST).
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: User not found (NOT_FOUND).
+        '422':
+          description: Validation error (VALIDATION_ERROR).
+    delete:
+      tags:
+      - Users
+      summary: Delete a user
+      description: Permanently delete a user account. Admin only.
+      operationId: delete_user_api_v1_users__user_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: User deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '400':
+          description: Cannot delete own account (BAD_REQUEST).
+        '401':
+          description: Not authenticated.
+        '403':
+          description: Admin required (FORBIDDEN).
+        '404':
+          description: User not found (NOT_FOUND).
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/workflows:
+    get:
+      tags:
+      - Workflows
+      summary: List workflows
+      operationId: list_workflows_api_v1_assistant_workflows_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_CursorPage_WorkflowOut__'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Workflows
+      summary: Create workflow
+      operationId: create_workflow_api_v1_assistant_workflows_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowCreate'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_WorkflowOut_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/workflows/bindings:
+    get:
+      tags:
+      - Workflows
+      summary: List workflow bindings
+      operationId: list_bindings_api_v1_assistant_workflows_bindings_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_WorkflowBindingOut__'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/workflows/{workflow_id}:
+    get:
+      tags:
+      - Workflows
+      summary: Get workflow
+      operationId: get_workflow_api_v1_assistant_workflows__workflow_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_WorkflowOut_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - Workflows
+      summary: Update workflow
+      operationId: update_workflow_api_v1_assistant_workflows__workflow_id__put
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkflowUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_WorkflowOut_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Workflows
+      summary: Delete workflow
+      operationId: delete_workflow_api_v1_assistant_workflows__workflow_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/workflows/{workflow_id}/documents:
+    post:
+      tags:
+      - Workflows
+      summary: Upload a document to workflow knowledge base
+      operationId: upload_workflow_document_api_v1_assistant_workflows__workflow_id__documents_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_upload_workflow_document_api_v1_assistant_workflows__workflow_id__documents_post'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_WorkflowDocumentOut_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - Workflows
+      summary: List documents in workflow knowledge base
+      operationId: list_workflow_documents_api_v1_assistant_workflows__workflow_id__documents_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_list_WorkflowDocumentOut__'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/workflows/{workflow_id}/documents/{doc_id}:
+    delete:
+      tags:
+      - Workflows
+      summary: Delete a document from workflow knowledge base
+      operationId: delete_workflow_document_api_v1_assistant_workflows__workflow_id__documents__doc_id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Id
+      - name: doc_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Doc Id
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/assistant/workflows/bindings/{session_key}:
+    put:
+      tags:
+      - Workflows
+      summary: Bind a workflow to a chat session
+      operationId: bind_workflow_api_v1_assistant_workflows_bindings__session_key__put
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Key
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindWorkflowRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_WorkflowBindingOut_'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      tags:
+      - Workflows
+      summary: Remove a workflow binding from a chat session
+      operationId: unbind_workflow_api_v1_assistant_workflows_bindings__session_key__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: session_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Key
+      - name: token
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: JWT for WebSocket connections that cannot set headers.
+          title: Token
+        description: JWT for WebSocket connections that cannot set headers.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIResponse_NoneType_'
         '422':
           description: Validation Error
           content:
@@ -3048,6 +4206,23 @@ components:
           description: Request metadata (request_id, timestamp).
       type: object
       title: APIResponse[AssistantStatusOut]
+    APIResponse_CampaignOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CampaignOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CampaignOut]
     APIResponse_ConfigOut_:
       properties:
         data:
@@ -3218,6 +4393,23 @@ components:
           description: Request metadata (request_id, timestamp).
       type: object
       title: APIResponse[CursorPage[ToolSummary]]
+    APIResponse_CursorPage_WorkflowOut__:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/CursorPage_WorkflowOut_'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[CursorPage[WorkflowOut]]
     APIResponse_DocumentOut_:
       properties:
         data:
@@ -3303,23 +4495,6 @@ components:
           description: Request metadata (request_id, timestamp).
       type: object
       title: APIResponse[MemoryStateOut]
-    APIResponse_MessageOut_:
-      properties:
-        data:
-          anyOf:
-          - $ref: '#/components/schemas/MessageOut'
-          - type: 'null'
-          description: Response payload on success; null on error.
-        error:
-          anyOf:
-          - $ref: '#/components/schemas/APIError'
-          - type: 'null'
-          description: Error object on failure; null on success.
-        meta:
-          $ref: '#/components/schemas/ResponseMeta'
-          description: Request metadata (request_id, timestamp).
-      type: object
-      title: APIResponse[MessageOut]
     APIResponse_NoneType_:
       properties:
         data:
@@ -3336,6 +4511,23 @@ components:
           description: Request metadata (request_id, timestamp).
       type: object
       title: APIResponse[NoneType]
+    APIResponse_OutboundResponse_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/OutboundResponse'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[OutboundResponse]
     APIResponse_ProviderHealthOut_:
       properties:
         data:
@@ -3489,23 +4681,6 @@ components:
           description: Request metadata (request_id, timestamp).
       type: object
       title: APIResponse[ToolOut]
-    APIResponse_UserOut_:
-      properties:
-        data:
-          anyOf:
-          - $ref: '#/components/schemas/UserOut'
-          - type: 'null'
-          description: Response payload on success; null on error.
-        error:
-          anyOf:
-          - $ref: '#/components/schemas/APIError'
-          - type: 'null'
-          description: Error object on failure; null on success.
-        meta:
-          $ref: '#/components/schemas/ResponseMeta'
-          description: Request metadata (request_id, timestamp).
-      type: object
-      title: APIResponse[UserOut]
     APIResponse_WizardStepOut_:
       properties:
         data:
@@ -3523,6 +4698,77 @@ components:
           description: Request metadata (request_id, timestamp).
       type: object
       title: APIResponse[WizardStepOut]
+    APIResponse_WorkflowBindingOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/WorkflowBindingOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[WorkflowBindingOut]
+    APIResponse_WorkflowDocumentOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/WorkflowDocumentOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[WorkflowDocumentOut]
+    APIResponse_WorkflowOut_:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/WorkflowOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[WorkflowOut]
+    APIResponse_list_CampaignOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/CampaignOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[CampaignOut]]
     APIResponse_list_ContactOut__:
       properties:
         data:
@@ -3663,6 +4909,66 @@ components:
           description: Request metadata (request_id, timestamp).
       type: object
       title: APIResponse[list[ToolSummary]]
+    APIResponse_list_UserOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/src__api__schemas__user__UserOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[UserOut]]
+    APIResponse_list_WorkflowBindingOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/WorkflowBindingOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[WorkflowBindingOut]]
+    APIResponse_list_WorkflowDocumentOut__:
+      properties:
+        data:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/WorkflowDocumentOut'
+            type: array
+          - type: 'null'
+          title: Data
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[list[WorkflowDocumentOut]]
     AssistantStartRequest:
       properties:
         force_restart:
@@ -3709,6 +5015,16 @@ components:
       - status
       title: AssistantStatusOut
       description: Full assistant service status.
+    BindWorkflowRequest:
+      properties:
+        workflow_id:
+          type: string
+          title: Workflow Id
+          description: Workflow identifier to bind.
+      type: object
+      required:
+      - workflow_id
+      title: BindWorkflowRequest
     Body_ingest_document_api_v1_rag_documents_post:
       properties:
         file:
@@ -3720,6 +5036,280 @@ components:
       required:
       - file
       title: Body_ingest_document_api_v1_rag_documents_post
+    Body_upload_workflow_document_api_v1_assistant_workflows__workflow_id__documents_post:
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          title: File
+      type: object
+      required:
+      - file
+      title: Body_upload_workflow_document_api_v1_assistant_workflows__workflow_id__documents_post
+    CampaignCreateRequest:
+      properties:
+        name:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Name
+          description: Campaign name.
+          examples:
+          - Spring bike sale outreach
+        goal:
+          type: string
+          maxLength: 1024
+          minLength: 1
+          title: Goal
+          description: What the campaign is trying to achieve.
+          examples:
+          - Schedule a meeting to discuss new bike models
+        instructions:
+          type: string
+          maxLength: 8192
+          minLength: 1
+          title: Instructions
+          description: Operator instructions for the agent.
+          examples:
+          - Reach out about our new bike models and the spring sale.
+        targets:
+          items:
+            $ref: '#/components/schemas/CampaignTargetIn'
+          type: array
+          maxItems: 100
+          minItems: 1
+          title: Targets
+          description: Contacts to target.
+        max_follow_ups:
+          type: integer
+          maximum: 20.0
+          minimum: 0.0
+          title: Max Follow Ups
+          description: Maximum follow-ups per target before escalation.
+          default: 3
+        follow_up_interval_hours:
+          type: number
+          maximum: 720.0
+          minimum: 0.5
+          title: Follow Up Interval Hours
+          description: Hours between follow-up attempts.
+          default: 24.0
+        auto_launch:
+          type: boolean
+          title: Auto Launch
+          description: If true, launch immediately after creation.
+          default: false
+      type: object
+      required:
+      - name
+      - goal
+      - instructions
+      - targets
+      title: CampaignCreateRequest
+      description: Request body for POST /api/v1/assistant/campaigns.
+    CampaignOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Campaign UUID.
+        name:
+          type: string
+          title: Name
+          description: Campaign name.
+        goal:
+          type: string
+          title: Goal
+          description: Campaign goal.
+        instructions:
+          type: string
+          title: Instructions
+          description: Operator instructions.
+        targets:
+          items:
+            $ref: '#/components/schemas/CampaignTargetOut'
+          type: array
+          title: Targets
+          description: Per-target progress.
+        max_follow_ups:
+          type: integer
+          title: Max Follow Ups
+          description: Max follow-ups per target.
+        follow_up_interval_hours:
+          type: number
+          title: Follow Up Interval Hours
+          description: Hours between follow-ups.
+        status:
+          type: string
+          enum:
+          - draft
+          - active
+          - paused
+          - completed
+          - cancelled
+          title: Status
+          description: Campaign status.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC creation timestamp.
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+          description: UTC last update timestamp.
+      type: object
+      required:
+      - id
+      - name
+      - goal
+      - instructions
+      - targets
+      - max_follow_ups
+      - follow_up_interval_hours
+      - status
+      - created_at
+      - updated_at
+      title: CampaignOut
+      description: Full campaign representation.
+    CampaignTargetIn:
+      properties:
+        contact_name:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Contact Name
+          description: Phonebook contact name.
+          examples:
+          - Alice
+        channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+          description: Preferred channel. If null, auto-resolved from phonebook.
+          examples:
+          - whatsapp
+      type: object
+      required:
+      - contact_name
+      title: CampaignTargetIn
+      description: A target contact for a campaign.
+    CampaignTargetOut:
+      properties:
+        contact_name:
+          type: string
+          title: Contact Name
+          description: Contact name.
+          examples:
+          - Alice
+        channel:
+          type: string
+          title: Channel
+          description: Channel name.
+          examples:
+          - whatsapp
+        chat_id:
+          type: string
+          title: Chat Id
+          description: Resolved chat identifier.
+          examples:
+          - +123@c.us
+        status:
+          type: string
+          enum:
+          - pending
+          - active
+          - completed
+          - failed
+          - escalated
+          title: Status
+          description: Target status.
+        follow_ups_sent:
+          type: integer
+          title: Follow Ups Sent
+          description: Number of follow-ups sent.
+          examples:
+          - 0
+        last_outbound_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Outbound At
+          description: Last outbound message timestamp.
+        last_reply_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Reply At
+          description: Last reply received timestamp.
+        completion_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Completion Reason
+          description: Reason for completion/failure/escalation.
+      type: object
+      required:
+      - contact_name
+      - channel
+      - chat_id
+      - status
+      - follow_ups_sent
+      title: CampaignTargetOut
+      description: Per-target progress within a campaign.
+    CampaignUpdateRequest:
+      properties:
+        name:
+          anyOf:
+          - type: string
+            maxLength: 256
+          - type: 'null'
+          title: Name
+        goal:
+          anyOf:
+          - type: string
+            maxLength: 1024
+          - type: 'null'
+          title: Goal
+        instructions:
+          anyOf:
+          - type: string
+            maxLength: 8192
+          - type: 'null'
+          title: Instructions
+        status:
+          anyOf:
+          - type: string
+            enum:
+            - draft
+            - active
+            - paused
+            - completed
+            - cancelled
+          - type: 'null'
+          title: Status
+          description: Set to 'paused' or 'cancelled' to change campaign state.
+        max_follow_ups:
+          anyOf:
+          - type: integer
+            maximum: 20.0
+            minimum: 0.0
+          - type: 'null'
+          title: Max Follow Ups
+        follow_up_interval_hours:
+          anyOf:
+          - type: number
+            maximum: 720.0
+            minimum: 0.5
+          - type: 'null'
+          title: Follow Up Interval Hours
+      type: object
+      title: CampaignUpdateRequest
+      description: Request body for PATCH /api/v1/assistant/campaigns/{id}.
     ChannelStatusOut:
       properties:
         name:
@@ -3843,18 +5433,15 @@ components:
         Optionally keep the last N messages instead of clearing everything.'
     ConfigOut:
       properties:
-        provider:
-          type: string
-          title: Provider
-          description: Active provider alias.
-          examples:
-          - ollama
-        model:
+        active_model:
           anyOf:
           - type: string
           - type: 'null'
-          title: Model
-          description: Active model alias; null uses provider default.
+          title: Active Model
+          description: Active model alias from the models registry; null uses provider
+            default.
+          examples:
+          - oss
         memory_mode:
           type: string
           title: Memory Mode
@@ -3905,9 +5492,21 @@ components:
           - type: 'null'
           title: Raw Yaml
           description: Raw YAML of the config file (admin only; null for regular users).
+        system_prompt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: System Prompt
+          description: Active system prompt (null if using default).
+        guardrails:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Guardrails
+          description: Active guardrail configuration (assistant mode).
       type: object
       required:
-      - provider
       - memory_mode
       - prompt_optimizer
       - parallel_tool_execution
@@ -4276,12 +5875,45 @@ components:
       - items
       - has_more
       title: CursorPage[ToolSummary]
+    CursorPage_WorkflowOut_:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/WorkflowOut'
+          type: array
+          title: Items
+          description: Items on the current page.
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+          description: Opaque cursor to pass as ?cursor= for the next page; null when
+            on last page.
+        has_more:
+          type: boolean
+          title: Has More
+          description: True when additional pages are available beyond this one.
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Total item count across all pages (optional; may be null when
+            expensive).
+      type: object
+      required:
+      - items
+      - has_more
+      title: CursorPage[WorkflowOut]
     DebugToggleRequest:
       properties:
         debug:
-          type: boolean
+          anyOf:
+          - type: boolean
+          - type: 'null'
           title: Debug
-          description: Target debug mode state.
+          description: Target debug mode state; null toggles current state.
         verbose:
           anyOf:
           - type: boolean
@@ -4289,8 +5921,6 @@ components:
           title: Verbose
           description: Target verbose mode state; null leaves unchanged.
       type: object
-      required:
-      - debug
       title: DebugToggleRequest
       description: Request body for POST /api/v1/system/debug.
     DeferredRecordOut:
@@ -4599,7 +6229,7 @@ components:
           description: Subprocess arguments.
           examples:
           - - '@modelcontextprotocol/server-filesystem'
-            - /tmp
+            - /data
         requires_confirmation:
           type: boolean
           title: Requires Confirmation
@@ -4669,7 +6299,7 @@ components:
           description: Subprocess arguments (stdio transport only).
           examples:
           - - '@modelcontextprotocol/server-filesystem'
-            - /tmp
+            - /data
         requires_confirmation:
           type: boolean
           title: Requires Confirmation
@@ -4922,7 +6552,8 @@ components:
           - type: integer
           - type: 'null'
           title: Num Ctx
-          description: Context window size (tokens); null uses provider default.
+          description: Context window size (tokens); null uses provider default. Also
+            accepted as context_window in config files.
           examples:
           - 131072
         temperature:
@@ -4963,6 +6594,122 @@ components:
       - model
       title: ModelSwitchRequest
       description: Request body for POST /api/v1/config/model.
+    OutboundRequest:
+      properties:
+        contact_name:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Contact Name
+          description: Phonebook contact name to message.
+          examples:
+          - Alice
+        instructions:
+          type: string
+          maxLength: 8192
+          minLength: 1
+          title: Instructions
+          description: Operator instructions for the agent (what to tell the contact).
+          examples:
+          - Ask Alice about her availability next week for the project review.
+        channel:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Channel
+          description: Preferred channel ('whatsapp' or 'telegram'). If null, uses
+            the first available channel for this contact.
+          examples:
+          - whatsapp
+      type: object
+      required:
+      - contact_name
+      - instructions
+      title: OutboundRequest
+      description: Request body for POST /api/v1/assistant/outbound.
+    OutboundResponse:
+      properties:
+        session_key:
+          type: string
+          title: Session Key
+          description: Chat session key used for this outbound message.
+          examples:
+          - whatsapp::+1234567890@c.us
+        channel:
+          type: string
+          title: Channel
+          description: Channel used.
+          examples:
+          - whatsapp
+        chat_id:
+          type: string
+          title: Chat Id
+          description: Resolved chat identifier.
+          examples:
+          - +1234567890@c.us
+        contact_name:
+          type: string
+          title: Contact Name
+          description: Contact name from the request.
+          examples:
+          - Alice
+        response_text:
+          type: string
+          title: Response Text
+          description: The agent-generated message that was sent to the contact.
+        message_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message Id
+          description: Channel message ID of the sent message; null if delivery failed.
+      type: object
+      required:
+      - session_key
+      - channel
+      - chat_id
+      - contact_name
+      - response_text
+      title: OutboundResponse
+      description: Response body for POST /api/v1/assistant/outbound.
+    ProviderCreateRequest:
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Name
+          description: Provider alias (must be unique). Used in model configs as 'provider'.
+          examples:
+          - my-openai
+        type:
+          type: string
+          title: Type
+          description: 'Provider type: ''openai'', ''ollama'', ''anthropic'', or ''google''.'
+          examples:
+          - openai
+        base_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Base Url
+          description: API base URL. Null uses the provider-type default.
+          examples:
+          - https://api.openai.com/v1
+        api_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key
+          description: API key. Leave null for unauthenticated endpoints (e.g. local
+            Ollama).
+      type: object
+      required:
+      - name
+      - type
+      title: ProviderCreateRequest
+      description: Request body for adding a new provider at runtime.
     ProviderHealthOut:
       properties:
         name:
@@ -5015,59 +6762,36 @@ components:
           description: API base URL (null uses the provider default).
           examples:
           - https://api.openai.com/v1
-        model:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Model
-          description: Default model name for this provider.
-          examples:
-          - gpt-4.1-mini
         has_api_key:
           type: boolean
           title: Has Api Key
           description: True when an API key is configured (key value is never returned).
-        temperature:
-          anyOf:
-          - type: number
-          - type: 'null'
-          title: Temperature
-          description: Default sampling temperature (0.0–2.0).
-          examples:
-          - 0.7
-        max_tokens:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Max Tokens
-          description: Default max output tokens per call.
-          examples:
-          - 4096
-        is_active:
-          type: boolean
-          title: Is Active
-          description: True when this is the currently selected provider.
       type: object
       required:
       - name
       - type
       - has_api_key
-      - is_active
       title: ProviderOut
-      description: A configured LLM provider.
-    ProviderSwitchRequest:
+      description: A configured LLM provider (connection info only).
+    ProviderPatchRequest:
       properties:
-        provider:
-          type: string
-          title: Provider
-          description: Provider alias to switch to.
-          examples:
-          - anthropic
+        base_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Base Url
+          description: New API base URL. Null clears the override and uses the provider
+            default.
+        api_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key
+          description: New API key. Send an empty string to remove the key.
       type: object
-      required:
-      - provider
-      title: ProviderSwitchRequest
-      description: Request body for POST /api/v1/config/provider.
+      title: ProviderPatchRequest
+      description: Request body for updating an existing provider at runtime (all
+        fields optional).
     RAGChunkOut:
       properties:
         document_id:
@@ -5244,7 +6968,8 @@ components:
           maxLength: 128
           minLength: 8
           title: Password
-          description: Password (8–128 chars; bcrypt hashed server-side).
+          description: Password (8–128 chars; must include lowercase, uppercase, digit,
+            and special character).
           examples:
           - s3cur3P@ss
       type: object
@@ -5405,15 +7130,6 @@ components:
         the agent reply streams over the WebSocket connection for this session.'
     SessionConfig:
       properties:
-        provider:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Provider
-          description: Provider alias from the providers registry (e.g. 'ollama',
-            'openai').
-          examples:
-          - openai
         model:
           anyOf:
           - type: string
@@ -5479,12 +7195,34 @@ components:
           maxLength: 256
           title: Name
           description: Human-readable name for the new session.
-          default: New session
           examples:
           - Research — climate policy
         config:
           $ref: '#/components/schemas/SessionConfig'
           description: Initial session configuration; all fields are optional.
+        initial_tools:
+          items:
+            type: string
+          type: array
+          title: Initial Tools
+          description: Tool names to pin into the active set immediately after session
+            creation. Equivalent to calling PATCH /sessions/{id}/tools with load=[...]
+            right after creation. Unknown tool names are silently skipped.
+          examples:
+          - - read_file
+            - write_file
+            - git_status
+        auto_approve_tools:
+          items:
+            type: string
+          type: array
+          title: Auto Approve Tools
+          description: Tool names to auto-approve for the session (no confirmation
+            prompt). Equivalent to calling PATCH /sessions/{id}/tools with auto_approve=[...].
+            Does not require the tool to be in initial_tools.
+          examples:
+          - - git_add
+            - git_commit
       type: object
       title: SessionCreateRequest
       description: Request body for POST /api/v1/sessions.
@@ -5899,9 +7637,11 @@ components:
 
         ``status`` reflects the tool''s current state within the session:
 
-        - ''active''       — loaded in the agent''s active tool set (agent-loaded, ephemeral)
+        - ''active''       — loaded in the agent''s active tool set (agent-loaded,
+        ephemeral)
 
-        - ''pinned''       — manually loaded via API or CLI (persists across prompt cycles)
+        - ''pinned''       — manually loaded via API or CLI (persists across prompt
+        cycles)
 
         - ''on_demand''    — available in the catalog, not yet loaded
 
@@ -5996,46 +7736,63 @@ components:
       - requires_confirmation
       title: ToolSummary
       description: Lightweight tool entry for list responses.
-    UserOut:
+    UserCreateRequest:
       properties:
-        id:
-          type: string
-          title: Id
-          description: UUID v4 uniquely identifying this user.
-          examples:
-          - 3f2504e0-4f89-11d3-9a0c-0305e82c3301
         username:
           type: string
+          maxLength: 64
+          minLength: 3
+          pattern: ^[a-zA-Z0-9_-]+$
           title: Username
-          description: Display username.
+          description: Unique username (letters, digits, underscore, hyphen).
           examples:
           - alice
         email:
           type: string
+          format: email
           title: Email
-          description: Registered email address.
+          description: User email address.
           examples:
           - alice@example.com
+        password:
+          type: string
+          maxLength: 128
+          minLength: 8
+          title: Password
+          description: Initial password (8–128 chars; must include lowercase, uppercase,
+            digit, and special character).
         role:
           type: string
+          pattern: ^(user|admin)$
           title: Role
-          description: 'Role controlling access level: ''admin'' or ''user''.'
+          description: 'User role: ''admin'' or ''user''.'
+          default: user
           examples:
           - user
-        created_at:
-          type: string
-          format: date-time
-          title: Created At
-          description: UTC timestamp of account creation.
       type: object
       required:
-      - id
       - username
       - email
-      - role
-      - created_at
-      title: UserOut
-      description: Public user profile returned from GET /api/v1/auth/me.
+      - password
+      title: UserCreateRequest
+      description: Request body for POST /api/v1/users.
+    UserUpdateRequest:
+      properties:
+        role:
+          anyOf:
+          - type: string
+            pattern: ^(user|admin)$
+          - type: 'null'
+          title: Role
+          description: 'New role for the user: ''admin'' or ''user''.'
+          examples:
+          - admin
+      type: object
+      title: UserUpdateRequest
+      description: 'Request body for PATCH /api/v1/users/{user_id}.
+
+
+        All fields are optional; only supplied fields are updated.'
     ValidationError:
       properties:
         loc:
@@ -6155,6 +7912,14 @@ components:
           type: boolean
           title: Complete
           description: True when all steps are done and the config has been saved.
+        requires_acceptance:
+          type: boolean
+          title: Requires Acceptance
+          description: True when the LLM has produced a YAML config and the user must
+            explicitly accept or reject it before the wizard advances to the save
+            step. When true, the frontend should render Accept/Cancel buttons instead
+            of a free-text answer input.
+          default: false
         warnings:
           items:
             type: string
@@ -6196,6 +7961,336 @@ components:
         to the current wizard question.  ``data`` carries structured fields such as
 
         provider type, API key, or model name depending on the current step.'
+    WorkflowAutoDetectOut:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+          default: false
+        keywords:
+          items:
+            type: string
+          type: array
+          title: Keywords
+        patterns:
+          items:
+            type: string
+          type: array
+          title: Patterns
+        min_confidence:
+          type: integer
+          title: Min Confidence
+          default: 1
+      type: object
+      title: WorkflowAutoDetectOut
+    WorkflowBindingOut:
+      properties:
+        session_key:
+          type: string
+          title: Session Key
+          description: Chat session key (channel::chat_id).
+        workflow_id:
+          type: string
+          title: Workflow Id
+          description: Bound workflow identifier.
+        assigned_at:
+          type: string
+          title: Assigned At
+          default: ''
+        assigned_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Assigned By
+      type: object
+      required:
+      - session_key
+      - workflow_id
+      title: WorkflowBindingOut
+    WorkflowCreate:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Workflow identifier (^[a-zA-Z0-9][a-zA-Z0-9_-]*$).
+        name:
+          type: string
+          title: Name
+          description: Human-readable workflow name.
+        description:
+          type: string
+          title: Description
+          default: ''
+        system_prompt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: System Prompt
+        system_prompt_file:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: System Prompt File
+        knowledge_base:
+          type: boolean
+          title: Knowledge Base
+          default: false
+        tool_policy:
+          $ref: '#/components/schemas/WorkflowToolPolicyOut'
+        auto_detect:
+          $ref: '#/components/schemas/WorkflowAutoDetectOut'
+      type: object
+      required:
+      - id
+      - name
+      title: WorkflowCreate
+    WorkflowDocumentOut:
+      properties:
+        doc_id:
+          type: string
+          title: Doc Id
+          description: Unique document identifier (UUID).
+        filename:
+          type: string
+          title: Filename
+          description: Original uploaded filename.
+        size_bytes:
+          type: integer
+          title: Size Bytes
+          description: File size in bytes.
+        content_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Content Type
+          description: MIME type inferred from filename; null if unknown.
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+          description: Upload status; present on upload response only (e.g. 'saved').
+      type: object
+      required:
+      - doc_id
+      - filename
+      - size_bytes
+      title: WorkflowDocumentOut
+      description: A document stored in a workflow's knowledge base.
+    WorkflowOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: Workflow identifier (^[a-zA-Z0-9][a-zA-Z0-9_-]*$).
+        name:
+          type: string
+          title: Name
+          description: Human-readable workflow name.
+        description:
+          type: string
+          title: Description
+          description: Optional description.
+          default: ''
+        system_prompt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: System Prompt
+          description: Inline system prompt override.
+        system_prompt_file:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: System Prompt File
+          description: Path to a system prompt file.
+        knowledge_base:
+          type: boolean
+          title: Knowledge Base
+          description: Whether a per-workflow FAISS KB is enabled.
+          default: false
+        tool_policy:
+          $ref: '#/components/schemas/WorkflowToolPolicyOut'
+        auto_detect:
+          $ref: '#/components/schemas/WorkflowAutoDetectOut'
+        created_at:
+          type: string
+          title: Created At
+          default: ''
+        updated_at:
+          type: string
+          title: Updated At
+          default: ''
+      type: object
+      required:
+      - id
+      - name
+      title: WorkflowOut
+    WorkflowToolPolicyOut:
+      properties:
+        excluded_tools:
+          items:
+            type: string
+          type: array
+          title: Excluded Tools
+        additional_approved_tools:
+          items:
+            type: string
+          type: array
+          title: Additional Approved Tools
+      type: object
+      title: WorkflowToolPolicyOut
+    WorkflowUpdate:
+      properties:
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        system_prompt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: System Prompt
+        system_prompt_file:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: System Prompt File
+        knowledge_base:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Knowledge Base
+        tool_policy:
+          anyOf:
+          - $ref: '#/components/schemas/WorkflowToolPolicyOut'
+          - type: 'null'
+        auto_detect:
+          anyOf:
+          - $ref: '#/components/schemas/WorkflowAutoDetectOut'
+          - type: 'null'
+      type: object
+      title: WorkflowUpdate
+    src__api__schemas__auth__UserOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 uniquely identifying this user.
+          examples:
+          - 3f2504e0-4f89-11d3-9a0c-0305e82c3301
+        username:
+          type: string
+          title: Username
+          description: Display username.
+          examples:
+          - alice
+        email:
+          type: string
+          title: Email
+          description: Registered email address.
+          examples:
+          - alice@example.com
+        role:
+          type: string
+          title: Role
+          description: 'Role controlling access level: ''admin'' or ''user''.'
+          examples:
+          - user
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC timestamp of account creation.
+      type: object
+      required:
+      - id
+      - username
+      - email
+      - role
+      - created_at
+      title: UserOut
+      description: Public user profile returned from GET /api/v1/auth/me.
+    src__api__schemas__common__APIResponse_UserOut___1:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/src__api__schemas__auth__UserOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[UserOut]
+    src__api__schemas__common__APIResponse_UserOut___2:
+      properties:
+        data:
+          anyOf:
+          - $ref: '#/components/schemas/src__api__schemas__user__UserOut'
+          - type: 'null'
+          description: Response payload on success; null on error.
+        error:
+          anyOf:
+          - $ref: '#/components/schemas/APIError'
+          - type: 'null'
+          description: Error object on failure; null on success.
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          description: Request metadata (request_id, timestamp).
+      type: object
+      title: APIResponse[UserOut]
+    src__api__schemas__user__UserOut:
+      properties:
+        id:
+          type: string
+          title: Id
+          description: UUID v4 of the user.
+          examples:
+          - 3f2504e0-4f89-11d3-9a0c-0305e82c3301
+        username:
+          type: string
+          title: Username
+          description: Unique username.
+          examples:
+          - alice
+        email:
+          type: string
+          title: Email
+          description: User email address.
+          examples:
+          - alice@example.com
+        role:
+          type: string
+          title: Role
+          description: 'User role: ''admin'' or ''user''.'
+          examples:
+          - user
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: UTC timestamp when the account was created.
+      type: object
+      required:
+      - id
+      - username
+      - email
+      - role
+      - created_at
+      title: UserOut
+      description: A registered user account.
   securitySchemes:
     HTTPBearer:
       type: http

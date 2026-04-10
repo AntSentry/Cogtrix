@@ -4,6 +4,11 @@ Version: v1
 Endpoint: `ws://host/ws/v1/sessions/{session_id}`
 Log stream: `ws://host/ws/v1/logs`
 
+Related documents:
+- `docs/api/overview.md` — API orientation, quick start, authentication model
+- `docs/api/client-contract.md` — TypeScript types and full WebSocket usage example (`SessionSocket` class)
+- `docs/api/webui-development-guide.md` — React integration patterns for streaming
+
 ---
 
 ## 1. Overview

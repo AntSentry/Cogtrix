@@ -462,7 +462,7 @@ def resolve_model_alias(provider: str | None, model: str | None) -> tuple:
 def create_delegate_llm(
     provider: str,
     model: str | None = None,
-    temperature: float = 0.7,
+    temperature: float = 0.5,
     num_ctx: int | None = None,
 ) -> Any:
     """
@@ -755,7 +755,7 @@ def _execute_single_task(
     json_schema: str | None = None,
     provider: str = "ollama",
     model: str = "default",
-    temperature: float = 0.7,
+    temperature: float = 0.5,
     num_ctx: int | None = None,
     use_tools: bool = True,
 ) -> DelegateResult:
@@ -780,8 +780,8 @@ def _execute_single_task(
     start_time = time.time()
 
     target_model = f"{provider}/{model}"
-    log.debug(f"Delegation starting: {target_model}")
-    log.debug(f"Task: {task[:100]}{'...' if len(task) > 100 else ''}")
+    log.debug("Delegation starting: %s", target_model)
+    log.debug("Task: %s%s", task[:100], "..." if len(task) > 100 else "")
 
     # Check circuit breaker status
     circuit_breaker = _get_circuit_breaker(provider, model)
@@ -790,7 +790,7 @@ def _execute_single_task(
         is_available, unavailable_reason = circuit_breaker._check_availability_locked(cooldown)
 
     if not is_available:
-        log.info(f"Delegation blocked: {target_model} - circuit breaker open")
+        log.info("Delegation blocked: %s - circuit breaker open", target_model)
         return DelegateResult(
             success=False,
             response="",
@@ -810,16 +810,18 @@ def _execute_single_task(
         response_text = ""
         if use_tools and get_delegate_tools():
             log.debug(
-                f"Running delegate agent with {len(get_delegate_tools())} tools: " f"{target_model}"
+                "Running delegate agent with %d tools: %s",
+                len(get_delegate_tools()),
+                target_model,
             )
             response_text = run_delegate_agent(llm, task, context)
 
         # ── Fallback: plain LLM call ────────────────────────────
         if not response_text:
             if not use_tools:
-                log.debug(f"Invoking delegate LLM (no tools): {target_model}")
+                log.debug("Invoking delegate LLM (no tools): %s", target_model)
             else:
-                log.debug(f"Invoking delegate LLM (agent fallback): {target_model}")
+                log.debug("Invoking delegate LLM (agent fallback): %s", target_model)
             messages = _build_prompt(task, context, response_format, json_schema)
             result = llm.invoke(messages)
             response_text = _extract_content(result)
@@ -905,7 +907,7 @@ def delegate_task(
     provider: str | None = None,
     model: str | None = None,
     timeout: int = 60,
-    temperature: float = 0.7,
+    temperature: float = 0.5,
 ) -> str:
     """
     Delegate a task to another LLM model.
@@ -1081,9 +1083,11 @@ def delegate_parallel(
             task_def.get("provider"),
             task_def.get("model"),
         )
-        temp = task_def.get("temperature", 0.7)
-        if "temperature" in alias_cfg:
+        temp = task_def.get("temperature", 0.5)
+        if "temperature" in alias_cfg and alias_cfg["temperature"] is not None:
             temp = alias_cfg["temperature"]
+        if temp is None:
+            temp = 0.5
         temp = max(0.0, min(2.0, temp))
         num_ctx = alias_cfg.get("context_window") or alias_cfg.get("num_ctx")
 
@@ -1204,7 +1208,49 @@ def delegate_parallel(
                 output_parts.append(f"**JSON Valid:** {status}")
             output_parts.append(f"\n{result.response}\n")
         else:
-            output_parts.append(f"**Failed:** {result.error}\n")
+            if result.error and "timed out" in result.error.lower():
+                output_parts.append(f"**⏱ Timed out** (>{timeout}s)\n")
+            elif result.error and "timeout exceeded" in result.error.lower():
+                output_parts.append("**⏱ Timed out** (total timeout exceeded)\n")
+            else:
+                output_parts.append(f"**✗ Error:** {result.error}\n")
+
+    # Recovery guidance for partial or total failures
+    failed_count = len(tasks) - success_count
+    if failed_count > 0:
+        timeout_failures = sum(
+            1
+            for _, r in results
+            if not r.success
+            and r.error
+            and ("timed out" in r.error.lower() or "timeout exceeded" in r.error.lower())
+        )
+        other_failures = failed_count - timeout_failures
+
+        guidance = ["---", "### Recovery Guidance"]
+        if success_count == 0:
+            guidance.append(f"**All {len(tasks)} tasks failed.** Suggested next steps:")
+        else:
+            guidance.append(f"**{failed_count} task(s) did not complete.** Suggested next steps:")
+
+        if timeout_failures > 0:
+            guidance.append(
+                f"- **Timeout ({timeout_failures} task(s)):** Re-run with a higher "
+                f"`timeout` (current: {timeout}s, max: 600s), or use `delegate_task` "
+                f"to run each failed task individually with `timeout=300`."
+            )
+        if other_failures > 0:
+            guidance.append(
+                "- **Error failures:** Check that the specified provider/model is "
+                "available. Try `delegate_task` individually to isolate the problem."
+            )
+        if success_count > 0 and failed_count > 0:
+            guidance.append(
+                "- **Partial results above are usable.** Incorporate the successful "
+                "results and retry only the failed tasks."
+            )
+
+        output_parts.extend(guidance)
 
     return "\n".join(output_parts)
 

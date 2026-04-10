@@ -7,7 +7,6 @@ and phantom-call detection.
 
 from __future__ import annotations
 
-import logging
 import threading
 import time
 from collections import OrderedDict
@@ -15,14 +14,16 @@ from typing import Any
 
 from src.agent.core import prepare_messages_with_context
 from src.agent.safety import UserCancelledRun
-from src.logging_config import get_logger, log_tool_call
+from src.logging_config import get_logger, is_trace, is_verbose, log_tool_call
 from src.orchestration.compression import (
     COMPRESSION_MIN_AGE_CYCLES,
     COMPRESSION_MIN_CHARS,
     apply_message_compression,
 )
 from src.orchestration.graph import DEFAULT_RECURSION_LIMIT, build_agent_graph
+from src.orchestration.intent import TaskComplexity, classify_task_complexity
 from src.orchestration.run_config import AgentRunConfig
+from src.tools.extend_run import ExtendRunState
 
 # Persistent caches that survive across graph rebuilds.
 # _persistent_bound_cache stores LLM bind_tools() results (expensive to recreate).
@@ -34,15 +35,23 @@ _MAX_BOUND_CACHE_SIZE = 16
 _persistent_bound_cache: OrderedDict = OrderedDict()
 _persistent_compression_cache: OrderedDict = OrderedDict()
 _cached_llm_id: tuple[int, int] | None = None
-_bound_cache_lock = threading.Lock()
-_compression_cache_lock = threading.Lock()
+_cache_lock = threading.Lock()
 _llm_generation: int = 0
+
+# Compiled graph cache — avoids the ~25ms StateGraph.compile() cost per turn.
+# Keyed by (llm_id, llm_generation, active_fingerprint, available_fingerprint,
+# system_prompt_hash).  When the key matches, _reset_for_new_run() is called
+# to refresh per-run mutable state before the graph is reused.
+# Only used in CLI mode (not API mode, which manages per-session state
+# independently via AgentRunConfig.bound_cache / compression_cache).
+_MAX_GRAPH_CACHE_SIZE = 4
+_persistent_graph_cache: OrderedDict = OrderedDict()  # key → compiled graph
 
 
 def advance_llm_generation() -> None:
     """Increment the LLM generation counter when the LLM is switched."""
     global _llm_generation
-    with _bound_cache_lock:
+    with _cache_lock:
         _llm_generation += 1
 
 
@@ -54,11 +63,11 @@ def invalidate_llm_caches() -> None:
     those sessions manage their own cache lifecycle independently.
     """
     global _llm_generation
-    with _bound_cache_lock:
+    with _cache_lock:
         _llm_generation += 1
         _persistent_bound_cache.clear()
-    with _compression_cache_lock:
         _persistent_compression_cache.clear()
+        _persistent_graph_cache.clear()
 
 
 class ToolCallLogger:
@@ -108,6 +117,10 @@ class ToolCallLogger:
             if key in self._tool_start_times:
                 duration = time.monotonic() - self._tool_start_times.pop(key)
         log_tool_call(tool_name, output=output, duration=duration)
+        # TODO(#269): wire render_tool_panel here once a console/args ref is threaded
+        # through ToolCallLogger (or via a registered _display_callback similar to
+        # deep_think.py's _progress_callback pattern). Inputs are: tool_name, args dict
+        # (needs to be captured in on_tool_start), output, elapsed=duration.
 
     def on_tool_error(self, tool_name: str, error: str, call_id: str = "") -> None:
         """Log when a tool encounters an error."""
@@ -158,6 +171,20 @@ def _sanitize_sdk_error(text: str) -> str:
     return text[:_SANITIZE_MAX_LEN]
 
 
+def _extract_api_message(error_str: str) -> str | None:
+    """Extract the 'message' field from an OpenAI-compatible API error body.
+
+    Handles the SDK format: ``Error code: 429 - {'error': {'message': "...", ...}}``
+    """
+    import re
+
+    m = re.search(r"""['"]message['"]\s*:\s*['"](.+?)['"](?:\s*,|\s*\})""", error_str, re.DOTALL)
+    if m:
+        msg = m.group(1).strip()
+        return msg[:_SANITIZE_MAX_LEN] if msg else None
+    return None
+
+
 def format_agent_error(e: Exception) -> str:
     """Format agent execution errors into user-friendly messages.
 
@@ -191,6 +218,9 @@ def format_agent_error(e: Exception) -> str:
         )
 
     if "RateLimitError" in error_type or "rate_limit" in error_str.lower():
+        actual_msg = _extract_api_message(error_str)
+        if actual_msg:
+            return f"**Rate limit / capacity error:**\n\n{actual_msg}"
         return (
             "**Rate limit exceeded.**\n\n"
             "Please wait a moment and try again, or:\n"
@@ -350,15 +380,19 @@ def has_phantom_tool_call(result: dict) -> bool:
     return False
 
 
-def extract_response(result: Any, log: Any = None) -> str | None:
+def extract_response(result: Any, log: Any = None, prior_count: int = 0) -> str | None:
     """Extract a meaningful AI response from the agent result.
 
-    Walks backward through messages to find the last AIMessage with
-    non-empty content, skipping ToolMessages and empty AIMessages.
+    Walks backward through messages produced THIS TURN (after prior_count)
+    to find the last AIMessage with non-empty content, skipping ToolMessages
+    and empty AIMessages.  Never looks at history messages before prior_count
+    to prevent returning a stale answer from a previous turn.
 
     Args:
         result: Agent execution result (dict with 'messages' key)
         log: Logger instance
+        prior_count: Number of messages that were in the history BEFORE this
+            turn.  Only messages at index >= prior_count are candidates.
 
     Returns:
         Response string, or None if no valid content found
@@ -375,7 +409,10 @@ def extract_response(result: Any, log: Any = None) -> str | None:
 
     from langchain_core.messages import AIMessage, ToolMessage
 
-    for msg in reversed(messages):
+    # Only search messages produced this turn (after prior_count)
+    turn_messages = messages[prior_count:] if prior_count > 0 else messages
+
+    for msg in reversed(turn_messages):
         if isinstance(msg, ToolMessage):
             continue
 
@@ -391,10 +428,12 @@ def extract_response(result: Any, log: Any = None) -> str | None:
                 return text
 
     if log:
-        log.debug(
-            f"No AI content in {len(messages)} messages. "
-            f"Types: {[type(m).__name__ for m in messages[-5:]]}"
-        )
+        if log.isEnabledFor(10):  # logging.DEBUG
+            log.debug(
+                "No AI content in %d messages. Types: %s",
+                len(messages),
+                [type(m).__name__ for m in messages[-5:]],
+            )
 
     return None
 
@@ -454,7 +493,7 @@ def log_tool_calls_from_result(result: dict, prior_count: int = 0) -> None:
 
     messages = result["messages"][prior_count:]
     log = get_logger()
-    log.debug(f"Processing {len(messages)} messages for tool calls")
+    log.debug("Processing %d messages for tool calls", len(messages))
 
     pending_tool_calls: dict = {}
 
@@ -485,6 +524,143 @@ def log_tool_calls_from_result(result: dict, prior_count: int = 0) -> None:
                     _tool_logger.on_tool_end(tool_name, output_str, call_id=tool_call_id)
 
 
+_EXTEND_CONTINUE_LIMIT = 300  # step budget for continuation after extend_run(mode="continue")
+_EXTEND_DELEGATE_LIMIT = 50  # small budget for synthesis after delegation results arrive
+
+
+def _handle_extend_run(
+    extend_state: ExtendRunState,
+    graph: Any,
+    result: dict,
+    input_messages: list,
+    invoke_config: dict,
+    config: Any,
+    callbacks: list | None,
+    log: Any,
+) -> str:
+    """Handle mid-run extension requests from the extend_run tool.
+
+    Two modes:
+    - **continue**: re-invoke the graph with a higher step limit so the agent
+      can keep working sequentially.
+    - **delegate**: run the requested subtasks via ``delegate_parallel``, then
+      re-invoke the graph with the combined results so the agent synthesizes.
+    """
+    from src.orchestration.phases import force_delegation
+
+    mode = extend_state.mode
+    log.info(
+        "Mid-run extension requested: mode=%s, subtasks=%d, reason=%s",
+        mode,
+        len(extend_state.subtasks),
+        extend_state.reason,
+    )
+
+    messages_so_far = list(result.get("messages", input_messages))
+
+    if mode == "delegate" and extend_state.subtasks:
+        # ── Delegation mode: run subtasks in parallel, then synthesize ──
+        try:
+            # Build context from what the agent has done so far
+            agent_context = extract_response(result, log) or ""
+            tool_context = build_tool_results_response(result) or ""
+
+            # Use force_delegation with subtask hints baked into the prompt
+            subtask_list = "\n".join(
+                f"  {i + 1}. {task}" for i, task in enumerate(extend_state.subtasks)
+            )
+            delegation_prompt = (
+                f"The agent has been working on a complex task and identified these "
+                f"independent subtasks that should run in parallel:\n\n{subtask_list}\n\n"
+                f"Context from the agent's work so far:\n{agent_context[:2000]}"
+            )
+            delegation_result = force_delegation(
+                delegation_prompt,
+                agent_context,
+                tool_context,
+                config,
+                log,
+                llm=config.llm,
+            )
+            if delegation_result and delegation_result.strip():
+                log.info("Delegation produced %d chars of results", len(delegation_result))
+                # Feed delegation results back to the agent for synthesis
+                try:
+                    from langchain_core.messages import HumanMessage as HM
+
+                    messages_so_far.append(
+                        HM(
+                            content=(
+                                f"Sub-agent delegation results:\n\n{delegation_result}\n\n"
+                                "Please synthesize these results into a complete, coherent "
+                                "response. Combine the findings and provide your final answer."
+                            )
+                        )
+                    )
+                except ImportError:
+                    pass  # langchain_core not installed — skip delegation context injection
+
+                # Re-invoke with a small budget for synthesis
+                synth_config = dict(invoke_config)
+                synth_config["recursion_limit"] = _EXTEND_DELEGATE_LIMIT
+                try:
+                    synth_result: dict = {"messages": messages_so_far}
+                    for chunk in graph.stream(
+                        {"messages": messages_so_far},
+                        config=synth_config,
+                        stream_mode="values",
+                    ):
+                        if isinstance(chunk, dict) and "messages" in chunk:
+                            synth_result = chunk
+                    synth_response = extract_response(synth_result, log)
+                    if synth_response:
+                        return synth_response
+                except RecursionError:
+                    log.warning("Recursion limit during delegation synthesis; using raw results")
+                # Fallback: return the raw delegation results
+                return delegation_result
+        except Exception as e:
+            log.warning("Delegation in extend_run failed: %s", e, exc_info=True)
+            # Fall through to continuation mode
+
+    # ── Continue mode: re-invoke with a higher step limit ──────────
+    log.info("Continuing with extended step limit of %d", _EXTEND_CONTINUE_LIMIT)
+    try:
+        from langchain_core.messages import HumanMessage as HM
+
+        messages_so_far.append(
+            HM(content="Your step budget has been extended. Continue working on the task.")
+        )
+    except ImportError:
+        pass  # langchain_core not installed — skip extension message
+
+    continue_config = dict(invoke_config)
+    continue_config["recursion_limit"] = _EXTEND_CONTINUE_LIMIT
+    if callbacks:
+        continue_config["callbacks"] = callbacks
+
+    try:
+        continue_result: dict = {"messages": messages_so_far}
+        for chunk in graph.stream(
+            {"messages": messages_so_far},
+            config=continue_config,
+            stream_mode="values",
+        ):
+            if isinstance(chunk, dict) and "messages" in chunk:
+                continue_result = chunk
+
+        response = extract_response(continue_result, log)
+        if response:
+            return response
+    except RecursionError:
+        log.warning("Extended run also hit recursion limit")
+
+    # Final fallback
+    from src.orchestration.phases import recover_from_step_limit
+
+    return recover_from_step_limit(graph, result, input_messages, invoke_config, log)
+
+
 def run_agent(
     user_input: str,
     history_messages: list,
@@ -511,6 +687,9 @@ def run_agent(
     confirmation_ui: Any | None = None,
     on_tool_expansion: Any | None = None,
     parallel_tool_execution: bool = True,
+    git_native: bool = False,
+    tool_context_limit_pct: float = 0.80,
+    tier_cache_enabled: bool = True,
 ) -> str:
     """Run agent using a custom LangGraph StateGraph.
 
@@ -557,13 +736,52 @@ def run_agent(
             confirmation_ui=confirmation_ui,
             on_tool_expansion=on_tool_expansion,
             parallel_tool_execution=parallel_tool_execution,
+            git_native=git_native,
+            tool_context_limit_pct=tool_context_limit_pct,
+            tier_cache_enabled=tier_cache_enabled,
         )
 
     _compression_min_age = config.compression_min_age
     _compression_min_chars = config.compression_min_chars
 
     if recursion_limit is None:
-        recursion_limit = DEFAULT_RECURSION_LIMIT
+        _complexity = classify_task_complexity(user_input)
+        if _complexity == TaskComplexity.COMPLEX_ACTION:
+            recursion_limit = 300  # ~150 tool-call cycles for builds/installs
+            get_logger().info(
+                "Complex action task detected — raising step limit to %d", recursion_limit
+            )
+        elif _complexity == TaskComplexity.COMPLEX_RESEARCH:
+            recursion_limit = 200  # research tasks may need extra rounds too
+            get_logger().info(
+                "Complex research task detected — raising step limit to %d", recursion_limit
+            )
+        else:
+            recursion_limit = DEFAULT_RECURSION_LIMIT
+
+        # Auto-load search_web for complex tasks so the agent has web
+        # search available from the first round without needing to call
+        # request_tools.  Addresses RBA (Research-Before-Action) gap where
+        # agents skip loading search when they're confident in training data.
+        if _complexity in (TaskComplexity.COMPLEX_ACTION, TaskComplexity.COMPLEX_RESEARCH):
+            _avail = config.available_tools
+            _active = config.active_tools_list
+            if _avail and _active is not None and "search_web" in _avail:
+                _active_names_set = {getattr(t, "name", "") for t in _active}
+                if "search_web" not in _active_names_set:
+                    _search_tool = _avail.pop("search_web")
+                    # Resolve LazyToolProxy before adding to active tools —
+                    # bind_tools() requires real StructuredTool objects.
+                    if hasattr(_search_tool, "_resolve"):
+                        try:
+                            _search_tool = _search_tool._resolve()
+                        except Exception:
+                            # Resolution failed — put it back and skip
+                            _avail["search_web"] = _search_tool
+                            _search_tool = None
+                    if _search_tool is not None:
+                        _active.append(_search_tool)
+                        get_logger().info("Auto-loaded search_web for complex task")
     if _compression_min_age is None:
         _compression_min_age = COMPRESSION_MIN_AGE_CYCLES
     if _compression_min_chars is None:
@@ -586,8 +804,9 @@ def run_agent(
         )
         _mark("prepare_messages")
 
-        log.debug("Sending %d messages to agent", len(input_messages))
-        if log.isEnabledFor(logging.DEBUG):
+        if is_verbose():
+            log.debug("Sending %d messages to agent", len(input_messages))
+        if is_trace():
             for i, msg in enumerate(input_messages):
                 msg_type = type(msg).__name__
                 content = ""
@@ -596,6 +815,10 @@ def run_agent(
                 elif isinstance(msg, dict) and "content" in msg:
                     content = msg["content"]
                 log.debug("  [%d] %s: %s", i, msg_type, content)
+
+        # Mid-run self-extension is handled automatically by stuck detection
+        # and checkpoint-based detection in the graph (no agent-facing tool needed).
+        _extend_state = ExtendRunState()
 
         invoke_config: dict[str, Any] = {"recursion_limit": recursion_limit}
         if callbacks:
@@ -622,29 +845,67 @@ def run_agent(
             global _persistent_bound_cache, _persistent_compression_cache, _cached_llm_id
 
             llm_changed: bool
-            with _bound_cache_lock:
+            with _cache_lock:
                 current_llm_id = (id(config.llm), _llm_generation)
                 llm_changed = _cached_llm_id is not None and _cached_llm_id != current_llm_id
                 if llm_changed:
                     _persistent_bound_cache.clear()
+                    _persistent_compression_cache.clear()
                 _cached_llm_id = current_llm_id
                 local_bound_cache = OrderedDict(_persistent_bound_cache)
-            with _compression_cache_lock:
-                if llm_changed:
-                    _persistent_compression_cache.clear()
                 local_compression_cache = OrderedDict(_persistent_compression_cache)
 
         _mark("cache_setup")
 
-        graph = build_agent_graph(
-            config=config,
-            registry=registry,
-            approvals=approvals,
-            compression_min_age=_compression_min_age,
-            compression_min_chars=_compression_min_chars,
-            bound_cache=local_bound_cache,
-            compression_cache_in=local_compression_cache,
-        )
+        # ── Compiled-graph cache (CLI mode only) ─────────────────────────────
+        # Build a fingerprint from factors that determine whether an existing
+        # compiled graph can be safely reused.  API-mode sessions each have
+        # their own bound/compression caches so they bypass this cache.
+        graph: Any
+        if not use_per_session_caches:
+            _active_fp = tuple(getattr(t, "name", "") for t in (config.active_tools_list or []))
+            _avail_fp = tuple(sorted((config.available_tools or {}).keys()))
+            _sp_hash = hash(config.system_prompt or "")
+            _graph_key = (current_llm_id, _active_fp, _avail_fp, _sp_hash)
+            with _cache_lock:
+                _cached_graph = _persistent_graph_cache.get(_graph_key)
+                if _cached_graph is not None:
+                    _persistent_graph_cache.move_to_end(_graph_key)
+            if _cached_graph is not None and hasattr(_cached_graph, "_reset_for_new_run"):
+                _cached_graph._reset_for_new_run(  # type: ignore[attr-defined]
+                    config.available_tools or {},
+                    local_bound_cache,
+                    local_compression_cache,
+                )
+                graph = _cached_graph
+                log.debug("Graph cache hit — reusing compiled graph")
+            else:
+                graph = build_agent_graph(
+                    config=config,
+                    registry=registry,
+                    approvals=approvals,
+                    compression_min_age=_compression_min_age,
+                    compression_min_chars=_compression_min_chars,
+                    bound_cache=local_bound_cache,
+                    compression_cache_in=local_compression_cache,
+                    tool_context_limit_pct=getattr(config, "tool_context_limit_pct", 0.80),
+                )
+                with _cache_lock:
+                    _persistent_graph_cache[_graph_key] = graph
+                    _persistent_graph_cache.move_to_end(_graph_key)
+                    while len(_persistent_graph_cache) > _MAX_GRAPH_CACHE_SIZE:
+                        _persistent_graph_cache.popitem(last=False)
+        else:
+            graph = build_agent_graph(
+                config=config,
+                registry=registry,
+                approvals=approvals,
+                compression_min_age=_compression_min_age,
+                compression_min_chars=_compression_min_chars,
+                bound_cache=local_bound_cache,
+                compression_cache_in=local_compression_cache,
+                tool_context_limit_pct=getattr(config, "tool_context_limit_pct", 0.80),
+            )
         _mark("build_graph")
 
         if config.context_compression:
@@ -656,6 +917,12 @@ def run_agent(
                 max_context_tokens=config.max_context_tokens,
                 min_age_cycles=_compression_min_age,
                 min_chars=_compression_min_chars,
+                emergency_threshold=getattr(
+                    config, "context_compression_emergency_threshold", 0.85
+                ),
+                human_msg_max_chars=getattr(
+                    config, "context_compression_human_msg_max_chars", 20_000
+                ),
             )
         _mark("compression")
 
@@ -678,13 +945,45 @@ def run_agent(
 
             log_tool_calls_from_result(result, prior_count=prior_msg_count)
 
+            # Post-turn compression: compress the final message list so the
+            # memory manager stores a compact context and the next turn starts
+            # within budget.  Without this, the context bar shows the raw
+            # uncompressed size and the next turn inherits inflated history.
+            # When TCC is active the background roll-forward handles compression
+            # incrementally, so this O(N) bulk pass is redundant.
+            _tcc_active = getattr(config, "tier_cache_enabled", False)
+            if config.context_compression and result.get("messages") and not _tcc_active:
+                _post_llm = config.compression_llm or config.llm
+                if _post_llm is not None:
+                    result["messages"] = apply_message_compression(
+                        result["messages"],
+                        call_count=999,  # high count ensures all messages are "old enough"
+                        compression_cache=local_compression_cache,
+                        llm=_post_llm,
+                        max_context_tokens=config.max_context_tokens,
+                        min_age_cycles=1,
+                        min_chars=_compression_min_chars,
+                    )
+
             if result_messages is not None:
                 result_messages.extend(result.get("messages", []))
 
             if hit_recursion_limit:
+                # ── Mid-run extension: continue or delegate ──────────────
+                if _extend_state.requested:
+                    return _handle_extend_run(
+                        _extend_state,
+                        graph,
+                        result,
+                        input_messages,
+                        invoke_config,
+                        config,
+                        callbacks,
+                        log,
+                    )
                 return recover_from_step_limit(graph, result, input_messages, invoke_config, log)
 
-            response = extract_response(result, log)
+            response = extract_response(result, log, prior_count=prior_msg_count)
             if response and not is_step_limit_apology(response):
                 return response
 
@@ -715,19 +1014,13 @@ def run_agent(
                 while len(config.compression_cache) > _MAX_COMPRESSION_CACHE_SIZE:
                     config.compression_cache.popitem(last=False)
             else:
-                with _bound_cache_lock:
+                with _cache_lock:
                     if _cached_llm_id == current_llm_id:
                         for key, value in local_bound_cache.items():
                             _persistent_bound_cache[key] = value
                             _persistent_bound_cache.move_to_end(key)
                         while len(_persistent_bound_cache) > _MAX_BOUND_CACHE_SIZE:
                             _persistent_bound_cache.popitem(last=False)
-                with _compression_cache_lock:
-                    # Re-check _cached_llm_id inside this lock — another thread may
-                    # have called invalidate_llm_caches() between releasing
-                    # _bound_cache_lock above and acquiring _compression_cache_lock here,
-                    # which would make our local_compression_cache stale for the new LLM.
-                    if _cached_llm_id == current_llm_id:
                         for key, value in local_compression_cache.items():
                             _persistent_compression_cache[key] = value
                             _persistent_compression_cache.move_to_end(key)

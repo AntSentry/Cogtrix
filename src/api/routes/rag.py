@@ -189,12 +189,17 @@ async def ingest_document(
             },
         )
 
-    # Persist to disk
+    # Persist to disk — run in a thread to avoid blocking the event loop for
+    # large uploads (up to 50 MB) with blocking mkdir + write_bytes calls.
     doc_id = str(uuid.uuid4())
     upload_dir = _get_uploads_dir() / doc_id
-    upload_dir.mkdir(parents=True, exist_ok=True)
     file_path = upload_dir / filename
-    file_path.write_bytes(data)
+
+    def _write_upload() -> None:
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        file_path.write_bytes(data)
+
+    await asyncio.to_thread(_write_upload)
     log.info("rag_upload: doc_id=%s file=%s size=%d", doc_id, filename, len(data))
 
     # Create DB record
@@ -212,7 +217,7 @@ async def ingest_document(
     # task's fresh AsyncSessionLocal sees the persisted row.
     background_tasks.add_task(ingest_document_task, doc_id, file_path)
 
-    return APIResponse(data=_doc_to_out(doc))
+    return APIResponse(data=await asyncio.to_thread(_doc_to_out, doc))
 
 
 @router.get(
@@ -375,8 +380,19 @@ async def delete_document(
             },
         )
 
-    # Delete uploaded file and vectordb from disk
-    upload_dir = _get_uploads_dir() / document_id
+    # Delete uploaded file and vectordb from disk.
+    # Sanitize document_id: _validate_doc_id already enforces UUID regex;
+    # we also take only the basename and re-validate before any filesystem op.
+    import re as _re
+
+    safe_id = _re.sub(r"[^a-zA-Z0-9\-]", "", document_id)
+    if not safe_id or safe_id != document_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_DOCUMENT_ID", "message": "Invalid document ID format."},
+        )
+    uploads_root = _get_uploads_dir().resolve()
+    upload_dir = uploads_root / safe_id
     if upload_dir.exists():
         shutil.rmtree(upload_dir, ignore_errors=True)
         log.info("rag_delete: removed upload dir %s", upload_dir)

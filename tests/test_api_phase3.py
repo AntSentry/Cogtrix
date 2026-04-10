@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.pool import StaticPool
 
 # ---------------------------------------------------------------------------
 # Environment setup — must happen before any src.api imports
@@ -62,7 +63,12 @@ from src.api.ws import ConnectionManager  # noqa: E402
 @pytest_asyncio.fixture()
 async def db_session() -> AsyncGenerator[AsyncSession]:
     """Yield a fresh in-memory SQLite session for each test."""
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        echo=False,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -128,7 +134,7 @@ class TestWebSocketCallbackHandler:
         await asyncio.sleep(0.05)
         item = await queue.get()
         assert item["type"] == "tool_start"
-        assert item["payload"]["tool"] == "web_search"
+        assert item["payload"]["tool_name"] == "web_search"
         assert item["payload"]["tool_call_id"] == str(run_id)
 
     @pytest.mark.asyncio
@@ -149,7 +155,7 @@ class TestWebSocketCallbackHandler:
         item = await queue.get()
         assert item["type"] == "tool_end"
         assert item["payload"]["error"] is None
-        assert item["payload"]["tool"] == "web_search"
+        assert item["payload"]["tool_name"] == "web_search"
 
     @pytest.mark.asyncio
     async def test_on_tool_error_enqueues_tool_end_with_error(self) -> None:
@@ -516,7 +522,7 @@ class TestWebSocketLifecycle:
 
     @pytest.mark.xfail(
         strict=False,
-        reason="sync TestClient may hang waiting for agent_state before pong",
+        reason="teardown aiosqlite collision when run alongside test_api_ws_assistant",
     )
     @pytest.mark.timeout(10)
     def test_ws_ping_pong(self, client: TestClient) -> None:

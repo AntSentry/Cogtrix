@@ -91,11 +91,10 @@ Fields:
 ### 1.4 `SessionCreateRequest`
 
 Fields:
-- `name`: str, optional, default="New session", max_length=256
+- `name`: str, optional, default=`_default_session_name()` ("Session YYYY-MM-DD HH:MM"), max_length=256
 - `config`: SessionConfig, optional, default=SessionConfig()
 
 SessionConfig fields (all optional, all default None):
-- `provider`: str|None
 - `model`: str|None
 - `memory_mode`: Literal["conversation","code","reasoning"]|None
 - `system_prompt`: str|None, max_length=32768
@@ -106,11 +105,11 @@ SessionConfig fields (all optional, all default None):
 
 | ID | Description | Input | Expected |
 |----|-------------|-------|----------|
-| SCH-SES-001 | Minimal — no body at all | `{}` | Valid; name="New session", config=all None |
+| SCH-SES-001 | Minimal — no body at all | `{}` | Valid; name="Session YYYY-MM-DD HH:MM" (auto-generated), config=all None |
 | SCH-SES-002 | Custom name | `{name:"My research session"}` | Valid |
 | SCH-SES-003 | Name at max length (256 chars) | `{name:"x"*256}` | Valid |
 | SCH-SES-004 | Name exceeds max length (257 chars) | `{name:"x"*257}` | 422, code TOO_LONG |
-| SCH-SES-005 | All config fields specified | `{config:{provider:"openai",model:"gpt-4.1-mini",memory_mode:"conversation",system_prompt:"You are helpful.",prompt_optimizer:true,parallel_tool_execution:true,context_compression:true,max_steps:25}}` | Valid |
+| SCH-SES-005 | All config fields specified | `{config:{model:"gpt-4.1-mini",memory_mode:"conversation",system_prompt:"You are helpful.",prompt_optimizer:true,parallel_tool_execution:true,context_compression:true,max_steps:25}}` | Valid |
 | SCH-SES-006 | Invalid memory_mode | `{config:{memory_mode:"invalid"}}` | 422, code INVALID_CHOICE |
 | SCH-SES-007 | max_steps at minimum (1) | `{config:{max_steps:1}}` | Valid |
 | SCH-SES-008 | max_steps at maximum (200) | `{config:{max_steps:200}}` | Valid |
@@ -368,6 +367,52 @@ Fields:
 | SCH-AST-002 | force_restart true | `{force_restart:true}` | Valid |
 | SCH-AST-003 | force_restart as string | `{force_restart:"true"}` | 422, code TYPE_MISMATCH |
 
+### 1.20 `CampaignCreateRequest`
+
+Fields:
+- `name`: str, required, min_length=1, max_length=256
+- `goal`: str, required, min_length=1, max_length=1024
+- `instructions`: str, required, min_length=1, max_length=8192
+- `targets`: list[CampaignTargetIn], required, min_length=1, max_length=100
+- `max_follow_ups`: int, default=3, ge=0, le=20
+- `follow_up_interval_hours`: float, default=24.0, ge=0.5, le=720.0
+- `auto_launch`: bool, default=False
+
+| ID | Description | Input | Expected |
+|----|-------------|-------|----------|
+| SCH-CAM-001 | Happy path | `{name:"Spring sale", goal:"Schedule meetings", instructions:"Reach out about bikes", targets:[{contact_name:"Alice",channel:"whatsapp"}]}` | Valid |
+| SCH-CAM-002 | Missing name | `{goal:"...", instructions:"...", targets:[...]}` | 422, code REQUIRED |
+| SCH-CAM-003 | Missing goal | `{name:"...", instructions:"...", targets:[...]}` | 422, code REQUIRED |
+| SCH-CAM-004 | Missing instructions | `{name:"...", goal:"...", targets:[...]}` | 422, code REQUIRED |
+| SCH-CAM-005 | Missing targets | `{name:"...", goal:"...", instructions:"..."}` | 422, code REQUIRED |
+| SCH-CAM-006 | Empty targets list | `{..., targets:[]}` | 422 (min_length=1) |
+| SCH-CAM-007 | targets exceeds max (101 entries) | 101 target objects | 422 (max_length=100) |
+| SCH-CAM-008 | max_follow_ups at minimum (0) | `{..., max_follow_ups:0}` | Valid; 0 = no follow-ups |
+| SCH-CAM-009 | max_follow_ups exceeds max (21) | `{..., max_follow_ups:21}` | 422, code OUT_OF_RANGE |
+| SCH-CAM-010 | follow_up_interval_hours below min (0.4) | `{..., follow_up_interval_hours:0.4}` | 422, code OUT_OF_RANGE |
+| SCH-CAM-011 | follow_up_interval_hours at max (720.0) | `{..., follow_up_interval_hours:720.0}` | Valid |
+| SCH-CAM-012 | auto_launch true — creates and immediately launches | `{..., auto_launch:true}` | Valid; campaign.status="active" after creation |
+| SCH-CAM-013 | name empty string | `{name:"", ...}` | 422, code TOO_SHORT |
+| SCH-CAM-014 | name at max (256 chars) | `{name:"x"*256, ...}` | Valid |
+
+### 1.21 `CampaignUpdateRequest`
+
+Fields (all optional):
+- `name`: str|None, max_length=256
+- `goal`: str|None, max_length=1024
+- `instructions`: str|None, max_length=8192
+- `status`: CampaignStatus|None (one of: "draft","active","paused","completed","cancelled")
+- `max_follow_ups`: int|None, ge=0, le=20
+- `follow_up_interval_hours`: float|None, ge=0.5, le=720.0
+
+| ID | Description | Input | Expected |
+|----|-------------|-------|----------|
+| SCH-CUP-001 | Empty body (no-op patch) | `{}` | Valid |
+| SCH-CUP-002 | Status update to paused | `{status:"paused"}` | Valid |
+| SCH-CUP-003 | Invalid status value | `{status:"finished"}` | 422, code INVALID_CHOICE |
+| SCH-CUP-004 | name exceeds max | `{name:"x"*257}` | 422, code TOO_LONG |
+| SCH-CUP-005 | max_follow_ups out of range | `{max_follow_ups:21}` | 422, code OUT_OF_RANGE |
+
 ---
 
 ## Part 2 — Endpoint Integration Tests
@@ -449,7 +494,7 @@ Fields:
 |----|-------------|-------|----------|
 | EP-SES-001 | Create minimal session | Authenticated | 201; SessionOut with id, state="idle", defaults |
 | EP-SES-002 | Create with all config fields | Full SessionCreateRequest | 201; config echoed back |
-| EP-SES-003 | Name defaults to "New session" | No name in body | 201; name="New session" |
+| EP-SES-003 | Name defaults to auto-generated | No name in body | 201; name="Session YYYY-MM-DD HH:MM" (auto-generated from current UTC time) |
 | EP-SES-004 | Session is initially idle | Create session | state="idle" |
 | EP-SES-005 | No auth | No header | 401 |
 | EP-SES-006 | Expired JWT | Expired token | 401, TOKEN_EXPIRED |
@@ -496,7 +541,7 @@ Fields:
 |----|-------------|-------|----------|
 | EP-PAT-001 | Rename session | `{name:"New name"}` | 200; name updated |
 | EP-PAT-002 | Update config | `{config:{max_steps:10}}` | 200; config merged |
-| EP-PAT-003 | Config merge — existing fields preserved | Session has provider="openai"; patch only model | 200; provider still "openai" |
+| EP-PAT-003 | Config merge — existing fields preserved | Session has model="gpt-4.1-mini"; patch only max_steps | 200; model still "gpt-4.1-mini" |
 | EP-PAT-004 | Empty patch (no-op) | `{}` | 200; no changes |
 | EP-PAT-005 | Provider/model change rebuilds LLM | `{config:{model:"gpt-4.1-mini"}}` | 200; live session LLM rebuilt |
 | EP-PAT-006 | Patch rejected during active turn | Turn running | 409, code TURN_IN_PROGRESS |
@@ -505,6 +550,7 @@ Fields:
 | EP-PAT-009 | Admin patches any session | Admin | 200 |
 | EP-PAT-010 | No auth | No header | 401 |
 | EP-PAT-011 | Invalid config value | `{config:{max_steps:0}}` | 422 |
+| EP-PAT-012 | Unknown model alias | `{config:{model:"nonexistent-model"}}` | 422, code MODEL_NOT_FOUND |
 
 #### `DELETE /api/v1/sessions/{id}`
 
@@ -763,6 +809,32 @@ Fields:
 | EP-ASS-025 | No auth | No header | 401 |
 | EP-ASS-026 | Chat messages for active session | Chat active | 200; messages list |
 | EP-ASS-027 | GET chat messages non-existent session | Unknown session_key | 404 |
+| EP-ASS-028 | Simulate inbound message | Service running, admin auth | 200; SimulateOut with non-empty `response`, `blocked_by_guardrails=false`, `duration_ms > 0` |
+| EP-ASS-029 | Simulate outbound message | Service running, admin auth, `direction=outbound` | 200; SimulateOut; response is agent reply framed as operator instruction |
+| EP-ASS-030 | Simulate — blocked by guardrails | `direction=inbound`, message triggers injection pattern | 200; `blocked_by_guardrails=true`, `guardrail_reason` non-null, `response=""` |
+| EP-ASS-031 | Simulate — suppressed | Agent calls `suppress_reply` during turn | 200; `suppressed=true`, `response=""`, `memory_persisted=false` |
+| EP-ASS-032 | Simulate — deferred | Agent calls `defer_processing` during turn | 200; `deferred=true`; `memory_persisted=false` even when `persist=true` |
+| EP-ASS-033 | Simulate — persist flag | `persist=true`, inbound, normal agent response | 200; `memory_persisted=true` |
+| EP-ASS-034 | Simulate — persist skipped on suppress | `persist=true`, agent suppresses | 200; `memory_persisted=false` |
+| EP-ASS-035 | Simulate — non-admin | Regular user token | 403, FORBIDDEN |
+| EP-ASS-036 | Simulate — service not running | No assistant service active | 409, ASSISTANT_NOT_RUNNING |
+| EP-ASS-037 | Simulate — handler not initialised | Service present but handler is None | 503, SERVICE_UNAVAILABLE |
+| EP-ASS-038 | Simulate — no auth | No Authorization header | 401, UNAUTHORIZED |
+| EP-CAM-001 | List campaigns — no filter | Admin auth | 200; list of CampaignOut |
+| EP-CAM-002 | List campaigns — status_filter=draft | Campaigns exist | 200; only draft campaigns returned |
+| EP-CAM-003 | List campaigns — invalid status_filter | `status_filter=unknown` | 422, code INVALID_CHOICE |
+| EP-CAM-004 | Create campaign | Admin auth, valid body | 201; CampaignOut with status="draft" |
+| EP-CAM-005 | Create campaign — non-admin | Regular user | 403, FORBIDDEN |
+| EP-CAM-006 | Get campaign by ID | Campaign exists | 200; CampaignOut |
+| EP-CAM-007 | Get campaign — unknown ID | Random UUID | 404 |
+| EP-CAM-008 | Get campaign — invalid UUID format | `id=not-uuid` | 422 (UUID regex guard) |
+| EP-CAM-009 | Update campaign | Admin, valid patch body | 200; CampaignOut updated |
+| EP-CAM-010 | Update campaign — non-admin | Regular user | 403, FORBIDDEN |
+| EP-CAM-011 | Delete campaign | Admin auth | 200 |
+| EP-CAM-012 | Delete campaign — unknown ID | Random UUID | 404 |
+| EP-CAM-013 | Launch campaign — draft | Admin auth | 200; status="active" |
+| EP-CAM-014 | Launch campaign — already active | Active campaign | 409 or 200 (idempotent — verify behavior) |
+| EP-CAM-015 | Launch campaign — non-admin | Regular user | 403, FORBIDDEN |
 
 ### 2.11 Config Endpoints
 
@@ -774,8 +846,8 @@ Fields:
 | EP-CFG-004 | PATCH config | `{debug:true}` | 200; debug toggled |
 | EP-CFG-005 | POST /api/v1/config/reload | Admin | 200; ConfigReloadResponse |
 | EP-CFG-006 | List providers | Config loaded | 200; list of ProviderOut |
-| EP-CFG-007 | Switch provider | `{provider:"anthropic"}` | 200 |
-| EP-CFG-008 | Switch to unknown provider | `{provider:"fake"}` | 404 or 422 |
+| EP-CFG-007 | Switch provider (deprecated) | `POST /api/v1/config/provider` with any body | 410 GONE |
+| EP-CFG-008 | Switch to unknown model | `POST /api/v1/config/model` with `{model:"fake"}` | 404 or 422 |
 | EP-CFG-009 | Check provider health | Any provider configured | 200; ProviderHealthOut |
 | EP-CFG-010 | List models | Config loaded | 200; list of ModelOut |
 | EP-CFG-011 | Switch model | `{model:"gpt-4.1-mini"}` | 200 |
@@ -1096,13 +1168,19 @@ Every error code defined in `ERROR_CODES` must have at least one test case that 
 | INVALID_CURSOR | EP-LST-009 |
 | TOOL_EXPANSION_FAILED | EP-TPA-007 (indirect) |
 | MODEL_UNAVAILABLE | EP-PAT-005 (provider down) |
+| MODEL_NOT_FOUND | EP-PAT-011 (PATCH session with unknown model alias → 422) |
+| GONE | EP-CFG-007 (POST /config/provider → 410) |
+| SESSION_NAME_DUPLICATE | EP-SES-DUP (create session with duplicate name → 409) |
+| TURN_IN_PROGRESS | EP-PAT-006, EP-MSG-006 |
 | PROVIDER_UNREACHABLE | EP-RDY-002 |
 | INGEST_FAILED | EP-RAG-006 |
+| SERVICE_UNAVAILABLE | EP-ASS-037 |
 | ASSISTANT_ALREADY_RUNNING | EP-ASS-003 |
-| ASSISTANT_NOT_RUNNING | EP-ASS-006 |
+| ASSISTANT_NOT_RUNNING | EP-ASS-006, EP-ASS-036 |
 | MCP_RESTART_FAILED | EP-MCP-004 (server down) |
 | SCHEDULED_MSG_NOT_FOUND | EP-ASS-013 |
 | DEFERRED_MSG_NOT_FOUND | EP-ASS-016 |
+| CAMPAIGN_NOT_FOUND | EP-CAM-007, EP-CAM-012 |
 | INTERNAL_ERROR | Inject DB error |
 | MEMORY_CLEAR_FAILED | EP-MCL-001 with mm.clear() raising |
 | CONFIG_INVALID | EP-CFG-008 |

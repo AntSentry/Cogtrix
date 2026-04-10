@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -218,7 +219,7 @@ async def switch_memory_mode(
 
         if not MemoryFactory.is_registered(target_mode):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={
                     "code": "VALIDATION_ERROR",
                     "message": f"Unknown memory mode: {target_mode!r}.",
@@ -233,7 +234,11 @@ async def switch_memory_mode(
                 log.warning("Could not save old memory before mode switch: %s", exc)
 
         def _create_and_load() -> Any:
-            store = JsonFileMemoryStore()
+            app_cfg = getattr(request.app.state, "config", None)
+            history_dir = (
+                str(Path(app_cfg.data_dir) / "history") if app_cfg is not None else "data/history"
+            )
+            store = JsonFileMemoryStore(history_dir)
             mm = MemoryFactory.create(target_mode, store, session_id)
             mm.load()
             return mm
@@ -248,7 +253,7 @@ async def switch_memory_mode(
     except Exception as exc:
         log.warning("Memory mode switch failed for session %s: %s", session_id, exc)
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "code": "VALIDATION_ERROR",
                 "message": f"Could not switch memory mode: {exc}",

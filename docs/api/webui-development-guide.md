@@ -2,9 +2,10 @@
 
 Audience: React developers building the Cogtrix web frontend
 API version: v1
-Last updated: 2026-03-08
+Last updated: 2026-03-27
 
 Related documents:
+- `docs/api/overview.md` — API orientation, quick start, environment variables (start here if new to the API)
 - `docs/api/openapi.yaml` / `openapi.json` — full OpenAPI 3.1 schema, authoritative source for request/response shapes
 - `docs/api/client-contract.md` — TypeScript types and API client patterns (start here for code)
 - `docs/api/websocket-protocol.md` — WebSocket message types, lifecycle diagrams, and reconnection strategy
@@ -122,6 +123,7 @@ This section maps every significant API surface to a frontend page and its prima
 | List sessions (paginated) | `GET /api/v1/sessions` |
 | Create new session | `POST /api/v1/sessions` |
 | Archive session | `DELETE /api/v1/sessions/{id}` |
+| Restore archived session | `POST /api/v1/sessions/{id}/restore` |
 
 **Key behaviours:**
 - Use cursor-based pagination (`next_cursor` / `cursor` query parameter). See Section 4.3 for the infinite-scroll pattern.
@@ -213,7 +215,7 @@ Display a persistent status badge in the session header driven by `agent_state` 
 
 Transition order by mode:
 
-- **Normal:** `idle → thinking → researching → writing → done`
+- **Normal:** `idle → thinking → writing → done`
 - **Think:** `idle → thinking → analyzing → researching → deep_thinking → done`
 - **Delegate:** `idle → thinking → delegating → done`
 
@@ -255,7 +257,9 @@ Each `ToolSummary` has a `status` field: `active`, `pinned`, `on_demand`, `disab
 | Reload config from disk | `POST /api/v1/config/reload` | admin |
 | List providers | `GET /api/v1/config/providers` | bearer |
 | Get provider details | `GET /api/v1/config/providers/{name}` | bearer |
-| Switch active provider | `POST /api/v1/config/provider` | admin |
+| Add provider | `POST /api/v1/config/providers` | admin |
+| Update provider | `PATCH /api/v1/config/providers/{name}` | admin |
+| Delete provider | `DELETE /api/v1/config/providers/{name}` | admin |
 | Provider health check | `POST /api/v1/config/providers/{name}/health` | bearer |
 | List models | `GET /api/v1/config/models` | bearer |
 | Switch active model | `POST /api/v1/config/model` | admin |
@@ -278,7 +282,7 @@ MCP tools discovered from connected servers appear in the on-demand tool pool. T
 
 #### Setup wizard
 
-The setup wizard is a multi-step flow for writing or editing the Cogtrix YAML config file. **Not yet implemented — all wizard endpoints return 501.**
+The setup wizard is a multi-step flow for writing or editing the Cogtrix YAML config file.
 
 | Action | Endpoint | Auth |
 |--------|----------|------|
@@ -306,7 +310,7 @@ Restrict this page to users with `role: 'admin'`.
 | Update user role | `PATCH /api/v1/users/{id}` |
 | Delete user | `DELETE /api/v1/users/{id}` |
 
-The live log stream (`/ws/v1/logs`) uses the same WebSocket envelope as the session stream. It emits `log_line` messages. Connect with a minimum level filter (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Same keepalive rules apply: ping every 30 seconds, connection dropped after 90 seconds of silence.
+The live log stream (`/ws/v1/logs`) emits `log_line` messages. **Note:** log stream messages are plain JSON objects -- they are NOT wrapped in the standard `ServerMessage` envelope (no `session_id`, `seq`, or `ts` fields). Each message is `{ type: "log_line", level, logger, message, timestamp }`. Connect with a minimum level filter (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Same keepalive rules apply: ping every 30 seconds, connection dropped after 90 seconds of silence. The log stream uses a plain text `"ping"` string for keepalive (not the `ClientMessage` JSON envelope used by session WebSockets).
 
 **User management** — all four `/api/v1/users` endpoints require admin role. The create endpoint validates `EmailStr`, username pattern `^[a-zA-Z0-9_-]+$` (3–64 chars), password min 8 chars, and role `user` or `admin`. The first registered user is automatically elected as admin via an atomic DB operation.
 
@@ -324,14 +328,21 @@ Relevant only when the Cogtrix instance is running in `--assistant` mode (headle
 | List active chats | `GET /api/v1/assistant/chats` | bearer |
 | Per-chat message history | `GET /api/v1/assistant/chats/{key}/messages` | bearer |
 | List scheduled messages | `GET /api/v1/assistant/scheduled` | bearer |
-| Edit scheduled message | `PATCH /api/v1/assistant/scheduled/{id}` | bearer |
-| Cancel scheduled message | `DELETE /api/v1/assistant/scheduled/{id}` | bearer |
+| Edit scheduled message | `PATCH /api/v1/assistant/scheduled/{id}` | admin |
+| Cancel scheduled message | `DELETE /api/v1/assistant/scheduled/{id}` | admin |
 | List deferred records | `GET /api/v1/assistant/deferred` | bearer |
 | Cancel deferred record | `DELETE /api/v1/assistant/deferred/{key}` | bearer |
 | List phonebook contacts | `GET /api/v1/assistant/contacts` | bearer |
 | List knowledge facts | `GET /api/v1/assistant/knowledge` | bearer |
 | Semantic search in knowledge | `POST /api/v1/assistant/knowledge/search` | bearer |
 | Delete knowledge fact | `DELETE /api/v1/assistant/knowledge/{id}` | admin |
+| Send outbound message | `POST /api/v1/assistant/outbound` | admin |
+| List campaigns | `GET /api/v1/assistant/campaigns` | bearer |
+| Create campaign | `POST /api/v1/assistant/campaigns` | admin |
+| Get campaign | `GET /api/v1/assistant/campaigns/{id}` | bearer |
+| Update campaign | `PATCH /api/v1/assistant/campaigns/{id}` | admin |
+| Delete campaign | `DELETE /api/v1/assistant/campaigns/{id}` | admin |
+| Launch campaign | `POST /api/v1/assistant/campaigns/{id}/launch` | admin |
 
 The assistant maintains per-chat memory isolation. Each `(channel, chat_id)` pair has its own conversation history that is never shared with other chats.
 
@@ -364,13 +375,13 @@ Relevant only when assistant mode is active. Workflows bundle a system prompt, p
 | List workflows | `GET /api/v1/assistant/workflows` | bearer |
 | Get workflow | `GET /api/v1/assistant/workflows/{id}` | bearer |
 | Create workflow | `POST /api/v1/assistant/workflows` | admin |
-| Update workflow | `PATCH /api/v1/assistant/workflows/{id}` | admin |
+| Update workflow | `PUT /api/v1/assistant/workflows/{id}` | admin |
 | Delete workflow | `DELETE /api/v1/assistant/workflows/{id}` | admin |
 | List workflow documents | `GET /api/v1/assistant/workflows/{id}/documents` | bearer |
 | Upload workflow document | `POST /api/v1/assistant/workflows/{id}/documents` | admin |
 | Delete workflow document | `DELETE /api/v1/assistant/workflows/{id}/documents/{doc_id}` | admin |
 | List chat bindings | `GET /api/v1/assistant/workflows/bindings` | bearer |
-| Bind chat to workflow | `POST /api/v1/assistant/workflows/bindings` | admin |
+| Bind chat to workflow | `PUT /api/v1/assistant/workflows/bindings/{session_key}` | admin |
 | Unbind chat | `DELETE /api/v1/assistant/workflows/bindings/{session_key}` | admin |
 
 **Component hierarchy:**
@@ -539,8 +550,7 @@ interface APIError {
 | 404 | `*_NOT_FOUND` | Show inline "Not found" message |
 | 409 | `*_ALREADY_*` | Show "Already exists" toast |
 | 422 | `VALIDATION_ERROR` | Show field-level validation errors |
-| 429 | `RATE_LIMITED` (planned) | Show a countdown and retry automatically |
-| 503 | `PROVIDER_UNREACHABLE` | Show an "LLM provider is offline" banner |
+| 422 | `PROVIDER_UNREACHABLE` | Show an "LLM provider is offline" banner |
 | 500 | `INTERNAL_ERROR` | Show generic toast; log `meta.request_id` for support |
 
 **WebSocket close code handling:**
@@ -629,6 +639,7 @@ Fetch config via `GET /api/v1/config` on the settings page mount. Use TanStack Q
 | GET | `/api/v1/sessions/{id}` | bearer | Session page |
 | PATCH | `/api/v1/sessions/{id}` | bearer | Session page |
 | DELETE | `/api/v1/sessions/{id}` | bearer | Dashboard |
+| POST | `/api/v1/sessions/{id}/restore` | bearer | Dashboard (archived sessions) |
 
 ### Messages
 
@@ -665,7 +676,9 @@ Fetch config via `GET /api/v1/config` on the settings page mount. Use TanStack Q
 | POST | `/api/v1/config/reload` | admin | Settings |
 | GET | `/api/v1/config/providers` | bearer | Settings |
 | GET | `/api/v1/config/providers/{name}` | bearer | Settings |
-| POST | `/api/v1/config/provider` | admin | Settings |
+| POST | `/api/v1/config/providers` | admin | Settings | Add a new provider at runtime |
+| PATCH | `/api/v1/config/providers/{name}` | admin | Settings | Update provider connection details |
+| DELETE | `/api/v1/config/providers/{name}` | admin | Settings | Remove a provider |
 | POST | `/api/v1/config/providers/{name}/health` | bearer | Settings |
 | GET | `/api/v1/config/models` | bearer | Settings |
 | POST | `/api/v1/config/model` | admin | Settings |
@@ -690,11 +703,12 @@ Fetch config via `GET /api/v1/config` on the settings page mount. Use TanStack Q
 | GET | `/api/v1/assistant/status` | bearer | Assistant dashboard |
 | POST | `/api/v1/assistant/start` | admin | Assistant dashboard |
 | POST | `/api/v1/assistant/stop` | admin | Assistant dashboard |
+| POST | `/api/v1/assistant/outbound` | admin | Assistant dashboard |
 | GET | `/api/v1/assistant/chats` | bearer | Assistant dashboard |
 | GET | `/api/v1/assistant/chats/{key}/messages` | bearer | Assistant dashboard |
 | GET | `/api/v1/assistant/scheduled` | bearer | Assistant dashboard |
-| PATCH | `/api/v1/assistant/scheduled/{id}` | bearer | Assistant dashboard |
-| DELETE | `/api/v1/assistant/scheduled/{id}` | bearer | Assistant dashboard |
+| PATCH | `/api/v1/assistant/scheduled/{id}` | admin | Assistant dashboard |
+| DELETE | `/api/v1/assistant/scheduled/{id}` | admin | Assistant dashboard |
 | GET | `/api/v1/assistant/deferred` | bearer | Assistant dashboard |
 | DELETE | `/api/v1/assistant/deferred/{key}` | bearer | Assistant dashboard |
 | GET | `/api/v1/assistant/contacts` | bearer | Assistant dashboard |
@@ -703,6 +717,12 @@ Fetch config via `GET /api/v1/config` on the settings page mount. Use TanStack Q
 | GET | `/api/v1/assistant/knowledge` | bearer | Assistant dashboard |
 | POST | `/api/v1/assistant/knowledge/search` | bearer | Assistant dashboard |
 | DELETE | `/api/v1/assistant/knowledge/{id}` | admin | Assistant dashboard |
+| GET | `/api/v1/assistant/campaigns` | bearer | Assistant dashboard |
+| POST | `/api/v1/assistant/campaigns` | admin | Assistant dashboard |
+| GET | `/api/v1/assistant/campaigns/{id}` | bearer | Assistant dashboard |
+| PATCH | `/api/v1/assistant/campaigns/{id}` | admin | Assistant dashboard |
+| DELETE | `/api/v1/assistant/campaigns/{id}` | admin | Assistant dashboard |
+| POST | `/api/v1/assistant/campaigns/{id}/launch` | admin | Assistant dashboard |
 
 ### RAG / Documents
 
@@ -721,13 +741,13 @@ Fetch config via `GET /api/v1/config` on the settings page mount. Use TanStack Q
 | GET | `/api/v1/assistant/workflows` | bearer | Workflows page |
 | GET | `/api/v1/assistant/workflows/{id}` | bearer | Workflows page |
 | POST | `/api/v1/assistant/workflows` | admin | Workflows page |
-| PATCH | `/api/v1/assistant/workflows/{id}` | admin | Workflows page |
+| PUT | `/api/v1/assistant/workflows/{id}` | admin | Workflows page |
 | DELETE | `/api/v1/assistant/workflows/{id}` | admin | Workflows page |
 | GET | `/api/v1/assistant/workflows/{id}/documents` | bearer | Workflows page |
 | POST | `/api/v1/assistant/workflows/{id}/documents` | admin | Workflows page |
 | DELETE | `/api/v1/assistant/workflows/{id}/documents/{doc_id}` | admin | Workflows page |
 | GET | `/api/v1/assistant/workflows/bindings` | bearer | Workflows page |
-| POST | `/api/v1/assistant/workflows/bindings` | admin | Workflows page |
+| PUT | `/api/v1/assistant/workflows/bindings/{session_key}` | admin | Workflows page |
 | DELETE | `/api/v1/assistant/workflows/bindings/{session_key}` | admin | Workflows page |
 
 ### Users (Admin)
@@ -759,7 +779,7 @@ Fetch config via `GET /api/v1/config` on the settings page mount. Use TanStack Q
 | `tool_start` | `tool`, `tool_call_id`, `input` | When the agent invokes a tool |
 | `tool_end` | `tool`, `tool_call_id`, `duration_ms`, `error` | When a tool returns |
 | `tool_confirm_request` | `confirmation_id`, `tool`, `parameters`, `message` | Tool requires user approval; agent blocked until response |
-| `agent_state` | `state` (idle / thinking / researching / writing / done / error) | On each state transition |
+| `agent_state` | `state` (idle / thinking / analyzing / researching / deep_thinking / writing / delegating / done / error) | On each state transition |
 | `memory_update` | `mode`, `tokens_used`, `summarized` | After background summarization or compression |
 | `error` | `code`, `message` | Agent-level error; connection stays open |
 | `done` | `message_id`, `total_tokens`, `input_tokens`, `output_tokens`, `duration_ms`, `tool_calls` | Turn complete; always the final message for a turn |

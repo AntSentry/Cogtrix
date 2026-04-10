@@ -2,7 +2,7 @@
 
 Usage:
     python -m src.api                          # defaults
-    python -m src.api --debug                  # debug logging to cogtrix-api.log
+    python -m src.api --debug                  # debug logging to stdout/stderr
     python -m src.api --log                    # info logging to cogtrix-api.log
     python -m src.api --log-file /tmp/api.log  # custom log file
     python -m src.api --config-file prod.yaml  # explicit config
@@ -18,7 +18,8 @@ import os
 import sys
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    """Build and return the argument parser (without calling parse_args)."""
     parser = argparse.ArgumentParser(
         prog="cogtrix-api",
         description="Cogtrix REST + WebSocket API server",
@@ -69,17 +70,25 @@ def main() -> None:
         action="store_true",
         help="Enable uvicorn auto-reload (development)",
     )
+    return parser
 
-    args = parser.parse_args()
 
-    # Resolve log file: --debug implies --log, --log-file overrides --log
+def main() -> None:
+    args = build_parser().parse_args()
+
+    # Resolve log destination:
+    #   --log-file <path>          → file (highest priority)
+    #   --log [<path>]             → file (default: cogtrix-api.log)
+    #   --debug (no --log-file)    → stdout (DEBUG/INFO) + stderr (WARNING+)
+    #   (nothing)                  → logging disabled
     log_file: str | None = None
+    stream_output: bool = False
     if args.log_file is not None:
         log_file = args.log_file
     elif args.log is not None:
         log_file = args.log or "cogtrix-api.log"
     elif args.debug:
-        log_file = "cogtrix-api.log"
+        stream_output = True  # --debug without explicit file → split streams
 
     # Propagate config file via env var so app.py lifespan picks it up
     if args.config_file:
@@ -90,6 +99,8 @@ def main() -> None:
         os.environ["COGTRIX_API_LOG_FILE"] = log_file
     if args.debug:
         os.environ["COGTRIX_DEBUG"] = "1"
+    if stream_output:
+        os.environ["COGTRIX_LOG_STREAM"] = "1"
 
     # Set up Cogtrix logging before uvicorn starts
     try:
@@ -100,6 +111,7 @@ def main() -> None:
             debug=args.debug,
             console_output=True,
             verbose=args.debug,
+            stream_output=stream_output,
         )
     except Exception as exc:
         print(f"Warning: could not initialize logging: {exc}", file=sys.stderr)

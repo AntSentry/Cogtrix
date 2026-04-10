@@ -196,12 +196,9 @@ Fast inference with open-source models.
 
 1. Get an API key from [console.groq.com](https://console.groq.com/keys)
 
-2. Set the environment variable (or use `api_key` in config):
-   ```bash
-   export GROQ_API_KEY=gsk-...
-   ```
+2. Configure (`.cogtrix.yaml`) with the key in the `api_key` field:
 
-3. Configure (`.cogtrix.yaml`):
+   > **Note:** Cogtrix does not read `GROQ_API_KEY` from the environment. The key must be set in the config file's `api_key` field (or provided via `--setup`). Only `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and `XAI_API_KEY` are read automatically.
    ```yaml
    providers:
      groq:
@@ -216,7 +213,7 @@ Fast inference with open-source models.
        model: llama-3.3-70b-versatile
    ```
 
-4. Run:
+3. Run:
    ```bash
    uv run python cogtrix.py --model groq
    ```
@@ -320,6 +317,7 @@ Run models locally with vLLM server.
      vllm:
        type: openai
        base_url: "http://localhost:8000/v1"
+       # api_key: omit or leave blank — vLLM does not require authentication by default
 
    models:
      default: vllm
@@ -327,6 +325,8 @@ Run models locally with vLLM server.
        provider: vllm
        model: meta-llama/Llama-3-8b-chat-hf
    ```
+
+> **No API key needed:** vLLM (and LM Studio) run unauthenticated by default. Leave `api_key` out of the provider config entirely. Cogtrix will connect without a key.
 
 ---
 
@@ -525,6 +525,22 @@ Solutions:
 - Wait and retry
 - Use a different model
 - Upgrade your API plan
+```
+
+### Local vLLM / LM Studio
+
+**"The api_key client option must be set"**
+```
+vLLM and LM Studio do not require an API key. Remove the api_key field
+from the provider config (or leave it blank). Cogtrix passes a placeholder
+automatically so the OpenAI SDK does not reject the connection.
+```
+
+**"Connection refused"**
+```
+Check:
+- vLLM server is running (python -m vllm.entrypoints.openai.api_server ...)
+- base_url matches the server port (default 8000 for vLLM)
 ```
 
 ### Ollama

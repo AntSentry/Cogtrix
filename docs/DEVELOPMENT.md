@@ -99,7 +99,7 @@ The tool is automatically discovered:
 
 ```bash
 uv run python cogtrix.py
-# ✓ Loaded 51 tool(s):
+# ✓ Loaded 60 tool(s):
 #   - my_tool
 ```
 
@@ -411,9 +411,31 @@ Handlers receive `self` (the registry instance) which provides access to:
 # Using uv (recommended)
 uv run pytest tests/ -v
 
+# Unit tests only (fast, excludes all integration tests)
+uv run pytest tests/ -q -m "not agent_workflow and not live_llm"
+
 # Or with pip/venv
 python -m pytest tests/ -v
 ```
+
+### Pytest Markers
+
+| Marker | Description | Requires |
+|--------|-------------|----------|
+| `agent_workflow` | Full agent message lifecycle integration tests | Live LLM endpoint |
+| `live_llm` | Integration tests backed by the local Gemma 3 270M container | Container at `localhost:18080` |
+| `docker` | Tests that require a running Docker daemon | Running Docker daemon |
+
+To run the live LLM tests locally, start the Gemma container first:
+
+```bash
+docker run -d --name gemma-test -p 18080:8080 \
+    ghcr.io/northlandpositronics/cogtrix-gemma3-270m:latest
+
+uv run pytest tests/ -m live_llm -v --timeout=300
+```
+
+The `live_llm` tests include a session-scoped `require_gemma_container` autouse fixture that skips the entire suite automatically if `localhost:18080` is not reachable — so they are safe to run without the container.
 
 ### Run Specific Tests
 
@@ -427,6 +449,55 @@ uv run pytest tests/tools/ -v
 # Config tests
 uv run pytest tests/test_provider_config.py -v
 ```
+
+### Running the API Server Locally
+
+```bash
+# Required: set a JWT secret (minimum 32 characters)
+export COGTRIX_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+
+# Start the API server
+python -m src.api
+
+# With debug log streaming (DEBUG/INFO to stdout, WARNING+ to stderr)
+python -m src.api --debug
+
+# With file-based logging
+python -m src.api --log-file /tmp/api.log
+
+# Auto-reload for development
+python -m src.api --reload
+```
+
+### Docker Testing
+
+Build and test the Docker image locally:
+
+```bash
+# Build the image
+docker build -t cogtrix:dev .
+
+# Run interactive CLI (connects to local Ollama via host network)
+docker run -it --network host cogtrix:dev
+
+# Run the API server
+docker run -p 8000:8000 \
+  -e COGTRIX_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')" \
+  cogtrix:dev api
+
+# Run with debug streaming (visible via docker logs)
+docker run -p 8000:8000 \
+  -e COGTRIX_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')" \
+  cogtrix:dev api --debug
+
+# Mount a config and persist data
+docker run -it --network host \
+  -v "$HOME/.cogtrix.yaml:/app/.cogtrix.yaml:ro" \
+  -v cogtrix-data:/app/data \
+  cogtrix:dev
+```
+
+The container uses `python:3.13-slim`, runs as non-root (uid 1000), and includes all optional extras (search, anthropic, google, mcp, science, api). The healthcheck probes `GET /api/v1/health` using Python's stdlib `urllib` -- no curl or wget needed in the slim image.
 
 ### Writing Tests
 
@@ -577,6 +648,8 @@ cogtrix/
 │   │   ├── datamarking.py   # Microsoft Spotlighting prompt injection defense
 │   │   ├── scheduler.py     # MessageScheduler — deferred reply delivery
 │   │   ├── deferral.py      # DeferralManager — deferred re-processing
+│   │   ├── campaign.py      # CampaignManager — multi-contact outbound campaigns
+│   │   ├── workflows.py     # WorkflowRegistry: YAML definitions, bindings, auto-detect
 │   │   └── service.py       # Main orchestrator
 │   │
 │   ├── memory/
@@ -605,14 +678,15 @@ cogtrix/
 │   ├── rag/
 │   │   └── ingest.py         # Document ingestion
 │   │
-│   └── tools/                # Built-in tool modules (51 tools)
+│   └── tools/                # Built-in tool modules (60 tools)
 │       ├── brave_search.py   # Brave Search API
 │       ├── calculator.py     # Math expressions
 │       ├── datetime_tool.py  # Date/time utilities
 │       ├── deep_think.py     # Tree-of-Thought reasoning
-│       ├── delegate.py       # Task delegation
-│       ├── exa_search.py     # Exa semantic search
-│       ├── file_ops.py       # File operations
+│       ├── delegate.py       # Task delegation (2 tools)
+│       ├── exa_search.py     # Exa semantic search (3 tools)
+│       ├── file_ops.py       # File operations (6 tools, incl. patch_file)
+│       ├── git_tools.py      # Git operations (7 tools)
 │       ├── google_search.py  # Google Custom Search
 │       ├── http_request.py   # HTTP requests
 │       ├── json_tool.py      # JSON processing
@@ -621,10 +695,10 @@ cogtrix/
 │       ├── rag.py            # Knowledge base queries
 │       ├── serpapi_search.py # SerpAPI (Google/Bing)
 │       ├── shell.py          # Shell commands
-│       ├── tavily_search.py  # Tavily AI search
+│       ├── tavily_search.py  # Tavily AI search (2 tools)
 │       ├── text_tools.py     # Text processing
 │       ├── weather.py        # Weather information
-│       ├── web_search.py     # DuckDuckGo search
+│       ├── web_search.py     # DuckDuckGo search (search_web + search_news)
 │       ├── whatsapp.py       # WhatsApp messaging
 │       ├── _whatsapp_client.py # Waha HTTP client
 │       ├── telegram.py       # Telegram messaging
@@ -645,7 +719,10 @@ cogtrix/
 └── data/                     # Runtime data
     ├── history/              # Session history + hybrid meta files
     ├── knowledge/            # Cross-chat knowledge store (facts.json)
-    └── vectordb/             # FAISS vector indexes (RAG + per-session recall + knowledge)
+    ├── vectordb/             # FAISS vector indexes (RAG + per-session recall + knowledge)
+    ├── api/uploads/          # Per-document RAG indexes uploaded via API
+    ├── assistant/            # Assistant mode state (schedule, deferrals, violations, campaigns)
+    └── workflows/            # Workflow definitions, bindings, per-workflow knowledge bases
 ```
 
 ---
@@ -654,16 +731,20 @@ cogtrix/
 
 ### Pull Request Process
 
-1. Fork the repository
-2. Create a feature branch
-3. Make changes with tests
+1. Fork the repository.
+2. Create a feature branch from `next` (not `main`):
+   ```bash
+   git checkout next
+   git checkout -b feat/my-feature
+   ```
+3. Make changes with tests.
 4. Run all checks:
    ```bash
    uv run black .
    uv run ruff check .
    uv run pytest tests/ -v
    ```
-5. Submit pull request
+5. Submit a pull request targeting `next`.
 
 ### Commit Messages
 

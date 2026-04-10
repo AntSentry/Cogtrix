@@ -4,6 +4,7 @@ Write operations require user confirmation for safety.
 """
 
 import collections
+import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,16 @@ from pydantic import BaseModel, Field
 _APP_DIR: Path = Path(__file__).resolve().parent.parent.parent
 
 _extra_write_dirs: list[Path] = []
+
+# Wire COGTRIX_ALLOWED_WRITE_PATHS env var at import time.
+# Comma-separated list of directories where write operations are allowed
+# in addition to cwd.  Typically set in Dockerfile for container deployments
+# where cwd (/app) is read-only but /tmp is writable.
+_env_write_paths = os.environ.get("COGTRIX_ALLOWED_WRITE_PATHS", "")
+if _env_write_paths:
+    _extra_write_dirs = [
+        Path(d.strip()).resolve() for d in _env_write_paths.split(",") if d.strip()
+    ]
 
 
 class _RefLock:
@@ -57,14 +68,14 @@ def _get_append_lock(path: str) -> _RefLock:
             _append_locks[path] = ref_lock
         with ref_lock._ref_lock:
             ref_lock.ref_count += 1
-        skipped = 0
-        max_skip = min(len(_append_locks), 32)
-        while len(_append_locks) >= _APPEND_LOCK_MAX and skipped < max_skip:
+        n_seen = 0
+        n_to_scan = len(_append_locks)
+        while len(_append_locks) >= _APPEND_LOCK_MAX and n_seen < n_to_scan:
             key, lock_ref = next(iter(_append_locks.items()))
             with lock_ref._ref_lock:
                 if lock_ref.ref_count > 0:
                     _append_locks.move_to_end(key)
-                    skipped += 1
+                    n_seen += 1
                     continue
                 del _append_locks[key]
         return ref_lock
@@ -79,7 +90,9 @@ def set_allowed_write_dirs(dirs: list[str] | None) -> None:
 class ReadFileInput(BaseModel):
     """Input schema for reading files."""
 
-    path: str = Field(description="Path to the file to read")
+    path: str = Field(description="Path to the file to read", alias="file_path")
+
+    model_config = {"populate_by_name": True}  # accept both "path" and "file_path"
     encoding: str = Field(default="utf-8", description="File encoding (default: utf-8)")
     start_line: int = Field(
         default=0,
@@ -412,6 +425,80 @@ def list_directory(path: str = ".", pattern: str = "*", show_hidden: bool = Fals
         return f"Error listing directory: {e}"
 
 
+class PatchFileInput(BaseModel):
+    path: str = Field(..., description="Path to the file to patch.")
+    old_str: str = Field(..., description="Exact string to find in the file (must be unique).")
+    new_str: str = Field(..., description="Replacement string.")
+
+
+def patch_file(path: str, old_str: str, new_str: str) -> str:
+    """
+    Surgically replace an exact string in a file.
+
+    Reads the file, finds ``old_str``, replaces it with ``new_str``, and
+    writes the result back atomically.  Fails clearly when ``old_str`` is
+    not found or appears more than once — add more surrounding context to
+    resolve ambiguity.
+
+    Args:
+        path:    Path to the file to edit (must be inside an allowed write root).
+        old_str: Exact string to search for.  Must occur exactly once.
+        new_str: Replacement string (may be empty to delete the match).
+
+    Returns:
+        Success message or a descriptive error string.
+    """
+    is_valid, error, resolved = _validate_path(path, is_write=True)
+    if not is_valid:
+        return f"Error: {error}"
+
+    if resolved is None:
+        return "Error: Could not resolve path"
+
+    if not resolved.exists():
+        return f"Error: File not found: {path}"
+
+    if not resolved.is_file():
+        return f"Error: Not a file: {path}"
+
+    try:
+        content = resolved.read_text(encoding="utf-8")
+    except PermissionError:
+        return f"Error: Permission denied reading: {path}"
+    except Exception as e:
+        return f"Error reading file: {e}"
+
+    count = content.count(old_str)
+    if count == 0:
+        return f"Error: old_str not found in {path}. " "Check for exact whitespace and indentation."
+    if count > 1:
+        return (
+            f"Error: old_str found {count} times in {path} — ambiguous. "
+            "Add more surrounding context to make the match unique."
+        )
+
+    new_content = content.replace(old_str, new_str, 1)
+
+    try:
+        from src.utils.atomic_write import atomic_write_json
+
+        with atomic_write_json(resolved, encoding="utf-8") as f:
+            f.write(new_content)
+    except PermissionError:
+        return f"Error: Permission denied writing: {path}"
+    except Exception as e:
+        return f"Error writing file: {e}"
+
+    old_lines = content.count("\n") + 1
+    new_lines = new_content.count("\n") + 1
+    delta = new_lines - old_lines
+    sign = "+" if delta >= 0 else ""
+    return (
+        f"Patched {path}: {old_lines} → {new_lines} lines ({sign}{delta}), "
+        f"{len(content)} → {len(new_content)} chars."
+    )
+
+
 def file_info(path: str) -> str:
     """
     Get detailed information about a file or directory.
@@ -498,6 +585,18 @@ TOOL_CONFIGS = [
         "function": write_file,
     },
     {
+        "name": "patch_file",
+        "description": (
+            "Surgically replace an exact string in a file. "
+            "Finds old_str in the file (must appear exactly once) and replaces it with new_str. "
+            "Fails if old_str is not found or is ambiguous — add more surrounding context. "
+            "Prefer this over write_file for targeted edits to existing files."
+        ),
+        "input_schema": PatchFileInput,
+        "requires_confirmation": True,
+        "function": patch_file,
+    },
+    {
         "name": "append_file",
         "description": (
             "Append content to the end of a file. Creates the file if it doesn't exist."
@@ -533,12 +632,14 @@ TOOL_CONFIG = TOOL_CONFIGS[0]
 __all__ = [
     "read_file",
     "write_file",
+    "patch_file",
     "append_file",
     "list_directory",
     "file_info",
     "set_allowed_write_dirs",
     "ReadFileInput",
     "WriteFileInput",
+    "PatchFileInput",
     "AppendFileInput",
     "ListDirectoryInput",
     "FileInfoInput",

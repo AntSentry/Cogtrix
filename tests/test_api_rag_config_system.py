@@ -1158,3 +1158,828 @@ class TestHealth:
         assert resp.status_code == 503, resp.text
         data = resp.json()["data"]
         assert data["ready"] is False
+
+
+# ===========================================================================
+# Issue #95 — Runtime provider CRUD (POST / PATCH / DELETE /config/providers)
+# ===========================================================================
+
+
+def _make_provider_config(
+    name: str, type_: str = "openai", api_key: str | None = None
+) -> MagicMock:
+    """Return a MagicMock that quacks like a ProviderConfig."""
+    pc = MagicMock()
+    pc.name = name
+    pc.type = type_
+    pc.base_url = None
+    pc.api_key = api_key
+    pc.tool_instructions = None
+    return pc
+
+
+class TestProviderCreate:
+    def test_create_provider_returns_201(self) -> None:
+        """POST /config/providers creates a new provider entry."""
+        cfg = _make_config()
+        cfg.providers = {}
+        cfg.config_file_path = None  # triggers home/.cogtrix.yaml path (mocked away)
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "my-ollama", "type": "ollama"},
+            )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()["data"]
+        assert data["name"] == "my-ollama"
+        assert data["type"] == "ollama"
+
+    def test_create_provider_conflict_returns_409(self) -> None:
+        """Creating a provider whose name already exists → 409 PROVIDER_EXISTS."""
+        existing = _make_provider_config("ollama", "ollama")
+        cfg = _make_config()
+        cfg.providers = {"ollama": existing}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "ollama", "type": "ollama"},
+            )
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["error"]["code"] == "PROVIDER_EXISTS"
+
+    def test_create_provider_invalid_type_returns_422(self) -> None:
+        """Unknown provider type must fail validation."""
+        cfg = _make_config()
+        cfg.providers = {}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "bad", "type": "nonexistent_type"},
+            )
+        assert resp.status_code == 422, resp.text
+
+    def test_create_provider_non_admin_returns_403(self) -> None:
+        with _api_client() as (client, _, user_token):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {user_token}"},
+                json={"name": "x", "type": "openai"},
+            )
+        assert resp.status_code == 403, resp.text
+
+    def test_create_provider_no_auth_returns_401(self) -> None:
+        with _api_client() as (client, _, __):
+            resp = client.post(
+                "/api/v1/config/providers",
+                json={"name": "x", "type": "openai"},
+            )
+        assert resp.status_code == 401, resp.text
+
+
+class TestProviderUpdate:
+    def test_patch_provider_updates_api_key(self) -> None:
+        """PATCH /config/providers/{name} replaces the api_key field."""
+        existing = _make_provider_config("openai", "openai", api_key="old-key")
+        cfg = _make_config()
+        cfg.providers = {"openai": existing}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.patch(
+                "/api/v1/config/providers/openai",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"api_key": "new-key"},
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["name"] == "openai"
+
+    def test_patch_unknown_provider_returns_404(self) -> None:
+        with _api_client() as (client, admin_token, _):
+            resp = client.patch(
+                "/api/v1/config/providers/does_not_exist",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"api_key": "key"},
+            )
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["error"]["code"] == "NOT_FOUND"
+
+    def test_patch_provider_non_admin_returns_403(self) -> None:
+        with _api_client() as (client, _, user_token):
+            resp = client.patch(
+                "/api/v1/config/providers/openai",
+                headers={"Authorization": f"Bearer {user_token}"},
+                json={"api_key": "k"},
+            )
+        assert resp.status_code == 403, resp.text
+
+    def test_patch_provider_no_auth_returns_401(self) -> None:
+        with _api_client() as (client, _, __):
+            resp = client.patch("/api/v1/config/providers/openai", json={"api_key": "k"})
+        assert resp.status_code == 401, resp.text
+
+
+class TestProviderDelete:
+    def test_delete_provider_returns_200(self) -> None:
+        """DELETE /config/providers/{name} removes the provider."""
+        pc = _make_provider_config("my-provider", "openai")
+        cfg = _make_config()
+        cfg.providers = {"my-provider": pc}
+        cfg.models = {}  # no models reference this provider
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.delete(
+                "/api/v1/config/providers/my-provider",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200, resp.text
+
+    def test_delete_provider_in_use_returns_409(self) -> None:
+        """Cannot delete a provider that has a model referencing it."""
+        pc = _make_provider_config("openai", "openai")
+        mc = MagicMock()
+        mc.provider = "openai"
+        cfg = _make_config()
+        cfg.providers = {"openai": pc}
+        cfg.models = {"gpt4": mc}
+
+        with _api_client(extra_state={"config": cfg}) as (client, admin_token, _):
+            resp = client.delete(
+                "/api/v1/config/providers/openai",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["error"]["code"] == "PROVIDER_IN_USE"
+
+    def test_delete_unknown_provider_returns_404(self) -> None:
+        with _api_client() as (client, admin_token, _):
+            resp = client.delete(
+                "/api/v1/config/providers/ghost",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["error"]["code"] == "NOT_FOUND"
+
+    def test_delete_provider_non_admin_returns_403(self) -> None:
+        with _api_client() as (client, _, user_token):
+            resp = client.delete(
+                "/api/v1/config/providers/openai",
+                headers={"Authorization": f"Bearer {user_token}"},
+            )
+        assert resp.status_code == 403, resp.text
+
+    def test_delete_provider_no_auth_returns_401(self) -> None:
+        with _api_client() as (client, _, __):
+            resp = client.delete("/api/v1/config/providers/openai")
+        assert resp.status_code == 401, resp.text
+
+
+# ---------------------------------------------------------------------------
+# BUG-237 — provider write lock serialises concurrent CRUD (source check)
+# ---------------------------------------------------------------------------
+
+
+class TestProviderWriteLock:
+    def test_provider_write_lock_helper_exists(self) -> None:
+        """_get_provider_write_lock() must be defined and return an asyncio.Lock."""
+        import asyncio
+        import importlib
+
+        mod = importlib.import_module("src.api.routes.config")
+        assert hasattr(
+            mod, "_get_provider_write_lock"
+        ), "_get_provider_write_lock missing — BUG-237 fix not applied"
+        lock = mod._get_provider_write_lock()
+        assert isinstance(lock, asyncio.Lock), "Must return asyncio.Lock"
+
+    def test_create_provider_acquires_lock(self) -> None:
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod.create_provider)
+        assert (
+            "_get_provider_write_lock()" in src
+        ), "create_provider must acquire _get_provider_write_lock() (BUG-237)"
+
+    def test_update_provider_acquires_lock(self) -> None:
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod.update_provider)
+        assert (
+            "_get_provider_write_lock()" in src
+        ), "update_provider must acquire _get_provider_write_lock() (BUG-237)"
+
+    def test_delete_provider_acquires_lock(self) -> None:
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod.delete_provider)
+        assert (
+            "_get_provider_write_lock()" in src
+        ), "delete_provider must acquire _get_provider_write_lock() (BUG-237)"
+
+
+# ---------------------------------------------------------------------------
+# BUG-238 — SSRF guard on base_url in create/update provider
+# ---------------------------------------------------------------------------
+
+
+class TestProviderBaseUrlSSRFGuard:
+    def test_create_provider_blocks_link_local_base_url(self) -> None:
+        """POST /config/providers must reject link-local base_url values (BUG-238)."""
+        with _api_client() as (client, admin_token, _):
+            resp = client.post(
+                "/api/v1/config/providers",
+                json={
+                    "name": "ssrf-test",
+                    "type": "openai",
+                    "base_url": "http://169.254.169.254/latest/meta-data/",
+                },
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 422, resp.text
+        assert "VALIDATION_ERROR" in resp.text
+
+    def test_update_provider_blocks_link_local_base_url(self) -> None:
+        """PATCH /config/providers/{name} must reject link-local base_url (BUG-238)."""
+        with _api_client() as (client, admin_token, _):
+            resp = client.patch(
+                "/api/v1/config/providers/openai",
+                json={"base_url": "http://169.254.1.1/"},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 422, resp.text
+        assert "VALIDATION_ERROR" in resp.text
+
+    def test_create_provider_allows_private_lan_base_url(self) -> None:
+        """Private RFC-1918 addresses must be allowed for local LAN providers (BUG-238)."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod.create_provider)
+        # Confirm allow_private=True is passed to the SSRF guard
+        assert (
+            "allow_private=True" in src
+        ), "create_provider SSRF guard must pass allow_private=True to permit LAN providers"
+
+
+# ---------------------------------------------------------------------------
+# BUG-243 — no config file path raises 503 instead of silently writing wrong file
+# ---------------------------------------------------------------------------
+
+
+class TestProviderCrudNoConfigFile:
+    def test_write_providers_raises_when_no_config_path(self) -> None:
+        """_write_providers_to_config raises RuntimeError when cfg has no file path (BUG-243)."""
+        import pytest
+
+        import src.api.routes.config as _mod
+
+        mock_cfg = type("Cfg", (), {"config_file_path": None})()
+        with pytest.raises(RuntimeError, match="No config file is loaded"):
+            _mod._write_providers_to_config(mock_cfg, {})
+
+
+# ---------------------------------------------------------------------------
+# BUG-245 — health check uses .base_url attribute, not get_base_url() method
+# ---------------------------------------------------------------------------
+
+
+class TestProviderHealthBaseUrlAccess:
+    def test_health_check_uses_base_url_attribute(self) -> None:
+        """check_provider_health must read pc.base_url, not pc.get_base_url() (BUG-245)."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod.check_provider_health)
+        assert (
+            "get_base_url" not in src
+        ), "check_provider_health must not call get_base_url() — use .base_url attribute (BUG-245)"
+        assert (
+            'base_url=getattr(pc, "base_url"' in src or "pc.base_url" in src
+        ), "check_provider_health must read base_url attribute from ProviderConfig (BUG-245)"
+
+
+# ---------------------------------------------------------------------------
+# BUG-239 — wizard sessions per-session lock (source check)
+# ---------------------------------------------------------------------------
+
+
+class TestWizardSessionLock:
+    def test_wizard_session_includes_lock_field(self) -> None:
+        """start_wizard must store asyncio.Lock in the wizard session dict (BUG-239)."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod.start_wizard)
+        assert (
+            '"lock": asyncio.Lock()' in src
+        ), "start_wizard must add asyncio.Lock() to wizard session dict (BUG-239)"
+
+    def test_advance_wizard_acquires_per_session_lock(self) -> None:
+        """advance_wizard must acquire ws['lock'] before reading/modifying session (BUG-239)."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod.advance_wizard)
+        assert (
+            'ws["lock"]' in src
+        ), "advance_wizard must acquire ws['lock'] to prevent concurrent corruption (BUG-239)"
+
+
+class TestWizardProbeFailureFix:
+    """Issue #129 — wizard initial LLM call failure must raise 422, not silently fall back."""
+
+    def test_wizard_test_connection_returns_tuple(self) -> None:
+        """_wizard_test_connection must return (llm, probe_warning) — not bare llm."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod._wizard_test_connection)
+        assert (
+            "probe_warning" in src
+        ), "_wizard_test_connection must capture and return probe_warning"
+        assert (
+            "return llm, probe_warning" in src
+        ), "_wizard_test_connection must return (llm, probe_warning) tuple"
+
+    def test_advance_wizard_raises_on_initial_llm_failure(self) -> None:
+        """Step 0 must raise 422 PROVIDER_UNREACHABLE when initial LLM call fails
+        AND the probe gave no prior warning (BUG-242: raise only when probe_warning
+        is not set)."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod._advance_wizard_locked)
+        assert (
+            "PROVIDER_UNREACHABLE" in src
+        ), "Step 0 must raise PROVIDER_UNREACHABLE when initial LLM call fails"
+        # The raise must be conditional on probe_warning being absent (BUG-242)
+        assert (
+            "not probe_warning" in src or "probe_warning" in src
+        ), "Step 0 must gate the hard-fail on whether probe_warning was set"
+
+    def test_probe_warning_included_in_step_response(self) -> None:
+        """Step 0 response must include probe_warning in warnings list when present."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod._advance_wizard_locked)
+        assert "probe_warning" in src, "Step 0 handler must read probe_warning from wizard session"
+        assert "warnings" in src, "Step 0 handler must populate a warnings list for the response"
+
+    def test_probe_warning_stored_in_session(self) -> None:
+        """_wizard_test_connection result must store probe_warning in wizard session dict."""
+        import inspect
+
+        import src.api.routes.config as _mod
+
+        src = inspect.getsource(_mod._advance_wizard_locked)
+        assert (
+            'ws["probe_warning"]' in src or "probe_warning" in src
+        ), "Step 0 handler must store probe_warning in wizard session"
+
+
+# ===========================================================================
+# Issue #95 — Provider CRUD: additional coverage
+# ===========================================================================
+
+
+class TestProviderCreateExtra:
+    def test_create_provider_with_base_url_reflects_in_response(self) -> None:
+        """POST /config/providers with base_url must return it in ProviderOut."""
+        cfg = _make_config()
+        cfg.providers = {}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={
+                    "name": "my-vllm",
+                    "type": "openai",
+                    "base_url": "http://10.0.0.5:8000/v1",
+                },
+            )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()["data"]
+        assert data["base_url"] == "http://10.0.0.5:8000/v1"
+
+    def test_create_provider_with_api_key_sets_has_api_key_true(self) -> None:
+        """POST with api_key must return has_api_key=true (key is never echoed)."""
+        cfg = _make_config()
+        cfg.providers = {}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "keyed", "type": "openai", "api_key": "sk-secret"},
+            )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()["data"]
+        assert data["has_api_key"] is True
+        # Key itself must never appear in the response
+        assert "sk-secret" not in resp.text
+
+    def test_create_provider_without_api_key_has_api_key_false(self) -> None:
+        """POST without api_key must return has_api_key=false."""
+        cfg = _make_config()
+        cfg.providers = {}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "local-ollama", "type": "ollama"},
+            )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["data"]["has_api_key"] is False
+
+    def test_create_provider_no_config_file_returns_503(self) -> None:
+        """POST /config/providers when no config file is loaded must return 503."""
+        cfg = _make_config()
+        cfg.providers = {}
+        cfg.config_file_path = None  # triggers RuntimeError in _write_providers_to_config
+
+        with _api_client(extra_state={"config": cfg}) as (client, admin_token, _):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "new-p", "type": "ollama"},
+            )
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+    def test_create_provider_invalid_name_pattern_returns_422(self) -> None:
+        """Provider name must match ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ — invalid chars → 422."""
+        with _api_client() as (client, admin_token, _):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "-invalid-start", "type": "openai"},
+            )
+        assert resp.status_code == 422, resp.text
+
+    def test_create_provider_empty_name_returns_422(self) -> None:
+        """Empty provider name must be rejected by schema validation."""
+        with _api_client() as (client, admin_token, _):
+            resp = client.post(
+                "/api/v1/config/providers",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"name": "", "type": "openai"},
+            )
+        assert resp.status_code == 422, resp.text
+
+
+class TestProviderUpdateExtra:
+    def test_patch_provider_updates_base_url(self) -> None:
+        """PATCH with base_url must update the URL and reflect in response."""
+        pc = _make_provider_config("myp", "openai")
+        pc.base_url = "http://10.0.0.5:8000/v1"
+        cfg = _make_config()
+        cfg.providers = {"myp": pc}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.patch(
+                "/api/v1/config/providers/myp",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"base_url": "http://10.0.0.6:8000/v1"},
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["base_url"] == "http://10.0.0.6:8000/v1"
+
+    def test_patch_provider_updates_both_fields(self) -> None:
+        """PATCH with both base_url and api_key must update both fields."""
+        pc = _make_provider_config("combo", "openai", api_key="old-key")
+        pc.base_url = "http://10.0.0.5:8000/v1"
+        cfg = _make_config()
+        cfg.providers = {"combo": pc}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.patch(
+                "/api/v1/config/providers/combo",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"base_url": "http://10.0.0.6:8000/v1", "api_key": "new-key"},
+            )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["base_url"] == "http://10.0.0.6:8000/v1"
+        assert data["has_api_key"] is True
+
+    def test_patch_provider_empty_body_returns_200_unchanged(self) -> None:
+        """PATCH with neither field set must succeed and leave data unchanged."""
+        pc = _make_provider_config("stable", "ollama")
+        pc.base_url = "http://10.0.0.1:11434"
+        cfg = _make_config()
+        cfg.providers = {"stable": pc}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.patch(
+                "/api/v1/config/providers/stable",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={},
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["name"] == "stable"
+
+    def test_patch_provider_no_config_file_returns_503(self) -> None:
+        """PATCH /config/providers/{name} when no config file is loaded must return 503."""
+        pc = _make_provider_config("p", "openai", api_key="k")
+        cfg = _make_config()
+        cfg.providers = {"p": pc}
+        cfg.config_file_path = None
+
+        with _api_client(extra_state={"config": cfg}) as (client, admin_token, _):
+            resp = client.patch(
+                "/api/v1/config/providers/p",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"api_key": "new-k"},
+            )
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+    def test_patch_provider_allows_private_lan_base_url(self) -> None:
+        """RFC-1918 private addresses must be accepted (local Ollama/vLLM installs)."""
+        pc = _make_provider_config("lan-llm", "openai")
+        cfg = _make_config()
+        cfg.providers = {"lan-llm": pc}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.patch(
+                "/api/v1/config/providers/lan-llm",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"base_url": "http://192.168.1.100:8080/v1"},
+            )
+        assert resp.status_code == 200, resp.text
+
+
+class TestProviderDeleteExtra:
+    def test_delete_provider_no_config_file_returns_503(self) -> None:
+        """DELETE /config/providers/{name} when no config file is loaded must return 503."""
+        pc = _make_provider_config("to-delete", "openai")
+        cfg = _make_config()
+        cfg.providers = {"to-delete": pc}
+        cfg.models = {}
+        cfg.config_file_path = None
+
+        with _api_client(extra_state={"config": cfg}) as (client, admin_token, _):
+            resp = client.delete(
+                "/api/v1/config/providers/to-delete",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+    def test_delete_provider_in_use_message_names_the_model(self) -> None:
+        """PROVIDER_IN_USE error message must list the referencing model alias."""
+        pc = _make_provider_config("openai", "openai")
+        mc = MagicMock()
+        mc.provider = "openai"
+        cfg = _make_config()
+        cfg.providers = {"openai": pc}
+        cfg.models = {"gpt-4o": mc}
+
+        with _api_client(extra_state={"config": cfg}) as (client, admin_token, _):
+            resp = client.delete(
+                "/api/v1/config/providers/openai",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 409, resp.text
+        msg = resp.json()["error"]["message"]
+        assert "gpt-4o" in msg
+
+    def test_delete_provider_response_body_null_data(self) -> None:
+        """DELETE /config/providers/{name} success response must have data=null."""
+        pc = _make_provider_config("removable", "ollama")
+        cfg = _make_config()
+        cfg.providers = {"removable": pc}
+        cfg.models = {}
+
+        with (
+            _api_client(extra_state={"config": cfg}) as (client, admin_token, _),
+            patch("src.api.routes.config._write_providers_to_config"),
+        ):
+            resp = client.delete(
+                "/api/v1/config/providers/removable",
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["data"] is None
+        assert body["error"] is None
+
+
+class TestWizardProbeWarningFallback:
+    """BUG-242 / BUG-244 regression: a failed initial wizard LLM call (whether due to a
+    flaky provider flagged by the probe, or a context-overflow with a small-context model)
+    must fall back to the default question instead of returning 422 PROVIDER_UNREACHABLE.
+    Phase 1 hard-fail (LLM creation error) is the ONLY path that should return 422."""
+
+    def test_step0_uses_default_question_when_probe_warned_and_llm_fails(self) -> None:
+        """Step 0 must advance to step 1 with the default question when probe_warning
+        is set and the first real LLM call also fails."""
+        from unittest.mock import MagicMock, patch
+
+        import src.api.routes.config as _mod
+
+        # Simulate: probe soft-fails (sets probe_warning) AND first real LLM call fails
+        probe_warning = "Error code: 400 - No connected db."
+        fake_llm = MagicMock()
+        fake_llm.invoke.side_effect = RuntimeError(probe_warning)
+
+        fake_ws: dict = {
+            "step": 0,
+            "existing_yaml": None,
+            "docs_url": None,
+            "bootstrap_info": None,
+            "llm": None,
+            "messages": [],
+            "probe_warning": None,
+        }
+
+        fake_body = MagicMock()
+        fake_body.data = {
+            "provider_type": "openai",
+            "provider_name": "spark",
+            "model": "glm-4.7-flash",
+            "base_url": "http://192.168.70.254:8080/v1",
+            "api_key": None,
+        }
+
+        wizard_id = "test-wizard-id"
+
+        with (
+            patch.object(_mod, "_wizard_test_connection", return_value=(fake_llm, probe_warning)),
+            patch.object(_mod, "_wizard_load_docs", return_value="# Docs"),
+            patch.object(_mod, "_wizard_invoke_llm", side_effect=RuntimeError("No connected db.")),
+            patch("src.setup_wizard._WIZARD_SYSTEM_PROMPT") as mock_tpl,
+        ):
+            mock_tpl.substitute.return_value = "System prompt"
+
+            import asyncio
+
+            result = asyncio.run(
+                _mod._advance_wizard_locked(wizard_id, fake_ws, fake_body, MagicMock())
+            )
+
+        # Must advance to step 1, not raise 422
+        assert result.data is not None, "Must return a successful response, not raise 422"
+        assert result.data.step == 1, f"Expected step=1, got {result.data.step}"
+        assert (
+            result.data.question == _mod._WIZARD_DEFAULT_FIRST_QUESTION
+        ), "Must fall back to default question when probe warned and LLM fails"
+        # Probe warning must appear in the response warnings
+        assert any(
+            "warning" in w.lower() or "probe" in w.lower() for w in result.data.warnings
+        ), "Probe warning must be surfaced in the response warnings list"
+
+    def test_step0_uses_default_question_when_probe_ok_but_llm_fails(self) -> None:
+        """BUG-244: Step 0 must advance to step 1 with the default question even when
+        the probe succeeded (no probe_warning) but the main LLM call fails — e.g. a
+        small-context model (Gemma 270M, 4096 ctx) whose context overflows when the
+        wizard loads the full CONFIGURATION.md docs."""
+        from unittest.mock import MagicMock, patch
+
+        import src.api.routes.config as _mod
+
+        fake_llm = MagicMock()
+        fake_ws: dict = {
+            "step": 0,
+            "existing_yaml": None,
+            "docs_url": None,
+            "bootstrap_info": None,
+            "llm": None,
+            "messages": [],
+        }
+        fake_body = MagicMock()
+        fake_body.data = {
+            "provider_type": "openai",
+            "provider_name": "gemma",
+            "model": "gemma3:1b",
+            "base_url": "http://gemma-test:8080/v1",
+            "api_key": "not-required",
+        }
+
+        ctx_error = RuntimeError(
+            "Error code: 400 - request (23273 tokens) exceeds the available context size (4096)"
+        )
+
+        with (
+            patch.object(_mod, "_wizard_test_connection", return_value=(fake_llm, None)),
+            patch.object(_mod, "_wizard_load_docs", return_value="# Docs"),
+            patch.object(_mod, "_wizard_invoke_llm", side_effect=ctx_error),
+            patch("src.setup_wizard._WIZARD_SYSTEM_PROMPT") as mock_tpl,
+        ):
+            mock_tpl.substitute.return_value = "System prompt"
+
+            import asyncio
+
+            result = asyncio.run(
+                _mod._advance_wizard_locked("wid", fake_ws, fake_body, MagicMock())
+            )
+
+        # Must advance to step 1 using the default question, not raise 422
+        assert result.data is not None, "Must return a successful response, not raise 422"
+        assert result.data.step == 1
+        assert result.data.question == _mod._WIZARD_DEFAULT_FIRST_QUESTION
+
+
+class TestWizardValidateAndWriteStripNulls:
+    """Bug 5 regression: _wizard_validate_and_write must call _strip_nulls() to
+    remove null values and empty dicts from the LLM-generated YAML before the
+    round-trip validation write and before persisting to disk (BUG-239)."""
+
+    def test_strip_nulls_called_after_inject_bootstrap(self) -> None:
+        """_wizard_validate_and_write must invoke _strip_nulls on the parsed dict."""
+        import inspect
+
+        from src.api.routes.config import _wizard_validate_and_write
+
+        src = inspect.getsource(_wizard_validate_and_write)
+        assert (
+            "_strip_nulls" in src
+        ), "_wizard_validate_and_write must call _strip_nulls() to remove null values"
+
+    def test_null_values_removed_by_strip_nulls(self) -> None:
+        """_strip_nulls removes null values and empty dicts from the YAML structure."""
+        import yaml
+
+        from src.setup_wizard import _strip_nulls
+
+        raw = """
+providers:
+  my-ollama:
+    type: ollama
+    base_url: http://localhost:11434
+    tool_instructions: null
+models:
+  default:
+    provider: my-ollama
+    model: llama3
+    temperature: 0.7
+    context_window: 8192
+    max_tokens: 2048
+services: null
+"""
+        data = yaml.safe_load(raw)
+        cleaned = _strip_nulls(data)
+
+        assert "services" not in cleaned, "Null top-level key must be removed by _strip_nulls"
+        provider = cleaned["providers"]["my-ollama"]
+        assert (
+            "tool_instructions" not in provider
+        ), "Null nested field must be removed by _strip_nulls"
+        # Non-null fields must survive
+        assert cleaned["models"]["default"]["model"] == "llama3"

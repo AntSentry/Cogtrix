@@ -24,7 +24,7 @@
 
 <!-- Describe how you tested this change. -->
 
-- [ ] `uv run pytest tests/ -q -k "not test_agent_workflow"` passes
+- [ ] `uv run pytest tests/ -q -m "not agent_workflow and not live_llm"` passes
 - [ ] `uv run black --check src/ cogtrix.py tests/` passes
 - [ ] `uv run ruff check src/ cogtrix.py tests/` passes
 - [ ] New tests added for new behaviour (or explain why not needed)

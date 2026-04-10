@@ -21,6 +21,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import re
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -76,6 +77,34 @@ async def _enqueue_agent_state(session: ApiSession, state: str) -> None:
         log.debug("Could not enqueue agent_state for session %s: %s", session.id, exc)
 
 
+def _extract_final_solution(report: str) -> str:
+    """Extract the Final Solution section from a Tree-of-Thought report.
+
+    ``force_deep_think`` returns a full formatted report that includes branch
+    scores, iteration summaries, and a ``## Final Solution`` section.  Only the
+    final solution text should be stored as the AI response; the full report is
+    only useful for debug inspection.
+
+    Falls back to the full report if the section is absent or empty so content
+    is never silently lost.
+    """
+    match = re.search(
+        # Match any confidence value (int, float, or locale-specific decimal).
+        # Lookahead stops at a horizontal rule (---) on its own line or end-of-string.
+        r"^##\s+Final Solution\b[^\n]*\n+(.*?)(?=\n---|\Z)",
+        report,
+        re.DOTALL | re.MULTILINE,
+    )
+    if match:
+        sol = match.group(1).strip()
+        # BUG-252: when best_solution is empty, \n+ consumes all blank lines and
+        # the regex captures the footer separator ("---\n*N iterations...*") as the
+        # "solution".  Reject any match that starts with the horizontal-rule marker.
+        if sol and not sol.lstrip().startswith("---"):
+            return sol
+    return report
+
+
 async def _run_think_pipeline(
     session: ApiSession,
     user_input: str,
@@ -102,7 +131,10 @@ async def _run_think_pipeline(
 
     llm = getattr(run_config, "llm", None) if run_config else None
 
-    # Classify — skip force-think for tool-intensive tasks.
+    # Classify to log category and update agent_state.  Unlike the automatic
+    # deep_think trigger path in the CLI, explicit think mode (mode="think") must
+    # NEVER skip force_deep_think based on tool_intensive classification — the user
+    # explicitly requested deep reasoning regardless of task category (BUG-248).
     try:
         await _enqueue_agent_state(session, "analyzing")
         task_cat = await asyncio.to_thread(classify_think_task, user_input, llm) if llm else None
@@ -110,12 +142,8 @@ async def _run_think_pipeline(
         log.warning("classify_think_task failed: %s", exc)
         task_cat = None
 
-    if task_cat and task_cat.tool_intensive:
-        log.info(
-            "Skipping force deep_think: task classified as '%s' (tool-intensive)",
-            task_cat.name,
-        )
-        return response_text
+    if task_cat:
+        log.info("Think task classified as '%s'", task_cat.name)
 
     if session.cancel_event.is_set():
         raise asyncio.CancelledError("Cancel requested between pipeline phases")
@@ -130,6 +158,9 @@ async def _run_think_pipeline(
     tool_data = collect_tool_outputs(agent_msgs)
 
     # Optionally run research delegate when web tools were used.
+    # BUG-249/250: delegate tools are stored in threading.local and are never set
+    # in the API layer.  Capture the available tool set from run_config and inject
+    # it into the worker thread via set_delegate_tools before the delegate runs.
     research_output = ""
     rd_enabled = getattr(run_config, "research_delegate_enabled", True) if run_config else True
     if rd_enabled and agent_used_web_tools(agent_msgs):
@@ -142,15 +173,36 @@ async def _run_think_pipeline(
             rd_cap = (
                 getattr(run_config, "research_delegate_cap_ratio", 0.85) if run_config else 0.85
             )
+            _active = list(getattr(run_config, "active_tools_list", None) or [])
+            _avail = dict(getattr(run_config, "available_tools", None) or {})
+
+            def _run_research_with_tools(
+                urls: list,
+                task: str,
+                active: list = _active,
+                avail: dict = _avail,
+                max_context_tokens: int | None = max_ctx,
+                timeout: int = rd_timeout,
+                cap_ratio: float = rd_cap,
+            ) -> str:
+                """Inject delegate tools into this worker thread, then run the delegate."""
+                from src.tools.delegate import set_delegate_tools
+
+                set_delegate_tools(active, avail)
+                return run_research_delegate(
+                    urls,
+                    task,
+                    max_context_tokens=max_context_tokens,
+                    timeout=timeout,
+                    cap_ratio=cap_ratio,
+                )
+
             try:
                 await _enqueue_agent_state(session, "researching")
                 research_output = await asyncio.to_thread(
-                    run_research_delegate,
+                    _run_research_with_tools,
                     fetched_urls,
                     user_input,
-                    max_context_tokens=max_ctx,
-                    timeout=rd_timeout,
-                    cap_ratio=rd_cap,
                 )
             except Exception as exc:
                 log.warning("Research delegate failed: %s", exc)
@@ -171,7 +223,7 @@ async def _run_think_pipeline(
         )
         if session.cancel_event.is_set():
             raise asyncio.CancelledError("Cancel requested between pipeline phases")
-        return result
+        return _extract_final_solution(result)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -256,6 +308,16 @@ async def run_message_turn(
         log.warning("run_message_turn: unknown mode %r — treating as 'normal'", mode)
         mode = "normal"
 
+    # Auto-promote COMPLEX_RESEARCH tasks to delegation when the caller did not
+    # explicitly request a mode.  This mirrors the interactive-loop promotion in
+    # cogtrix.py so API sessions benefit from the same adaptive strategy.
+    if mode == "normal":
+        from src.orchestration.intent import TaskComplexity, classify_task_complexity
+
+        if classify_task_complexity(text) == TaskComplexity.COMPLEX_RESEARCH:
+            log.info("Complex research task detected — auto-promoting API turn to delegate mode")
+            mode = "delegate"
+
     async with session.turn_lock:
         await _run_message_turn_inner(session, text, mode, db, app_state)
 
@@ -277,6 +339,7 @@ async def _run_message_turn_inner(
     from src.orchestration.runner import run_agent
 
     turn_start = time.monotonic()
+    log.debug("Turn start: session=%s mode=%s", session.id, mode)
     await _enqueue_agent_state(session, "thinking")
 
     # Clear ephemeral per-prompt state: remove agent-loaded (non-pinned) tools
@@ -312,6 +375,7 @@ async def _run_message_turn_inner(
 
     # Read history from memory manager.
     history_messages = _build_history(session.memory_manager, text)
+    log.debug("Context prepared: session=%s history_msgs=%d", session.id, len(history_messages))
 
     # The tool registry is needed by run_agent for requires_confirmation() checks
     # during tool auto-expansion. Pass the registry stored on the session (populated
@@ -358,19 +422,60 @@ async def _run_message_turn_inner(
                 )
             except asyncio.QueueFull:
                 log.warning("Queue full, dropping AGENT_ERROR for session %s", session.id)
+            # Emit done so the sync drain loop in send_message terminates correctly
+            # and can surface the error rather than returning HTTP 200 with empty text.
+            try:
+                session.ws_queue.put_nowait(
+                    {"type": "done", "payload": {"text": "", "error": str(exc)}}
+                )
+            except asyncio.QueueFull:
+                log.warning("Queue full, dropping done-on-error for session %s", session.id)
             session.agent_state = "idle"
             await _enqueue_agent_state(session, "idle")
             return
 
         # ── Think / delegate post-processing ──────────────────────────
-        if mode == "think" and response_text:
-            response_text = await _run_think_pipeline(
-                session, text, response_text, agent_msgs, run_config
-            )
-        elif mode == "delegate" and response_text:
-            response_text = await _run_delegate_pipeline(
-                session, text, response_text, agent_msgs, run_config
-            )
+        try:
+            if mode == "think" and response_text:
+                response_text = await _run_think_pipeline(
+                    session, text, response_text, agent_msgs, run_config
+                )
+            elif mode == "delegate" and response_text:
+                response_text = await _run_delegate_pipeline(
+                    session, text, response_text, agent_msgs, run_config
+                )
+        except asyncio.CancelledError:
+            # Pipeline phase was cancelled — reset session state to idle before
+            # re-raising so the WebSocket client sees the session as available
+            # and not stuck in "analyzing", "researching", or "deep_thinking".
+            session.agent_state = "idle"
+            await _enqueue_agent_state(session, "idle")
+            try:
+                session.ws_queue.put_nowait(
+                    {
+                        "type": "error",
+                        "payload": {
+                            "code": "CANCELLED",
+                            "message": "Agent turn cancelled during post-processing.",
+                        },
+                    }
+                )
+            except asyncio.QueueFull:
+                log.warning("Queue full, dropping CANCELLED error for session %s", session.id)
+            raise
+
+        # BUG-253: deep_think / delegation run inside asyncio.to_thread without the
+        # ws_callback, so no incremental tokens are streamed during these phases.
+        # Emit the final result as a single token message now so the frontend has
+        # content to display regardless of whether it clears the earlier run_agent
+        # tokens on the "analyzing" state transition.
+        if mode in ("think", "delegate") and response_text:
+            try:
+                session.ws_queue.put_nowait(
+                    {"type": "token", "payload": {"text": response_text, "final": True}}
+                )
+            except asyncio.QueueFull:
+                log.debug("Queue full, dropping think-result token for session %s", session.id)
 
         # Update memory with the new exchange.
         if session.memory_manager is not None:
@@ -409,11 +514,27 @@ async def _run_message_turn_inner(
                     pass
 
         # Update session token counts from the callback accumulator.
+        # Use .get() with a default for the LHS so a missing key (e.g. from an
+        # incomplete token_counts_json in the DB or test construction) never
+        # raises KeyError.
         token_counts = _extract_token_counts(ws_callback)
-        session.token_counts["input_tokens"] += token_counts.get("input_tokens", 0)
-        session.token_counts["output_tokens"] += token_counts.get("output_tokens", 0)
+        session.token_counts["input_tokens"] = session.token_counts.get(
+            "input_tokens", 0
+        ) + token_counts.get("input_tokens", 0)
+        session.token_counts["output_tokens"] = session.token_counts.get(
+            "output_tokens", 0
+        ) + token_counts.get("output_tokens", 0)
 
         duration_ms = int((time.monotonic() - turn_start) * 1000)
+        log.debug(
+            "Turn complete: session=%s mode=%s duration_ms=%d in=%d out=%d tools=%d",
+            session.id,
+            mode,
+            duration_ms,
+            token_counts.get("input_tokens", 0),
+            token_counts.get("output_tokens", 0),
+            token_counts.get("tool_call_count", 0),
+        )
         session.last_activity = time.time()
         session.agent_state = "idle"
         await _enqueue_agent_state(session, "idle")
@@ -428,12 +549,13 @@ async def _run_message_turn_inner(
                 "output_tokens": token_counts.get("output_tokens", 0),
                 "duration_ms": duration_ms,
                 "tool_calls": token_counts.get("tool_call_count", 0),
+                "text": response_text,
             },
         }
         try:
             await asyncio.wait_for(session.ws_queue.put(done_msg), timeout=5.0)
-        except (TimeoutError, asyncio.QueueFull):
-            log.warning("Queue full/timeout, dropping done message for session %s", session.id)
+        except TimeoutError:
+            log.warning("Queue put timeout, dropping done message for session %s", session.id)
     finally:
         # Clear the active confirmation UI so stale references never linger
         # after the turn completes or is cancelled (BUG-FORGE-001).

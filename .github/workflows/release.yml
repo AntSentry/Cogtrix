@@ -110,7 +110,6 @@ jobs:
     name: Build image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     needs: [quality, test]
-    continue-on-error: true   # GHCR write requires org package-write permission; advisory until enabled
     strategy:
       matrix:
         include:
@@ -144,7 +143,6 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-image]
     if: ${{ !cancelled() && needs.build-image.result != 'skipped' }}
-    continue-on-error: true   # advisory until GHCR org permission is enabled
     steps:
       - name: Lowercase image name
         run: echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "$GITHUB_ENV"

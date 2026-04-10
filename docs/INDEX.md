@@ -1,5 +1,20 @@
 # Cogtrix Documentation
 
+## Repositories & Packages
+
+| Project | GitHub Repository | Container Registry |
+|---------|------------------|--------------------|
+| Cogtrix (backend / CLI / API) | [NorthlandPositronics/Cogtrix](https://github.com/NorthlandPositronics/Cogtrix) | [`ghcr.io/northlandpositronics/cogtrix`](https://github.com/NorthlandPositronics/Cogtrix/pkgs/container/cogtrix) |
+| Cogtrix WebUI (React frontend) | [NorthlandPositronics/Cogtrix-WebUI](https://github.com/NorthlandPositronics/Cogtrix-WebUI) | [`ghcr.io/northlandpositronics/cogtrix-webui`](https://github.com/NorthlandPositronics/Cogtrix-WebUI/pkgs/container/cogtrix-webui) |
+
+**Pull examples:**
+```bash
+docker pull ghcr.io/northlandpositronics/cogtrix:latest
+docker pull ghcr.io/northlandpositronics/cogtrix-webui:latest
+```
+
+---
+
 ## User Guides
 
 | Guide | Description |
@@ -22,7 +37,7 @@
 
 | Guide | Description |
 |-------|-------------|
-| [OpenAPI Schema](api/openapi.yaml) | OpenAPI 3.1 specification for all 80 REST endpoints ([JSON](api/openapi.json)) |
+| [OpenAPI Schema](api/openapi.yaml) | OpenAPI 3.1 specification for all 87 REST endpoints ([JSON](api/openapi.json)) |
 | [Client Contract](api/client-contract.md) | TypeScript types, API client patterns, and WebSocket example code |
 | [WebSocket Protocol](api/websocket-protocol.md) | Streaming message types, authentication, connection lifecycle |
 | [WebUI Development Guide](api/webui-development-guide.md) | Page map, component hierarchy, integration patterns, and state management for React developers |
@@ -89,7 +104,7 @@
 
 ## Bug Reports
 
-The [`docs/bugs/`](bugs/) directory contains 60 bug report files produced during
+The [`docs/bugs/`](bugs/) directory contains 62 bug report files produced during
 automated and manual audit sweeps. Each file documents findings from a single
 audit session with BUG-IDs, root-cause analysis, and fix status.
 

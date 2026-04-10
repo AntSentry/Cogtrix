@@ -120,10 +120,7 @@ def search_web(query: str, num_results: int = 5, region: str = "wt-wt") -> str:
         Search results with titles, URLs, and snippets
     """
     if not DDGS_AVAILABLE:
-        return (
-            "Error: DuckDuckGo search not available. "
-            "Install it with: pip install duckduckgo-search"
-        )
+        return "Error: DuckDuckGo search not available. " "Run: uv add duckduckgo-search"
 
     if not query.strip():
         return "Error: Empty search query"
@@ -172,10 +169,7 @@ def search_news(query: str, num_results: int = 5, timelimit: str | None = "w") -
         News results with titles, URLs, dates, and snippets
     """
     if not DDGS_AVAILABLE:
-        return (
-            "Error: DuckDuckGo search not available. "
-            "Install it with: pip install duckduckgo-search"
-        )
+        return "Error: DuckDuckGo search not available. " "Run: uv add duckduckgo-search"
 
     if not query.strip():
         return "Error: Empty search query"
@@ -225,12 +219,9 @@ TOOL_CONFIGS = [
             "Supports regional search via the 'region' parameter.\n"
             "\n"
             "USE THIS TOOL WHEN:\n"
-            "- You need a quick, low-stakes web lookup\n"
-            "- Other search tools (Tavily, Google, etc.) are unavailable\n"
-            "- No API key is configured for premium search providers\n"
-            "\n"
-            "For more accurate or detailed results, prefer tavily_search, "
-            "google_search, or exa_search when available."
+            "- You need a quick, free web lookup\n"
+            "- Other search tools are unavailable or have returned errors\n"
+            "- No API key is configured for premium search providers"
         ),
         "input_schema": WebSearchInput,
         "requires_confirmation": False,

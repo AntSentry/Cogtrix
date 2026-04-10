@@ -1,5 +1,366 @@
 # Changelog
 
+## [0.2.4](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.2.3...v0.2.4) (2026-04-06)
+
+
+### Features
+
+* agent complexity awareness — checkpoints, stuck detection, work cycle, metrics ([e6a700c](https://github.com/NorthlandPositronics/Cogtrix/commit/e6a700c9dc0cb9a895e8709deed1b25020fb7572))
+* agent complexity awareness — checkpoints, stuck detection, work cycle, metrics ([#326](https://github.com/NorthlandPositronics/Cogtrix/issues/326)) ([e6a700c](https://github.com/NorthlandPositronics/Cogtrix/commit/e6a700c9dc0cb9a895e8709deed1b25020fb7572))
+* checkpoint tool and periodic reflection for complex tasks ([badb9c8](https://github.com/NorthlandPositronics/Cogtrix/commit/badb9c83413a23445d26a28e4b26b2961061e780))
+* checkpoint-based stuck detection — force thinking break after 15 rounds without progress ([0e4fa06](https://github.com/NorthlandPositronics/Cogtrix/commit/0e4fa06388754792201fc15065e724bc29b52846))
+* configurable per-model LLM request timeout ([ecefd18](https://github.com/NorthlandPositronics/Cogtrix/commit/ecefd18f81eb17b3e95b2226fcb1e19ee73bd60e))
+* context-aware periodic reflection — debug mode vs work cycle ([269f84f](https://github.com/NorthlandPositronics/Cogtrix/commit/269f84f43803102fd98c51e1308bef2ee46921da))
+* debugging guidance — isolate, diagnose, search, change one thing ([7959f71](https://github.com/NorthlandPositronics/Cogtrix/commit/7959f71165c5d397a53c00ea78d4633fcc117b64))
+* scale stuck threshold, checkpoint nudge, rewrite detection ([ac4566c](https://github.com/NorthlandPositronics/Cogtrix/commit/ac4566c1af68c82d2b3f9862179742b5f37e4ce8))
+* structured work cycle (RESEARCH→ANALYZE→ACT→EVALUATE→PIVOT) ([8c45950](https://github.com/NorthlandPositronics/Cogtrix/commit/8c45950c5a04ea3bfa27889e715c700f06937906))
+* stuck detection with forced thinking break ([5712d56](https://github.com/NorthlandPositronics/Cogtrix/commit/5712d56ab824060f2d07055882cab8c8832e72f4))
+* task complexity awareness with adaptive execution strategy ([1b034e3](https://github.com/NorthlandPositronics/Cogtrix/commit/1b034e3f09537e5fcbc94b2785d83f14457a13fb))
+* **ui:** redesign tool confirmation panel per UX spec ([b3a843f](https://github.com/NorthlandPositronics/Cogtrix/commit/b3a843f902b5afb775f4f72f72c5089443b579b7))
+
+
+### Bug Fixes
+
+* add DEFAULT_CONTEXT_WINDOW = 32768 to ModelConfig ([d6a882c](https://github.com/NorthlandPositronics/Cogtrix/commit/d6a882c9d7c9c99defcadb5fc4ef2a1749b1d118))
+* add INFO logging for checkpoint nudge, confirm it was firing ([3f68aee](https://github.com/NorthlandPositronics/Cogtrix/commit/3f68aeefb6a5aee1726009512bd78f9b1c82571a))
+* address code quality review — remove dead code, document empty excepts ([fea7a0b](https://github.com/NorthlandPositronics/Cogtrix/commit/fea7a0b80032c7d6bd2bb9fd9a2704708976613a))
+* address code quality review from PR [#327](https://github.com/NorthlandPositronics/Cogtrix/issues/327) ([983ac95](https://github.com/NorthlandPositronics/Cogtrix/commit/983ac95123ef60aa578d67fec322b341268cf6d3))
+* address code quality review from PR [#327](https://github.com/NorthlandPositronics/Cogtrix/issues/327) ([#328](https://github.com/NorthlandPositronics/Cogtrix/issues/328)) ([983ac95](https://github.com/NorthlandPositronics/Cogtrix/commit/983ac95123ef60aa578d67fec322b341268cf6d3))
+* auto-load search_web, heredoc rewrite detection, debug isolation ([0322f8d](https://github.com/NorthlandPositronics/Cogtrix/commit/0322f8db873f9d0cc84be3d43c7dbcca6dc649bd))
+* broaden stuck detection error indicators and add success check ([5c09a99](https://github.com/NorthlandPositronics/Cogtrix/commit/5c09a99406900e9158020d1f377a1502751d9f58))
+* budget-disabled tools added to denials; accept command/file_path aliases ([cc868a4](https://github.com/NorthlandPositronics/Cogtrix/commit/cc868a43a00cfd06b7741dc41e76527ac16d8a55))
+* checkpoint nudge ordering, debug oscillation guidance ([933eea3](https://github.com/NorthlandPositronics/Cogtrix/commit/933eea3fbf1f3188dda44d648af5b60cb11f4b9a))
+* confirmation panel — bright underlined choices, action description ([ae459ed](https://github.com/NorthlandPositronics/Cogtrix/commit/ae459ed0def1026d911aa8837e82b47aa9b5e5b1))
+* CONFIRMED ABSENT checkpoint pattern, raise MODERATE threshold 15→20 ([671ed9f](https://github.com/NorthlandPositronics/Cogtrix/commit/671ed9f65789b1ccf42caa2bf88754e4e5ebbbc1))
+* debug reflection scans recent messages instead of consecutive counter ([48a265b](https://github.com/NorthlandPositronics/Cogtrix/commit/48a265b77d41d65d0682e890634abc43d9cc4504))
+* exempt action tools from budget, improve denied-tool messaging ([0da8c3f](https://github.com/NorthlandPositronics/Cogtrix/commit/0da8c3f92f824efb9469d2e29ccdaf692f815312))
+* guard None temperature in delegate_parallel ([9bf0094](https://github.com/NorthlandPositronics/Cogtrix/commit/9bf0094071a8cedb79327df37329b5bb95b9939f))
+* guard None temperature in delegate_parallel to prevent TypeError ([94972b4](https://github.com/NorthlandPositronics/Cogtrix/commit/94972b4213176e155b88610bc98cff6f09b3038b))
+* guard None temperature in delegate_parallel, unify defaults to 0.5 ([#325](https://github.com/NorthlandPositronics/Cogtrix/issues/325)) ([9bf0094](https://github.com/NorthlandPositronics/Cogtrix/commit/9bf0094071a8cedb79327df37329b5bb95b9939f))
+* LLM call timeout prevents indefinite hangs on backend disconnect ([dd36dc5](https://github.com/NorthlandPositronics/Cogtrix/commit/dd36dc50323ca8aadc669f456e2c850249cfa059))
+* lower reflection interval to 10, checkpoint both successes and failures ([726741a](https://github.com/NorthlandPositronics/Cogtrix/commit/726741a7c033d13c4e84e7cac3ba5737a35e8e26))
+* move ModelConfig import to top of file (ruff E402) ([ed42602](https://github.com/NorthlandPositronics/Cogtrix/commit/ed4260220d9bb25d1dfc7c3e8b4c99d9d51e1ce8))
+* raise COMPLEX_ACTION stuck threshold, checkpoint exact commands ([2e24958](https://github.com/NorthlandPositronics/Cogtrix/commit/2e24958b9e3a9d685f7ec0f3010a5e53399a072a))
+* RBA forcing, pivot quality, rewrite threshold — from metrics analysis ([9cbd235](https://github.com/NorthlandPositronics/Cogtrix/commit/9cbd235aa3b9474a8a86aacbbd5f3c95b6131966))
+* remove extend_run from always-active tools — caused tool confusion ([d7f997d](https://github.com/NorthlandPositronics/Cogtrix/commit/d7f997d5e493607b2629da335da3c0c57e7d23ca))
+* remove square brackets from confirmation choices, fix logging indent ([3ee7164](https://github.com/NorthlandPositronics/Cogtrix/commit/3ee71648219227b9f157212331b309af85c23baa))
+* remove test-case-specific examples from system prompt and tool descriptions ([7988522](https://github.com/NorthlandPositronics/Cogtrix/commit/798852204e3f1cba801e1aa3a761c25439d5434e))
+* RESEARCH step must use web search, not guess URLs ([237b1b8](https://github.com/NorthlandPositronics/Cogtrix/commit/237b1b8b92820c82a731ccb724bc35c3cb441d53))
+* resolve LazyToolProxy before auto-loading search_web ([ded35f7](https://github.com/NorthlandPositronics/Cogtrix/commit/ded35f7ddf6e0d8bd8cc33cb4fdb0f682a6542aa))
+* shell tool confirmation panel showed "(no parameters)" ([19054f3](https://github.com/NorthlandPositronics/Cogtrix/commit/19054f3f1c652346b012b3a5bb2f6f9afe215599))
+* skip forced delegation when model already produced substantial response ([0886668](https://github.com/NorthlandPositronics/Cogtrix/commit/0886668a67f4f8084bad7d7e9ae9f4a51b6e3fa8))
+* skip forced delegation when model already produced substantial response ([429e6eb](https://github.com/NorthlandPositronics/Cogtrix/commit/429e6ebbe2c165916599349c6ed6b98afbfbaa8e))
+* system prompt efficiency guidance — batch scripts, no re-checking, read errors ([56f5ae0](https://github.com/NorthlandPositronics/Cogtrix/commit/56f5ae0460bccd5e2bef916e3bd3644b7f7f3ccf))
+* tighten COMPLEX_RESEARCH classifier — remove enumeration pattern ([edb1993](https://github.com/NorthlandPositronics/Cogtrix/commit/edb19932a1a4a04aee27e02dfc7c8604329382ba))
+* **tools:** shell tool description — guide model to set correct timeout ([3bde70e](https://github.com/NorthlandPositronics/Cogtrix/commit/3bde70e5606d2592627bd6ca555920f14ba663ec))
+* unify default temperature to 0.5 across all code paths ([3af0bfc](https://github.com/NorthlandPositronics/Cogtrix/commit/3af0bfc5fd584ec774eb5923353c19cb34d9bc2d))
+* **ux:** hide tool_call metadata from confirmation panel; remove prompt indent ([e1ecdf9](https://github.com/NorthlandPositronics/Cogtrix/commit/e1ecdf9831dc40546e014009b465d0096e44c655))
+* **ux:** move choices inside panel, inline highlighted key letters ([9f75ba8](https://github.com/NorthlandPositronics/Cogtrix/commit/9f75ba812f5b4c9154794f57cd53585b4be975d0))
+* **ux:** remove leading spaces from 'Logging to:' line ([61353c0](https://github.com/NorthlandPositronics/Cogtrix/commit/61353c0b2b43525adcff2f1cedd28f3b55f5730b))
+* **ux:** unwrap LangChain tool_call envelope in confirmation panel ([2d4c710](https://github.com/NorthlandPositronics/Cogtrix/commit/2d4c7109d5cea500103fbcbe0e3707418ff4b7f8))
+* work cycle ACT step reminds agent to load execution tools ([7556627](https://github.com/NorthlandPositronics/Cogtrix/commit/7556627f9d23dd396c6aa8c5a7e4b2563f6a469d))
+* write_file /tmp access, parameter remaps, CoT research cycle ([72471c8](https://github.com/NorthlandPositronics/Cogtrix/commit/72471c8a173c9145f44f57ec20ac429c67e773c2))
+
+
+### Documentation
+
+* 10 agent effectiveness metrics with baselines and targets ([b0b0607](https://github.com/NorthlandPositronics/Cogtrix/commit/b0b0607b62d19636ccac02f51cf6e81d886b1909))
+* comprehensive test run documentation for agent complexity work ([633c271](https://github.com/NorthlandPositronics/Cogtrix/commit/633c271aad3684f661975047f99d4d522446b0ff))
+* document timeout architecture in CLAUDE.md ([cfb1cc4](https://github.com/NorthlandPositronics/Cogtrix/commit/cfb1cc46249d2d7d6555c6fd5ca633fdd7eb98f0))
+* parallel run 4 metrics scorecard — all 10 metrics applied ([711fbe4](https://github.com/NorthlandPositronics/Cogtrix/commit/711fbe45bd528e7525b216cc038ad0a03ecec28f))
+* parallel run 5 metrics — composite 64→71, 7/10 metrics at target ([063a8f6](https://github.com/NorthlandPositronics/Cogtrix/commit/063a8f653033a1faae19356bbd8c298d0854b5c0))
+* parallel run 6 metrics — RBA 53→74%, 8/10 at target ([3c34a06](https://github.com/NorthlandPositronics/Cogtrix/commit/3c34a0603d27294db01f96e4e9e288d58cc32183))
+* parallel run 7 — composite 77, TCR 85%, 4/5 complete (best ever) ([1b7352a](https://github.com/NorthlandPositronics/Cogtrix/commit/1b7352a55ac5eb71b79584cc7a3c801c0dc5ccea))
+* parallel run 8 — composite 80, 9/10 metrics at target, DLE passes ([4025c49](https://github.com/NorthlandPositronics/Cogtrix/commit/4025c490859908e0a32a759caf9f8612fe4a5520))
+* update CLAUDE.md with task complexity, checkpoint, stuck detection ([7fd30f0](https://github.com/NorthlandPositronics/Cogtrix/commit/7fd30f04d4f6ae3975c7a27b58cc03ec01fd40b2))
+
+## [0.2.3](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.2.2...v0.2.3) (2026-04-03)
+
+
+### Bug Fixes
+
+* **critical:** extract_response returned stale answer from previous turn ([d65a0f8](https://github.com/NorthlandPositronics/Cogtrix/commit/d65a0f875f31ce4f2a4ccad6fb8caf758bb1b65a))
+
+## [0.2.2](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.2.1...v0.2.2) (2026-04-03)
+
+
+### Features
+
+* TTFT optimizations, tool budget, forge audits, Ollama token fix ([61a992c](https://github.com/NorthlandPositronics/Cogtrix/commit/61a992c0c666649cba8500c04551a2cf6e41f921))
+
+
+### Bug Fixes
+
+* restore release-please manifest to 0.2.1 ([b0ba369](https://github.com/NorthlandPositronics/Cogtrix/commit/b0ba3694b67d2f217933c299816606dc1cd2453b))
+
+## [0.2.0] — 2026-03-31
+
+### Highlights
+
+This release marks Cogtrix's first production milestone. It consolidates all
+backend infrastructure (M5–M7) and the UX sprint series (Sprints 1–4) into a
+stable, versioned public release.
+
+### Infrastructure (M5–M7)
+
+- **M5**: PostgreSQL as default DB, Redis session presence, OIDC/SSO integration,
+  structured audit log, per-user resource quotas
+- **M6**: CogTrixGo feature parity — 60 tools, Anthropic/Google providers,
+  multi-agent orchestration, REST API, WhatsApp/Telegram assistant mode
+- **M7**: Security audit (bandit), load test (p95 = 0.271 s), API stability
+  guarantee (VERSIONING.md + CI breaking-change check), migration guide, Docker
+  multi-arch image (bake.hcl)
+
+### UX Sprints (Sprints 1–4)
+
+- **Sprint 1** (#215–#217): COGTRIX.md auto-load, memory visibility (/memory),
+  @file/@folder inline context injection
+- **Sprint 2** (#218–#220): diff view before writes, tool name in spinner +
+  cumulative token counter, auto model routing (--auto-route/-R)
+- **Sprint 3** (#221–#224): --quick/-Q fast path, session export/share (/export),
+  context advisor (≥70% warning / ≥85% critical), git-native mode (--git-native/-G)
+- **Sprint 4** (#225–#228): shell completion (--install-completion), compact banner
+  (banner: compact/off, --no-banner), per-tool trust (tool_trust config),
+  named profiles (--profile/-P)
+
+### Bug Fixes
+
+See individual milestone changelogs for the full list of bug fixes (BUG-001 through BUG-236).
+
+## [0.1.38](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.37...v0.1.38) (2026-03-26)
+
+
+### Bug Fixes
+
+* **api:** BUG-252/253 — deep think mode answer disappears ([#103](https://github.com/NorthlandPositronics/Cogtrix/issues/103)) ([f4803aa](https://github.com/NorthlandPositronics/Cogtrix/commit/f4803aaf08c1f1c1ed4b2faf9bec5cd9e1b9350c))
+
+## [0.1.37](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.36...v0.1.37) (2026-03-25)
+
+
+### Bug Fixes
+
+* **api:** BUG-248/249/250/251 — API think mode always runs force_deep_think; delegate tools wired in worker threads ([fcf5394](https://github.com/NorthlandPositronics/Cogtrix/commit/fcf539422cfc398e21bf7d313ba80c730f049dec))
+
+## [0.1.36](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.35...v0.1.36) (2026-03-25)
+
+
+### Features
+
+* **api:** permanent delete + restore sessions; runtime provider CRUD ([4630c77](https://github.com/NorthlandPositronics/Cogtrix/commit/4630c77e12391c68fe12daba651c78ec660cfaf9))
+* **api:** permanent session delete/restore + runtime provider CRUD ([17b419c](https://github.com/NorthlandPositronics/Cogtrix/commit/17b419c62e085fa5c724e8686001c6b08e083881))
+* **cli:** implement CLI output style guide across all slash commands ([e7f3dd2](https://github.com/NorthlandPositronics/Cogtrix/commit/e7f3dd2f932ad804d72e488ba4940d9f1e53b128))
+* **scripts:** add ProjectForge prompt suite and cogtrix-task Docker runner ([b61c709](https://github.com/NorthlandPositronics/Cogtrix/commit/b61c709b0898f5e8d052ade4310a0f5a526c8c3d))
+* self-improving loop foundation — 7 targeted improvements ([e16b9dd](https://github.com/NorthlandPositronics/Cogtrix/commit/e16b9dd7fee276dcdffc0e2ba9488a96fafcd1e6))
+* self-improving loop, API improvements, and bug fixes ([23e593b](https://github.com/NorthlandPositronics/Cogtrix/commit/23e593bd5d7a93e6968e02b500ad0568a3993b65))
+* **wizard:** full-width YAML preview with syntax highlighting in Step 3 ([5245f12](https://github.com/NorthlandPositronics/Cogtrix/commit/5245f12abfdb971cb6ad48ef2582099b1ebe3ff4))
+* **wizard:** full-width YAML preview with syntax highlighting in Step 3 ([aa88245](https://github.com/NorthlandPositronics/Cogtrix/commit/aa8824520f85f99ce1dd7b430accab1cf7f9e234))
+
+
+### Bug Fixes
+
+* **api/wizard:** resolve api_key from existing config when not submitted ([f781366](https://github.com/NorthlandPositronics/Cogtrix/commit/f7813663fed66d5268f73558ee8c512a1b6027e1))
+* **api/wizard:** soft-fail first LLM invocation on provider errors ([ba1df0c](https://github.com/NorthlandPositronics/Cogtrix/commit/ba1df0cd40a663d9929a999bdd45fb61c5c4dd09))
+* **api/wizard:** soft-fail probe errors so valid providers aren't blocked ([d2258b1](https://github.com/NorthlandPositronics/Cogtrix/commit/d2258b1a229832154462b758d3679078b06f4381))
+* **api:** BUG-237/238/239/243/244/245/246/247 — provider CRUD, wizard, session safety ([7e0f0bb](https://github.com/NorthlandPositronics/Cogtrix/commit/7e0f0bbf88fc3647a957e1992b847784a651994c))
+* **api:** replace deprecated HTTP_422_UNPROCESSABLE_ENTITY with HTTP_422_UNPROCESSABLE_CONTENT ([84317af](https://github.com/NorthlandPositronics/Cogtrix/commit/84317af88f53682f99831f811eb6cdf0c68005be))
+* **api:** sentinel turn_task for sync=true 409 consistency; extract ToT final solution ([6ba904b](https://github.com/NorthlandPositronics/Cogtrix/commit/6ba904bcb885d35c39d7ff22f64f85f2c10fb245))
+* **ci:** black format test_api_mcp_config_complete; remove unused variable in test_self_improving_loop_features ([a13e9f7](https://github.com/NorthlandPositronics/Cogtrix/commit/a13e9f7c063aaea54bde4175bdcec8d3d2fe6eb6))
+* **cli:** shorten /help descriptions to fit 30-char column; soft-fail wizard probe ([c9ddc86](https://github.com/NorthlandPositronics/Cogtrix/commit/c9ddc861f9e1ffc3195b54460039669a710e6681))
+* **cli:** start spinner before classify_think_task to eliminate silent pause ([5464266](https://github.com/NorthlandPositronics/Cogtrix/commit/5464266c759c81370c8fd6f0f70de3729811a83b))
+* **docker:** restore --network host hint comment in entrypoint ([497f2c2](https://github.com/NorthlandPositronics/Cogtrix/commit/497f2c25a72fc676b750a339510e4242d8ddfe86))
+* **docker:** skip wizard auto-start when CLI arguments are passed ([7c48b41](https://github.com/NorthlandPositronics/Cogtrix/commit/7c48b41f0197a6fe0e20855388abba75dbb2cbfb))
+* **docker:** wizard auto-start must also check for .cogtrix.yml ([e234ba2](https://github.com/NorthlandPositronics/Cogtrix/commit/e234ba2be9679184c6c40159043a8abbebacee34))
+* **orchestration:** atomic cache ops with single _cache_lock ([158a33c](https://github.com/NorthlandPositronics/Cogtrix/commit/158a33c878b98f4196c03de2123d2557f559a5f1))
+* **orchestration:** cancel timed-out futures to prevent zombie threads ([b143c62](https://github.com/NorthlandPositronics/Cogtrix/commit/b143c62e4cfa9f81a1884d76c9359f0a165dd6e1))
+* **wizard:** clean up remaining user-facing log messages in setup_wizard ([0a65628](https://github.com/NorthlandPositronics/Cogtrix/commit/0a656282c3874bc9a7d677df9004f9c0c570c0b2))
+* **wizard:** distinguish DNS failure from blocked address in _list_ollama_models ([609251a](https://github.com/NorthlandPositronics/Cogtrix/commit/609251a8374e9091893f6017b2f15329b2d2b7c5))
+* **wizard:** distinguish DNS failure from blocked address in _list_ollama_models ([d83965c](https://github.com/NorthlandPositronics/Cogtrix/commit/d83965c4803bbc26b3ed4bd89580424932ea9391))
+* **wizard:** remove internal bug IDs and jargon from Ollama error messages ([4abb907](https://github.com/NorthlandPositronics/Cogtrix/commit/4abb907cb87c8a9e143cb305df5854dfbeff9031))
+* **wizard:** strip null/empty values from generated config before preview and write ([5ff6448](https://github.com/NorthlandPositronics/Cogtrix/commit/5ff64483c4969f865474c068850dc0c851a4fc74))
+
+
+### Documentation
+
+* **api:** update client contract and OpenAPI schema for [#94](https://github.com/NorthlandPositronics/Cogtrix/issues/94)/[#95](https://github.com/NorthlandPositronics/Cogtrix/issues/95) ([b13e7e7](https://github.com/NorthlandPositronics/Cogtrix/commit/b13e7e742dcb2e7f63b24fb13c6cd5cf00ea3819))
+* **changelog:** add unreleased entries for [#94](https://github.com/NorthlandPositronics/Cogtrix/issues/94), [#95](https://github.com/NorthlandPositronics/Cogtrix/issues/95), BUG-215, BUG-002 ([48dc1d8](https://github.com/NorthlandPositronics/Cogtrix/commit/48dc1d8a43ad036bea7a806e95a849707755a21b))
+
+## [0.1.35](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.34...v0.1.35) (2026-03-24)
+
+
+### Features
+
+* **wizard:** production model configuration after Step 1 bootstrap ([d6bad74](https://github.com/NorthlandPositronics/Cogtrix/commit/d6bad7404d39d1939be414987b1c87782497bb8d))
+* **wizard:** production model configuration step after Step 1 bootstrap ([7a7b0e4](https://github.com/NorthlandPositronics/Cogtrix/commit/7a7b0e4750a479787587b40907e58272e1d8af9b))
+* **wizard:** production model configuration, SSRF fixes, and end-to-end scenario tests ([d6bad74](https://github.com/NorthlandPositronics/Cogtrix/commit/d6bad7404d39d1939be414987b1c87782497bb8d))
+
+
+### Bug Fixes
+
+* **wizard:** allow RFC-1918 LAN addresses in user-typed Ollama URL ([bbcfce9](https://github.com/NorthlandPositronics/Cogtrix/commit/bbcfce95fe6d033b855956dcb07309b8265a68da))
+* **wizard:** pass full bootstrap context to LLM — eliminate redundant questions and key leak ([aed59cd](https://github.com/NorthlandPositronics/Cogtrix/commit/aed59cd4b949007007525474fe18ad470d5d13c6))
+* **wizard:** seed conversation with HumanMessage to fix vLLM/LiteLLM 400 error ([044071c](https://github.com/NorthlandPositronics/Cogtrix/commit/044071ceff057aab142a60acbfb2b0810d8312ad))
+* **wizard:** stop _extract_yaml at first closing fence to prevent Next-steps bleed ([fa54e55](https://github.com/NorthlandPositronics/Cogtrix/commit/fa54e55e838c2bc7d04bbfa4f5faf96403537cdb))
+
+## [0.1.34](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.33...v0.1.34) (2026-03-24)
+
+
+### Bug Fixes
+
+* **api:** dead QueueFull catch and loop-local constant in confirmation/turn_runner ([57c2d95](https://github.com/NorthlandPositronics/Cogtrix/commit/57c2d952047e407565c69d8ed29b3b7536bdaca5))
+* BUG-229/230/231/232/233/234/236 — Ollama SSRF guards, healthcheck sentinel, bound_cache lock, dedup key normalization ([5f7e2fe](https://github.com/NorthlandPositronics/Cogtrix/commit/5f7e2fe370391242f7c831ff3baf37230028a5fb))
+* BUG-229/230/231/232/233/234/236 — Ollama SSRF guards, healthcheck sentinel, bound_cache lock, dedup key normalization ([e8fee43](https://github.com/NorthlandPositronics/Cogtrix/commit/e8fee4335dac4493e5466053aa1daf3fd58a9351))
+* **wizard:** redact URL credentials in SSRF warning logs (CodeQL CWE-312) ([0afb74f](https://github.com/NorthlandPositronics/Cogtrix/commit/0afb74f8fc6d3b904a3e8b617d5630934de14abe))
+
+
+### Documentation
+
+* holistic accuracy audit — secondary guides and API spec verification ([89fcffa](https://github.com/NorthlandPositronics/Cogtrix/commit/89fcffaea228c9bb22b03fd817f3e948d56a53fb))
+* holistic documentation audit — BUG-AUDIT-001/002 coverage + accuracy fixes ([ff7a6ec](https://github.com/NorthlandPositronics/Cogtrix/commit/ff7a6ec6b16fd26c83bd61debbd691007fc58539))
+
+## [0.1.33](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.32...v0.1.33) (2026-03-24)
+
+
+### Bug Fixes
+
+* **wizard:** fail-fast connection test and clean error messages ([#82](https://github.com/NorthlandPositronics/Cogtrix/issues/82)) ([361c72c](https://github.com/NorthlandPositronics/Cogtrix/commit/361c72c807f10940c58413487f360f9c31d12b81))
+
+
+### Documentation
+
+* **api:** exhaustive accuracy audit of API documentation ([#81](https://github.com/NorthlandPositronics/Cogtrix/issues/81)) ([d5d6bfd](https://github.com/NorthlandPositronics/Cogtrix/commit/d5d6bfdbefca64e0e45562c132b3f305dfb64e87))
+
+## [0.1.32](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.31...v0.1.32) (2026-03-23)
+
+
+### Documentation
+
+* DocsForge holistic documentation audit and update ([501b41a](https://github.com/NorthlandPositronics/Cogtrix/commit/501b41a3f51478bb7f585117d88083bd23d5042c))
+* DocsForge holistic documentation audit and update ([f661b85](https://github.com/NorthlandPositronics/Cogtrix/commit/f661b853e40c991dba7b66bf9adad386bf72276c))
+* DocsForge holistic documentation audit and update ([#78](https://github.com/NorthlandPositronics/Cogtrix/issues/78)) ([501b41a](https://github.com/NorthlandPositronics/Cogtrix/commit/501b41a3f51478bb7f585117d88083bd23d5042c))
+
+## [0.1.31](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.30...v0.1.31) (2026-03-23)
+
+
+### Features
+
+* **api:** route --debug logs to stdout/stderr instead of file ([d8778ba](https://github.com/NorthlandPositronics/Cogtrix/commit/d8778ba41792abd428273784bcb1e5a27675e604))
+* **api:** route --debug logs to stdout/stderr instead of file ([cbb12cc](https://github.com/NorthlandPositronics/Cogtrix/commit/cbb12cc1741026cfe139c8984399386fcd206293))
+* **api:** route --debug logs to stdout/stderr instead of file ([#75](https://github.com/NorthlandPositronics/Cogtrix/issues/75)) ([d8778ba](https://github.com/NorthlandPositronics/Cogtrix/commit/d8778ba41792abd428273784bcb1e5a27675e604))
+
+## [0.1.30](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.29...v0.1.30) (2026-03-23)
+
+
+### Bug Fixes
+
+* **docker:** fix alembic invocation and Python version alignment ([25950cd](https://github.com/NorthlandPositronics/Cogtrix/commit/25950cd055226038c42fa0aabdc36e1edeb0c526))
+* **docker:** fix alembic invocation and Python version alignment ([78e94f9](https://github.com/NorthlandPositronics/Cogtrix/commit/78e94f9b286cb2de6b6d6d4c62f3b7e91a14087c))
+* **docker:** fix alembic invocation and Python version alignment ([#70](https://github.com/NorthlandPositronics/Cogtrix/issues/70)) ([25950cd](https://github.com/NorthlandPositronics/Cogtrix/commit/25950cd055226038c42fa0aabdc36e1edeb0c526))
+* replace f-string logging with lazy %-formatting (11 sites) ([e61c853](https://github.com/NorthlandPositronics/Cogtrix/commit/e61c8530a4dad4764b1555a11e3e931d54f5e8dd))
+* replace f-string logging with lazy %-formatting (11 sites) ([#72](https://github.com/NorthlandPositronics/Cogtrix/issues/72)) ([e61c853](https://github.com/NorthlandPositronics/Cogtrix/commit/e61c8530a4dad4764b1555a11e3e931d54f5e8dd))
+* replace f-string logging with lazy %-formatting across 11 call sites ([9e95182](https://github.com/NorthlandPositronics/Cogtrix/commit/9e95182b7e9d6403051f7b0dfd250bb0e1eb7ca5))
+
+## [0.1.29](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.28...v0.1.29) (2026-03-23)
+
+
+### Bug Fixes
+
+* **api:** correct misleading errors across sessions, assistant, and knowledge routes ([f85f1d6](https://github.com/NorthlandPositronics/Cogtrix/commit/f85f1d678140c0a2e79f9a8d1edac5a3b321ede5))
+* **api:** correct misleading errors across sessions, assistant, and knowledge routes ([32fd02c](https://github.com/NorthlandPositronics/Cogtrix/commit/32fd02c2a9bd8b03311a7303447cade3f91c35fc))
+* **api:** propagate real provider error in wizard step 0/1 (BUG-001) ([affd3ec](https://github.com/NorthlandPositronics/Cogtrix/commit/affd3ec0cbe8507a9d80f8a63e8898182dce9d45))
+* **api:** propagate real provider error in wizard step 0/1 (BUG-001) ([7bfaf3c](https://github.com/NorthlandPositronics/Cogtrix/commit/7bfaf3c4ef3453d68e6fcaa80fc06119e9b8a423))
+* **api:** propagate real provider error in wizard step 0/1 (BUG-001) ([#51](https://github.com/NorthlandPositronics/Cogtrix/issues/51)) ([affd3ec](https://github.com/NorthlandPositronics/Cogtrix/commit/affd3ec0cbe8507a9d80f8a63e8898182dce9d45))
+* **docker:** holistic Dockerfile, compose, and entrypoint audit ([#48](https://github.com/NorthlandPositronics/Cogtrix/issues/48)) ([6ccad8c](https://github.com/NorthlandPositronics/Cogtrix/commit/6ccad8c709d795ac606361a1d234d0f92dfab14d))
+* **graph:** replace mid-conversation SystemMessage with HumanMessage ([6e109ce](https://github.com/NorthlandPositronics/Cogtrix/commit/6e109ce85ec57006d4f8a1c96474bf538448a5dd))
+* **graph:** replace mid-conversation SystemMessage with HumanMessage ([#50](https://github.com/NorthlandPositronics/Cogtrix/issues/50)) ([13f58d3](https://github.com/NorthlandPositronics/Cogtrix/commit/13f58d37f37de4de1faf32f7b224976c74837fdf))
+* reset agent_state on pipeline-phase cancel; gate debug-log computation ([#40](https://github.com/NorthlandPositronics/Cogtrix/issues/40)) ([32b7285](https://github.com/NorthlandPositronics/Cogtrix/commit/32b72857d599bf52565b415a272fa41e2a3fe7a6))
+* resolve all forge audit findings — lazy logging, monotonic clock, and async I/O ([6d095ed](https://github.com/NorthlandPositronics/Cogtrix/commit/6d095ed85c66ad861cf6ec00f53c7b817d863bdb))
+
+
+### Documentation
+
+* **api:** exhaustive accuracy audit of client-contract.md ([a2d56f1](https://github.com/NorthlandPositronics/Cogtrix/commit/a2d56f1bd93816786a605719a4f70796652be1c1))
+* **api:** exhaustive accuracy audit of client-contract.md ([3a5fb6b](https://github.com/NorthlandPositronics/Cogtrix/commit/3a5fb6b3ac4806b3d3c8c7e488a8f9bcc405c890))
+* **api:** exhaustive accuracy audit of client-contract.md ([#46](https://github.com/NorthlandPositronics/Cogtrix/issues/46)) ([602e76d](https://github.com/NorthlandPositronics/Cogtrix/commit/602e76d22bc8c87e3c5c609dcab855359032ad22))
+* **api:** fix WorkflowDocumentOut TypeScript type and delete path ([#36](https://github.com/NorthlandPositronics/Cogtrix/issues/36)) ([d2fae0b](https://github.com/NorthlandPositronics/Cogtrix/commit/d2fae0be46fd64458637534717a944466b32f976))
+* **api:** regenerate openapi.yaml and openapi.json from live routes ([a9ee98b](https://github.com/NorthlandPositronics/Cogtrix/commit/a9ee98b774c775dfcff0378127d2cfc337ea6ed1))
+* **api:** regenerate openapi.yaml and openapi.json from live routes ([6476a55](https://github.com/NorthlandPositronics/Cogtrix/commit/6476a55a7b39cd33600f7b09192f78198b1bb082))
+* **architecture:** update turn_runner and callbacks descriptions for cancel handling and debug guard ([#44](https://github.com/NorthlandPositronics/Cogtrix/issues/44)) ([5c1f56b](https://github.com/NorthlandPositronics/Cogtrix/commit/5c1f56bced153ec21d3ae9c5649a1a992f3e8cf1))
+* holistic documentation audit — sync with recent fixes ([0a45796](https://github.com/NorthlandPositronics/Cogtrix/commit/0a45796c2f5e30dd4a37b7128c0242b12cc3a640))
+* holistic documentation audit — sync with recent fixes ([8da7dcb](https://github.com/NorthlandPositronics/Cogtrix/commit/8da7dcbf1359b40f75aeb3e82d043176e348b341))
+
+## [0.1.28](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.27...v0.1.28) (2026-03-22)
+
+
+### Bug Fixes
+
+* xfail ws reconnect test teardown hang ([53edca6](https://github.com/NorthlandPositronics/Cogtrix/commit/53edca6651d27f3ef6d0ff9b02b5c0e3c7b18c2b))
+
+## [0.1.27](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.26...v0.1.27) (2026-03-22)
+
+
+### Bug Fixes
+
+* add WorkflowDocumentOut schema to workflow document endpoints ([#30](https://github.com/NorthlandPositronics/Cogtrix/issues/30)) ([ce1f958](https://github.com/NorthlandPositronics/Cogtrix/commit/ce1f958ae3bcbda7db45c408e49e91d65960391a))
+* forge audit findings — test timeout + type annotation ([5945af8](https://github.com/NorthlandPositronics/Cogtrix/commit/5945af868d7e493dcb1dac303b528e0201e234e2))
+* **wizard:** structured error on connection failure + remove protocol leakage ([ab67912](https://github.com/NorthlandPositronics/Cogtrix/commit/ab67912d17653dd85fc749714d92d8207b0b5721))
+
+
+### Documentation
+
+* **api:** holistic API documentation audit — 9 issues fixed ([#29](https://github.com/NorthlandPositronics/Cogtrix/issues/29)) ([6e4dc1c](https://github.com/NorthlandPositronics/Cogtrix/commit/6e4dc1c80f270b0e095a06b0e42d7c73d7fc85c1))
+* holistic general documentation audit — 6 corrections ([#31](https://github.com/NorthlandPositronics/Cogtrix/issues/31)) ([6891847](https://github.com/NorthlandPositronics/Cogtrix/commit/6891847f5936429bb4a3ed7c2172f4bf1387ffcf))
+
+## [0.1.26](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.25...v0.1.26) (2026-03-22)
+
+
+### Features
+
+* **api:** add DEBUG-level logging to core chat pipeline ([5f266f2](https://github.com/NorthlandPositronics/Cogtrix/commit/5f266f2e259b3b2533ecaf1a49d14c0c5c6540ef))
+* **api:** add DEBUG-level logging to core chat pipeline ([05b8c5d](https://github.com/NorthlandPositronics/Cogtrix/commit/05b8c5d28690228bbe3c160d38bd839723a737ba))
+
+
+### Documentation
+
+* update documentation for v0.1.24–v0.1.25 changes ([49750c1](https://github.com/NorthlandPositronics/Cogtrix/commit/49750c1110aa469cd2a456f4a547cfffeb4c616f))
+* update documentation for v0.1.24–v0.1.25 changes ([7a71bc3](https://github.com/NorthlandPositronics/Cogtrix/commit/7a71bc309a05b3ef4371f635708a01ae6c4b8de8))
+
+## [0.1.25](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.24...v0.1.25) (2026-03-22)
+
+
+### Bug Fixes
+
+* **docker:** add socket timeout and explicit status check to healthcheck ([#17](https://github.com/NorthlandPositronics/Cogtrix/issues/17)) ([2baea70](https://github.com/NorthlandPositronics/Cogtrix/commit/2baea7075d019f171a0aaa50f2d0d082f28b4e7e))
+* **docker:** healthcheck with 4s socket timeout and explicit status check ([5204cab](https://github.com/NorthlandPositronics/Cogtrix/commit/5204cab6bb5181a786dc9bb230e011d736b213eb))
+* **wizard:** correctly drain escape sequences and read multi-byte UTF-8 in masked input ([4393c54](https://github.com/NorthlandPositronics/Cogtrix/commit/4393c54795538ac03421db8be221bb9ee192f167))
+* **wizard:** correctly drain escape sequences and read multi-byte UTF-8 in masked input ([e104117](https://github.com/NorthlandPositronics/Cogtrix/commit/e1041171d5781751cd08552b1ded887027ee5adb))
+
+## [0.1.24](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.23...v0.1.24) (2026-03-22)
+
+
+### Features
+
+* wizard UX improvements, vLLM no-auth fix, entrypoint fix ([758d703](https://github.com/NorthlandPositronics/Cogtrix/commit/758d70319d2a536c75b30e9e77a46ba7073e2191))
+* **wizard:** masked API key input, retry defaults, empty key support ([#14](https://github.com/NorthlandPositronics/Cogtrix/issues/14)) ([2a229de](https://github.com/NorthlandPositronics/Cogtrix/commit/2a229de272d55196d8628396d505f464b4fa9b95))
+
+
+### Bug Fixes
+
+* **docker:** always start wizard when no config/key regardless of args ([2a229de](https://github.com/NorthlandPositronics/Cogtrix/commit/2a229de272d55196d8628396d505f464b4fa9b95))
+* **providers/openai:** pass 'no-key' placeholder for unauthenticated endpoints ([2a229de](https://github.com/NorthlandPositronics/Cogtrix/commit/2a229de272d55196d8628396d505f464b4fa9b95))
+
+
+### Documentation
+
+* **index:** add Repositories & Packages section with GHCR links ([2a229de](https://github.com/NorthlandPositronics/Cogtrix/commit/2a229de272d55196d8628396d505f464b4fa9b95))
+
+## [0.1.23](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.22...v0.1.23) (2026-03-20)
+
+
+### Bug Fixes
+
+* **ci:** post status checks to correct SHA after Contents API commit ([d18249c](https://github.com/NorthlandPositronics/Cogtrix/commit/d18249c3f79ae0606daea1c3aefbda2fb604d7ed))
+* **ci:** post status checks to the new commit SHA after Contents API push ([a63e146](https://github.com/NorthlandPositronics/Cogtrix/commit/a63e14675f95b8cede988917a6bd53ca813309db))
+
 ## [0.1.22](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.1.21...v0.1.22) (2026-03-20)
 
 
@@ -143,6 +504,13 @@
 * **compression:** inner `future.result()` now has `timeout=120` so the per-future `TimeoutError` handler is reachable (was dead code without a timeout) (BUG-219)
 * **assistant:** `_auto_detect` returns the highest-scoring workflow that meets `min_confidence`, not the first alphabetical match (BUG-220)
 * **api:** `update_workflow` route returns `_wf_to_out(updated)` instead of the stale pre-update object
+* **graph:** `handle_phantom` and `process_tools` nodes now inject mid-conversation guidance as `HumanMessage` instead of `SystemMessage`, fixing compatibility with providers that reject `SystemMessage` outside position 0 (Qwen3, strict vLLM deployments)
+* **api:** `patch_session` in `sessions.py` validates the requested model alias via `config.resolve_llm_config_for()` before touching the DB — invalid alias now returns 422 `MODEL_NOT_FOUND` instead of silently committing an unusable config
+* **api:** `start_assistant` in `assistant.py` returns 503 `SERVICE_UNAVAILABLE` (not 409 `CONFLICT`) when server configuration or tool registry is absent at startup, or when service initialization fails; 409 `ASSISTANT_ALREADY_RUNNING` is now reserved exclusively for the case where the service is already running
+* **api:** `violation_tracker.save()`, `knowledge_store.save()`, `scheduler.edit_message()`, and `scheduler.cancel_message()` in `assistant.py` routes are now wrapped with `asyncio.to_thread`, preventing event loop blocking during JSON persistence (P2)
+* **callbacks:** `WebSocketCallbackHandler` now uses `time.monotonic()` for tool duration measurement, consistent with `ToolCallLogger` in `runner.py` and immune to NTP clock-adjustment drift
+* **wizard:** `_test_connection()` propagates real provider errors to the API caller (BUG-001) — step 1 LLM initialization failure now returns 422 instead of 500
+* **logging:** 46 f-string log calls converted to lazy `%`-formatting across `src/` — eliminates string evaluation cost when the log level is filtered out
 
 ### Features
 

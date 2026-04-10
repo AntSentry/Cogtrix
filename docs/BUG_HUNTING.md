@@ -60,7 +60,7 @@ A structured process for a team of engineers to systematically find and fix bugs
 ### Checklist
 
 - [ ] Start a session, send exactly `working_memory_size + 1` messages — verify the oldest message is evicted and the sliding window is correct
-- [ ] Verify summarization triggers after 6 evicted messages accumulate (not before)
+- [ ] Verify summarization triggers after at least 10 messages have fallen out of the sliding window (`_SUMMARY_BATCH_SIZE = 10`), AND the meaningful-content gate passes (at least 4 meaningful messages OR 5000 meaningful characters)
 - [ ] Simulate a summarization LLM failure (e.g., disconnect Ollama mid-summary) — verify the previous summary is retained and conversation continues
 - [ ] Switch memory modes at runtime (`/mode code`, `/mode reasoning`, `/mode conversation`) — verify state is preserved correctly and system prompt updates
 - [ ] Save a session, kill the process, restart with the same `-s` ID — verify full restoration of history, summary, and vector index
@@ -162,9 +162,20 @@ For **each tool module**, verify:
 #### File Operations (`src/tools/file_ops.py`)
 - [ ] `write_file` and `read_file` with paths containing spaces, unicode, symlinks
 - [ ] `write_file` to a read-only location — verify clear error, not crash
+- [ ] `patch_file` with `old_str` not found in file — verify clear error, not crash
+- [ ] `patch_file` with path traversal attempt — verify the safety layer catches it
 - [ ] `list_directory` on a non-existent path — verify error message
 - [ ] `file_info` on a symlink — verify it resolves correctly
 - [ ] Path traversal attempt (`../../etc/passwd`) — verify the safety layer catches it
+
+#### Git Operations (`src/tools/git_tools.py`)
+- [ ] `git_status` in a non-git directory — verify clear error, not crash
+- [ ] `git_diff` with an invalid path argument — verify graceful handling
+- [ ] `git_log` with `max_count` at boundaries (1, 100, above limit) — verify clamping
+- [ ] `git_commit` with an empty message — verify rejection
+- [ ] `git_create_branch` with a branch name that already exists — verify clear error
+- [ ] `git_checkout` with a ref that doesn't exist — verify clear error, not crash
+- [ ] Verify `git_add`, `git_commit`, `git_create_branch`, `git_checkout` each require user confirmation
 
 #### Shell and Python (`src/tools/shell.py`, `src/tools/python_exec.py`)
 - [ ] Long-running command (e.g., `sleep 60`) — verify timeout handling
