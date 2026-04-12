@@ -361,6 +361,20 @@ class Config:
     research_delegate_auto_threshold: float = 0.50
     """Session context ratio (0–1) above which research_delegate_auto activates."""
 
+    # Research diversity settings (M6.1)
+    research_diversity: dict = field(default_factory=lambda: {
+        "enabled": True,
+        "min_diversity_threshold": 0.5,
+        "max_dominant_origin_ratio": 0.7,
+        "require_contradiction_search": True
+    })
+    """Source diversity tracking and contradiction detection settings.
+    
+    Controls source diversity tracking and contradiction detection for research workflows.
+    Helps identify when multiple sources trace back to the same origin, preventing
+    overconfidence in claims supported only by sources from a single origin.
+    """
+
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading
     # from the consolidated ``services`` dict.

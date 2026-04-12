@@ -30,7 +30,6 @@ ENV/
 .vscode/
 .idea/
 .tmp/
-.cursor
 *.swp
 *.swo
 *~
@@ -85,6 +84,8 @@ settings/
 CLAUDE.md
 .claude/*
 !.claude/print/
+# OpenCode
+.opencode/
 # OpenAI Codex
 AGENTS.md
 .codex/
