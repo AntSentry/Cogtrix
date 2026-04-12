@@ -375,6 +375,20 @@ class Config:
     overconfidence in claims supported only by sources from a single origin.
     """
 
+    # Decision accountability settings (M6.2)
+    decision_accountability: dict = field(default_factory=lambda: {
+        "enabled": True,
+        "min_confidence_threshold": 7.0,
+        "require_counter_plan": True,
+        "report_uncertainty": True
+    })
+    """Decision accountability and counter-argumentation settings.
+    
+    Controls decision accountability and counter-argumentation for autonomous execution.
+    Helps identify when the system is confidently wrong while having full capability to act,
+    preventing silent failures and ensuring traceable reasoning.
+    """
+
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading
     # from the consolidated ``services`` dict.
