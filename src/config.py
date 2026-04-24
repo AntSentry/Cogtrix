@@ -389,6 +389,14 @@ class Config:
     decision_accountability_report_uncertainty: bool = True
     """When True, append an uncertainty note to responses where should_proceed is False."""
 
+    # ── Task ownership classifier ─────────────────────────────────────────
+    task_ownership_classifier_enabled: bool = True
+    """When True (default), classify task ownership before graph invocation."""
+    task_ownership_classifier_llm_fallback: bool = False
+    """When True, invoke LLM for Layer 2 classification (off by default — adds latency)."""
+    task_ownership_ambiguous_action: str = "ask"
+    """How to handle AMBIGUOUS ownership. Values: 'ask' | 'inform' | 'execute'."""
+
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading
     # from the consolidated ``services`` dict.
@@ -1279,6 +1287,24 @@ def _apply_config_file(config: Config, path: Path) -> None:
             )
         if "report_uncertainty" in da_data:
             config.decision_accountability_report_uncertainty = bool(da_data["report_uncertainty"])
+
+    # ── Task ownership classifier ─────────────────────────────────────────
+    toc_data = data.get("task_ownership_classifier", {}) or {}
+    if toc_data:
+        if "enabled" in toc_data:
+            config.task_ownership_classifier_enabled = bool(toc_data["enabled"])
+        if "llm_fallback" in toc_data:
+            config.task_ownership_classifier_llm_fallback = bool(toc_data["llm_fallback"])
+        if "ambiguous_action" in toc_data:
+            _toc_val = str(toc_data["ambiguous_action"]).lower().strip()
+            if _toc_val in {"ask", "inform", "execute"}:
+                config.task_ownership_ambiguous_action = _toc_val
+            else:
+                _log.warning(
+                    "task_ownership_classifier.ambiguous_action must be ask/inform/execute;"
+                    " got %r, using default 'ask'",
+                    _toc_val,
+                )
 
     # ── Audit log ─────────────────────────────────────────────────
     audit_data = data.get("audit_log", {}) or {}

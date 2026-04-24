@@ -51,3 +51,7 @@ class AgentRunConfig:
     decision_accountability_enabled: bool = False
     decision_accountability_report_uncertainty: bool = True
     decision_accountability_min_confidence: float = 7.0
+    # Task ownership classifier (populated from app Config)
+    task_ownership_classifier_enabled: bool = True
+    task_ownership_classifier_llm_fallback: bool = False
+    task_ownership_ambiguous_action: str = "ask"

@@ -357,6 +357,15 @@ def _build_run_config(
         decision_accountability_min_confidence=(
             app_cfg.decision_accountability_min_confidence if app_cfg is not None else 7.0
         ),
+        task_ownership_classifier_enabled=(
+            app_cfg.task_ownership_classifier_enabled if app_cfg is not None else True
+        ),
+        task_ownership_classifier_llm_fallback=(
+            app_cfg.task_ownership_classifier_llm_fallback if app_cfg is not None else False
+        ),
+        task_ownership_ambiguous_action=(
+            app_cfg.task_ownership_ambiguous_action if app_cfg is not None else "ask"
+        ),
     )
 
 
