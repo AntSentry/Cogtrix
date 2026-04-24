@@ -108,7 +108,7 @@ langsmith==0.7.22
     #   langchain-core
 limits==5.8.0
     # via slowapi
-lxml==6.0.2
+lxml==6.1.0
     # via ddgs
 markdown-it-py==4.0.0
     # via rich
