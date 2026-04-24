@@ -62,7 +62,7 @@ idna==3.11
     #   httpx
     #   requests
     #   yarl
-jiter==0.13.0
+jiter==0.14.0
     # via openai
 jsonpatch==1.33
     # via langchain-core
