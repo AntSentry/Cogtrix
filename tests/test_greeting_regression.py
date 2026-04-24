@@ -342,7 +342,12 @@ class TestGreetingResponses:
 
         assert isinstance(response, str) and response.strip()
         response_lower = response.lower()
-        assert "hey" in response_lower or "hello" in response_lower or "hi" in response_lower or "ready" in response_lower
+        assert (
+            "hey" in response_lower
+            or "hello" in response_lower
+            or "hi" in response_lower
+            or "ready" in response_lower
+        )
 
     def test_greeting_with_empty_history(self, run_config, tool_registry):
         """Agent handles greeting with empty history correctly."""
@@ -516,7 +521,9 @@ class TestMultiTurnGreeting:
         assert isinstance(question, str) and question.strip()
 
         # Should answer the question
-        assert "8" in question or "8" in question.lower() or "5 + 3" in question, f"Expected answer '8' in: {question!r}"
+        assert (
+            "8" in question or "8" in question.lower() or "5 + 3" in question
+        ), f"Expected answer '8' in: {question!r}"
 
     def test_multiple_greetings_in_sequence(self, gemma_llm, tool_registry):
         """Agent handles multiple greetings in sequence without issues."""

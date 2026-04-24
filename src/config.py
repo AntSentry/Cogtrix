@@ -362,28 +362,32 @@ class Config:
     """Session context ratio (0–1) above which research_delegate_auto activates."""
 
     # Research diversity settings (M6.1)
-    research_diversity: dict = field(default_factory=lambda: {
-        "enabled": True,
-        "min_diversity_threshold": 0.5,
-        "max_dominant_origin_ratio": 0.7,
-        "require_contradiction_search": True
-    })
+    research_diversity: dict = field(
+        default_factory=lambda: {
+            "enabled": True,
+            "min_diversity_threshold": 0.5,
+            "max_dominant_origin_ratio": 0.7,
+            "require_contradiction_search": True,
+        }
+    )
     """Source diversity tracking and contradiction detection settings.
-    
+
     Controls source diversity tracking and contradiction detection for research workflows.
     Helps identify when multiple sources trace back to the same origin, preventing
     overconfidence in claims supported only by sources from a single origin.
     """
 
     # Decision accountability settings (M6.2)
-    decision_accountability: dict = field(default_factory=lambda: {
-        "enabled": True,
-        "min_confidence_threshold": 7.0,
-        "require_counter_plan": True,
-        "report_uncertainty": True
-    })
+    decision_accountability: dict = field(
+        default_factory=lambda: {
+            "enabled": True,
+            "min_confidence_threshold": 7.0,
+            "require_counter_plan": True,
+            "report_uncertainty": True,
+        }
+    )
     """Decision accountability and counter-argumentation settings.
-    
+
     Controls decision accountability and counter-argumentation for autonomous execution.
     Helps identify when the system is confidently wrong while having full capability to act,
     preventing silent failures and ensuring traceable reasoning.

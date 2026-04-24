@@ -28,7 +28,6 @@ import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from urllib.parse import urlparse
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -89,10 +88,10 @@ def _suppress_native_stderr() -> Generator[None]:
 
 def extract_domain(url: str) -> str:
     """Extract domain from URL for source tracking.
-    
+
     Args:
         url: The URL to extract domain from
-        
+
     Returns:
         Domain name without www. prefix, or "unknown" if extraction fails
     """
@@ -161,7 +160,7 @@ def search_web(query: str, num_results: int = 5, region: str = "wt-wt") -> str:
             title = result.get("title", "No title")
             url = result.get("href", result.get("link", "No URL"))
             snippet = result.get("body", result.get("snippet", "No description"))
-            
+
             # Extract domain metadata for source tracking
             domain = extract_domain(url)
 
@@ -216,7 +215,7 @@ def search_news(query: str, num_results: int = 5, timelimit: str | None = "w") -
             date = result.get("date", "Unknown date")
             source = result.get("source", "Unknown source")
             snippet = result.get("body", result.get("snippet", "No description"))
-            
+
             # Extract domain metadata for source tracking
             domain = extract_domain(url)
 

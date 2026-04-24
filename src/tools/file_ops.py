@@ -88,11 +88,11 @@ def set_allowed_write_dirs(dirs: list[str] | None) -> None:
     _extra_write_dirs = [Path(d).resolve() for d in (dirs or [])]
 
 
-
 def set_allowed_read_dirs(dirs: list[str] | None) -> None:
     """Configure additional directories where file read operations are allowed."""
     global _extra_read_dirs
     _extra_read_dirs = [Path(d).resolve() for d in (dirs or [])]
+
 
 class ReadFileInput(BaseModel):
     """Input schema for reading files."""
@@ -246,12 +246,12 @@ def read_file(
     # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
     if isinstance(path, dict):
         # Agent passed extra kwargs - extract actual path
-        if 'absolute_path' in path:
-            path = path['absolute_path']
-        elif 'file_path' in path:
-            path = path['file_path']
-        elif 'path' in path:
-            path = path['path']
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
         else:
             return "Error: Invalid arguments for read_file"
 
@@ -411,15 +411,15 @@ def list_directory(
     """
     # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
     if isinstance(path, dict):
-        if 'absolute_path' in path:
-            path = path['absolute_path']
-        elif 'path' in path:
-            path = path['path']
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "path" in path:
+            path = path["path"]
         else:
             return "Error: Invalid arguments for list_directory"
     # Handle show_hidden being passed as dict (shouldn't happen but be defensive)
     if isinstance(show_hidden, dict):
-        show_hidden = show_hidden.get('show_hidden', False)
+        show_hidden = show_hidden.get("show_hidden", False)
 
     is_valid, error, resolved = _validate_path(path)
     if not is_valid:
@@ -553,10 +553,10 @@ def file_info(path: str | dict) -> str:
     """
     # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
     if isinstance(path, dict):
-        if 'absolute_path' in path:
-            path = path['absolute_path']
-        elif 'path' in path:
-            path = path['path']
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "path" in path:
+            path = path["path"]
         else:
             return "Error: Invalid arguments for file_info"
 

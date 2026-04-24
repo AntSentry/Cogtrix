@@ -762,19 +762,18 @@ def run_research_delegate(
 
         # Source diversity tracking (M6.1)
         from src.orchestration.research_delegate import SourceTracker
+
         source_tracker = SourceTracker()
         for idx, url in enumerate(urls[:_URL_BATCH]):
             source_tracker.add_source(
                 source_id=f"source_{idx}",
                 url=url,
-                content=response_text  # Simplified - in practice would track per-URL content
+                content=response_text,  # Simplified - in practice would track per-URL content
             )
         diversity_score = source_tracker.diversity_score()
         dominant_ratio = source_tracker.dominant_origin_ratio()
         log.info(
-            "Research diversity: score=%.2f, dominant_ratio=%.2f",
-            diversity_score,
-            dominant_ratio
+            "Research diversity: score=%.2f, dominant_ratio=%.2f", diversity_score, dominant_ratio
         )
 
         if response_text.strip():

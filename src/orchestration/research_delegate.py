@@ -9,13 +9,14 @@ trap.
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
 from datetime import datetime
-from typing import TypedDict, Any
+from typing import Any, TypedDict
+from urllib.parse import urlparse
 
 
 class SourceSnapshot(TypedDict):
     """Snapshot of a source with domain and origin information."""
+
     source_id: str
     url: str
     domain: str
@@ -26,21 +27,21 @@ class SourceSnapshot(TypedDict):
 
 class SourceTracker:
     """Track source diversity and origin relationships.
-    
+
     This class helps identify when multiple sources trace back to the same
     origin, preventing overconfidence in claims supported only by sources
     from a single origin.
     """
-    
+
     def __init__(self) -> None:
         """Initialize the source tracker."""
         self.sources: list[SourceSnapshot] = []
         self.domains: dict[str, list[str]] = {}  # domain -> [source_ids]
         self.origins: dict[str, list[str]] = {}  # origin -> [source_ids]
-    
+
     def add_source(self, source_id: str, url: str, content: str) -> None:
         """Add a source and extract domain/origin information.
-        
+
         Args:
             source_id: Unique identifier for this source
             url: The URL of the source
@@ -48,54 +49,56 @@ class SourceTracker:
         """
         domain = self._extract_domain(url)
         origin = self._infer_origin(content, url)
-        
-        self.sources.append({
-            "source_id": source_id,
-            "url": url,
-            "domain": domain,
-            "origin": origin,
-            "content": content,
-            "timestamp": self._current_timestamp()
-        })
-        
+
+        self.sources.append(
+            {
+                "source_id": source_id,
+                "url": url,
+                "domain": domain,
+                "origin": origin,
+                "content": content,
+                "timestamp": self._current_timestamp(),
+            }
+        )
+
         if domain not in self.domains:
             self.domains[domain] = []
         self.domains[domain].append(source_id)
-        
+
         if origin not in self.origins:
             self.origins[origin] = []
         self.origins[origin].append(source_id)
-    
+
     def diversity_score(self) -> float:
         """Calculate source diversity score (0.0 to 1.0).
-        
+
         Higher score = more diverse sources (better).
         A score of 1.0 means all sources come from different domains.
         A score of 0.0 means all sources come from the same domain.
-        
+
         For empty tracker (no sources), returns 1.0 (perfect diversity).
-        
+
         Returns:
             Diversity score between 0.0 and 1.0
         """
         unique_domains = len([d for d in self.domains if len(self.domains[d]) >= 1])
         total_sources = sum(len(s) for s in self.domains.values())
-        
+
         # Empty tracker = perfect diversity (1.0)
         if total_sources == 0:
             return 1.0
-        
+
         return min(1.0, unique_domains / total_sources)
-    
+
     def dominant_origin_ratio(self) -> float:
         """Calculate ratio of dominant origin to total sources.
-        
+
         Lower ratio = more diverse (better).
         A ratio of 1.0 means all sources come from the same origin.
         A ratio of 0.0 means all sources come from different origins.
-        
+
         For empty tracker (no sources), returns 0.0.
-        
+
         Returns:
             Dominant origin ratio between 0.0 and 1.0
         """
@@ -104,45 +107,45 @@ class SourceTracker:
         dominant_count = max(len(s) for s in self.origins.values())
         total = sum(len(s) for s in self.origins.values())
         return dominant_count / total if total > 0 else 0.0
-    
+
     def get_unique_origins(self) -> list[str]:
         """Get list of unique origins.
-        
+
         Returns:
             List of unique origin names
         """
         return list(self.origins.keys())
-    
+
     def get_sources_by_origin(self, origin: str) -> list[SourceSnapshot]:
         """Get all sources from a specific origin.
-        
+
         Args:
             origin: The origin name to filter by
-            
+
         Returns:
             List of sources from the specified origin
         """
         source_ids = self.origins.get(origin, [])
         return [s for s in self.sources if s["source_id"] in source_ids]
-    
+
     def get_sources_by_domain(self, domain: str) -> list[SourceSnapshot]:
         """Get all sources from a specific domain.
-        
+
         Args:
             domain: The domain name to filter by
-            
+
         Returns:
             List of sources from the specified domain
         """
         source_ids = self.domains.get(domain, [])
         return [s for s in self.sources if s["source_id"] in source_ids]
-    
+
     def _extract_domain(self, url: str) -> str:
         """Extract domain from URL.
-        
+
         Args:
             url: The URL to extract domain from
-            
+
         Returns:
             Domain name without www. prefix, or "unknown" if extraction fails
         """
@@ -155,20 +158,20 @@ class SourceTracker:
             return domain
         except Exception:
             return "unknown"
-    
+
     def _infer_origin(self, content: str, url: str) -> str:
         """Infer the origin/publication type from content and URL.
-        
+
         Args:
             content: The content to analyze
             url: The URL for additional context
-            
+
         Returns:
             Inferred origin (e.g., "github", "wikipedia", "academic", "news_agency")
         """
         # Try to extract publication name from URL
         domain = self._extract_domain(url)
-        
+
         # Common patterns for origin identification
         if "wikipedia.org" in domain:
             return "wikipedia"
@@ -176,27 +179,27 @@ class SourceTracker:
             return "github"
         elif "stackoverflow.com" in domain:
             return "stackoverflow"
-        
+
         # Check content for publication markers
         if re.search(r"(?i)(cnn|fox|bbc|reuters|ap news)", content):
             return "news_agency"
         if re.search(r"(?i)(arxiv|scholar\.google)", content):
             return "academic"
-        
+
         # Default to domain-based origin
         return domain.split(".")[0] if domain else "unknown"
-    
+
     def _current_timestamp(self) -> str:
         """Get current timestamp in ISO format.
-        
+
         Returns:
             ISO formatted timestamp string
         """
         return datetime.utcnow().isoformat()
-    
+
     def get_statistics(self) -> dict[str, Any]:
         """Get statistics about tracked sources.
-        
+
         Returns:
             Dictionary with diversity metrics and statistics
         """
@@ -213,35 +216,37 @@ class SourceTracker:
 
 class ContradictionDetector:
     """Detect contradictions and lack of independent confirmation.
-    
+
     This class helps identify claims that lack sufficient independent
     confirmation by analyzing the diversity of supporting sources.
     """
-    
+
     def __init__(self) -> None:
         """Initialize the contradiction detector."""
         self.claims: list[dict[str, Any]] = []
-    
+
     def add_claim(self, claim: str, supporting_sources: list[str]) -> None:
         """Add a claim with its supporting sources.
-        
+
         Args:
             claim: The claim statement
             supporting_sources: List of source IDs supporting this claim
         """
-        self.claims.append({
-            "claim": claim,
-            "supporting_sources": supporting_sources,
-            "origin_count": len(set(supporting_sources))
-        })
-    
+        self.claims.append(
+            {
+                "claim": claim,
+                "supporting_sources": supporting_sources,
+                "origin_count": len(set(supporting_sources)),
+            }
+        )
+
     def check_for_disagreement(self, claims: list[str], sources: list[SourceSnapshot]) -> list[str]:
         """Check for claims lacking independent confirmation.
-        
+
         Args:
             claims: List of claims to check
             sources: List of source snapshots to check against
-            
+
         Returns:
             List of disagreement messages for claims lacking independent support
         """
@@ -251,14 +256,14 @@ class ContradictionDetector:
             if len(supporting_origins) <= 1:
                 disagreements.append(f"Claim lacks independent confirmation: {claim}")
         return disagreements
-    
+
     def _find_supporting_origins(self, claim: str, sources: list[SourceSnapshot]) -> set[str]:
         """Find unique origins supporting a claim.
-        
+
         Args:
             claim: The claim to search for
             sources: List of source snapshots to search
-            
+
         Returns:
             Set of origin names that support the claim
         """
@@ -267,16 +272,16 @@ class ContradictionDetector:
             if self._claim_matches_content(claim, source["content"]):
                 origins.add(source["origin"])
         return origins
-    
+
     def _claim_matches_content(self, claim: str, content: str) -> bool:
         """Check if a claim is supported by content.
-        
+
         Uses simple keyword matching - can be enhanced with NLP.
-        
+
         Args:
             claim: The claim to match
             content: The content to search in
-            
+
         Returns:
             True if claim is supported by content
         """
@@ -285,23 +290,23 @@ class ContradictionDetector:
         # Check if ALL words in claim (length > 3) appear in content
         claim_words = [word for word in claim_lower.split() if len(word) > 3]
         return all(word in content_lower for word in claim_words)
-    
+
     def get_confidence_score(self) -> float:
         """Calculate overall confidence based on source diversity.
-        
+
         Returns:
             Confidence score between 0.0 and 1.0
         """
         if not self.claims:
             return 0.5
-        
+
         total_claims = len(self.claims)
         well_supported = sum(1 for c in self.claims if c["origin_count"] > 1)
         return well_supported / total_claims if total_claims > 0 else 0.5
-    
+
     def get_claims_by_confidence(self) -> list[dict[str, Any]]:
         """Get claims sorted by confidence level.
-        
+
         Returns:
             List of claims with their confidence scores, sorted by confidence
         """
@@ -309,15 +314,15 @@ class ContradictionDetector:
             {
                 "claim": c["claim"],
                 "origin_count": c["origin_count"],
-                "confidence": 1.0 if c["origin_count"] > 1 else 0.0
+                "confidence": 1.0 if c["origin_count"] > 1 else 0.0,
             }
             for c in self.claims
         ]
         return sorted(claims_with_confidence, key=lambda x: x["confidence"], reverse=True)
-    
+
     def get_statistics(self) -> dict[str, Any]:
         """Get statistics about tracked claims.
-        
+
         Returns:
             Dictionary with claim statistics and overall confidence
         """
