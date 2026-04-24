@@ -133,8 +133,7 @@ _TOOL_VERB_RE = re.compile(
     r"|delet\w{0,8}|remov\w{0,8}|replac\w{0,8}|insert\w{0,8}|rename\w{0,8}"
     r"|modif\w{0,8}|patch\w{0,8}|refactor\w{0,8}"
     # Read / fetch
-    r"|fetch\w{0,8}|retriev\w{0,8}|download\w{0,8}"
-    r"|search\w{0,8}|crawl\w{0,8}|scrape\w{0,8}"
+    r"|fetch\w{0,8}|retriev\w{0,8}|download\w{0,8}" r"|search\w{0,8}|crawl\w{0,8}|scrape\w{0,8}"
     # Build / execution
     r"|build\w{0,8}|compil\w{0,8}|execut\w{0,8}|launch\w{0,8}"
     r"|install\w{0,8}|deploy\w{0,8}|configur\w{0,8}|initializ\w{0,8}"
@@ -149,8 +148,7 @@ _TOOL_VERB_RE = re.compile(
     r"|comput\w{0,8}|calculat\w{0,8}|process\w{0,8}|pars\w{0,8}"
     r"|export\w{0,8}|migrat\w{0,8}|convert\w{0,8}"
     # Infra
-    r"|register\w{0,8}|connect\w{0,8}|verif\w{0,8}|inspect\w{0,8}|examin\w{0,8}"
-    r"|clone\w{0,8}"
+    r"|register\w{0,8}|connect\w{0,8}|verif\w{0,8}|inspect\w{0,8}|examin\w{0,8}" r"|clone\w{0,8}"
     # Short stems — explicit inflections only
     r"|writ(?:e|es|ing|ten)\b"
     r"|read(?:s|ing)?\b"
@@ -176,12 +174,7 @@ _TOOL_VERB_RE = re.compile(
     r"|output(?:s|ting|ted)?\b"
     r"|check(?:s|ing|ed)?\b"
     # Multi-word constructions
-    r"|set\s+up\b"
-    r"|spin\s+up\b"
-    r"|look\s+up\b"
-    r"|wire\s+up\b"
-    r"|stand\s+up\b"
-    r")\b",
+    r"|set\s+up\b" r"|spin\s+up\b" r"|look\s+up\b" r"|wire\s+up\b" r"|stand\s+up\b" r")\b",
     re.IGNORECASE,
 )
 
@@ -625,8 +618,14 @@ def build_agent_graph(
         if hasattr(config, "checkpoint_store"):
             checkpoint_store = config.checkpoint_store
         _tier_cache_enabled = getattr(config, "tier_cache_enabled", True)
+        _da_enabled = getattr(config, "decision_accountability_enabled", False)
+        _da_report_uncertainty = getattr(config, "decision_accountability_report_uncertainty", True)
+        _da_min_confidence = getattr(config, "decision_accountability_min_confidence", 7.0)
     else:
         _tier_cache_enabled = False
+        _da_enabled = False
+        _da_report_uncertainty = True
+        _da_min_confidence = 7.0
 
     if active_tools_list is None:
         active_tools_list = []
@@ -1102,6 +1101,64 @@ def build_agent_graph(
                         content=warning,
                         id=getattr(response, "id", None),
                     )
+        # ── Decision accountability parsing (ADR-0052 M2) ────────────────────
+        # When the feature is enabled, extract any structured plan/counter-plan
+        # from the agent response, log it, and append an uncertainty note when
+        # the adjusted confidence falls below the configured threshold.
+        if _da_enabled:
+            from src.orchestration.reflection_delegate import (
+                UNCERTAINTY_NOTE_PREFIX,
+                extract_decision_justification,
+            )
+
+            try:
+                _raw_content = getattr(response, "content", "") or ""
+                # Multimodal providers (e.g. Anthropic) may return list-of-parts.
+                # Flatten to str before the delimiter parser runs.
+                if isinstance(_raw_content, list):
+                    _da_content = " ".join(
+                        str(c.get("text", c) if isinstance(c, dict) else c) for c in _raw_content
+                    )
+                else:
+                    _da_content = str(_raw_content)
+
+                _da_result = extract_decision_justification(_da_content)
+                if _da_result is not None:
+                    _has_tool_calls = bool(getattr(response, "tool_calls", None))
+                    _graph_log.info(
+                        "decision_accountability: confidence=%.1f adjustment=%.1f "
+                        "flaws=%d should_proceed=%s%s",
+                        _da_result["confidence"],
+                        _da_result["confidence_adjustment"],
+                        len(_da_result["flaws"]),
+                        _da_result["should_proceed"],
+                        " (note suppressed: tool-calls present)" if _has_tool_calls else "",
+                    )
+                    if (
+                        not _da_result["should_proceed"]
+                        and _da_report_uncertainty
+                        and not _has_tool_calls
+                    ):
+                        _flaw_suffix = (
+                            f" with {len(_da_result['flaws'])} critical flaw(s): "
+                            + "; ".join(_da_result["flaws"][:2])
+                            if _da_result["flaws"]
+                            else ""
+                        )
+                        _adj_conf = _da_result["confidence"] + _da_result["confidence_adjustment"]
+                        _uncertainty_note = (
+                            f"\n\n{UNCERTAINTY_NOTE_PREFIX} confidence "
+                            f"{_da_result['confidence']:.1f}/10{_flaw_suffix}. "
+                            f"Adjusted confidence {_adj_conf:.1f}/10 is below "
+                            f"threshold {_da_min_confidence:.1f}. Proceeding with caution."
+                        )
+                        response = AIMessage(
+                            content=_da_content + _uncertainty_note,
+                            id=getattr(response, "id", None),
+                        )
+            except Exception as _da_exc:  # noqa: BLE001 — DA is non-critical; never crash a turn
+                _graph_log.warning("decision_accountability parsing failed: %s", _da_exc)
+
         return {"messages": [response]}
 
     def handle_phantom(state: CogtrixState) -> dict:

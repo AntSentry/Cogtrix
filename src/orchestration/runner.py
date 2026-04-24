@@ -319,18 +319,14 @@ def extract_ai_content(msg: Any) -> str | None:
             return "\n".join(text_parts)
 
     # Thinking/reasoning content (Qwen3, QwQ, DeepSeek-R1, etc.)
-    # Only use this fallback for *final* messages — NOT for tool-calling messages.
-    # A tool-calling AIMessage has content="" plus tool_calls=[...]; its reasoning
-    # is just internal deliberation about which tool to invoke.
-    tool_calls = getattr(msg, "tool_calls", None)
-    has_tool_calls = bool(tool_calls)
-
-    if not has_tool_calls:
-        additional = getattr(msg, "additional_kwargs", None)
-        if additional and isinstance(additional, dict):
-            reasoning = additional.get("reasoning_content") or additional.get("thinking")
-            if reasoning and isinstance(reasoning, str) and reasoning.strip():
-                return reasoning
+    # Return reasoning even when tool_calls are present: a model greeting the user
+    # ("Hello! I'm here to help.") while also calling request_tools is a real pattern,
+    # and suppressing the greeting produces a silent/empty user-facing response.
+    additional = getattr(msg, "additional_kwargs", None)
+    if additional and isinstance(additional, dict):
+        reasoning = additional.get("reasoning_content") or additional.get("thinking")
+        if reasoning and isinstance(reasoning, str) and reasoning.strip():
+            return reasoning
 
     return None
 
@@ -690,6 +686,9 @@ def run_agent(
     tool_context_limit_pct: float = 0.80,
     tier_cache_enabled: bool = True,
     checkpoint_store: Any | None = None,
+    decision_accountability_enabled: bool = False,
+    decision_accountability_report_uncertainty: bool = True,
+    decision_accountability_min_confidence: float = 7.0,
 ) -> str:
     """Run agent using a custom LangGraph StateGraph.
 
@@ -740,6 +739,9 @@ def run_agent(
             tool_context_limit_pct=tool_context_limit_pct,
             tier_cache_enabled=tier_cache_enabled,
             checkpoint_store=checkpoint_store,
+            decision_accountability_enabled=decision_accountability_enabled,
+            decision_accountability_report_uncertainty=decision_accountability_report_uncertainty,
+            decision_accountability_min_confidence=decision_accountability_min_confidence,
         )
 
     _compression_min_age = config.compression_min_age

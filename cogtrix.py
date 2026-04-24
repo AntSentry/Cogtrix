@@ -102,6 +102,7 @@ from src.orchestration.phases import (  # noqa: F401
     was_deep_think_called,
     was_delegation_called,
 )
+from src.orchestration.reflection_delegate import ACCOUNTABILITY_PROMPT
 from src.orchestration.runner import (  # noqa: F401
     ToolCallLogger,
     build_tool_results_response,
@@ -4762,6 +4763,15 @@ def run_single_prompt(
                     parallel_tool_execution=config.parallel_tool_execution if config else True,
                     git_native=config.git_native if config else False,
                     tool_context_limit_pct=config.tool_context_limit_pct if config else 0.80,
+                    decision_accountability_enabled=(
+                        config.decision_accountability_enabled if config else False
+                    ),
+                    decision_accountability_report_uncertainty=(
+                        config.decision_accountability_report_uncertainty if config else True
+                    ),
+                    decision_accountability_min_confidence=(
+                        config.decision_accountability_min_confidence if config else 7.0
+                    ),
                 )
         finally:
             _spinner.stop()
@@ -5580,6 +5590,9 @@ def main():
             delegation_models=config.delegate_allowed_models,
             tool_instructions=provider_config.tool_instructions,
             active_tool_names={getattr(t, "name", "") for t in tools} | set(available_tools),
+            decision_accountability_prompt=(
+                ACCOUNTABILITY_PROMPT if config.decision_accountability_enabled else None
+            ),
         )
         if _project_context:
             system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -5686,6 +5699,17 @@ def main():
                                 _tq_config.parallel_tool_execution if _tq_config else True
                             ),
                             checkpoint_store=_session.checkpoint_store,
+                            decision_accountability_enabled=(
+                                config.decision_accountability_enabled if config else False
+                            ),
+                            decision_accountability_report_uncertainty=(
+                                config.decision_accountability_report_uncertainty
+                                if config
+                                else True
+                            ),
+                            decision_accountability_min_confidence=(
+                                config.decision_accountability_min_confidence if config else 7.0
+                            ),
                         )
                         return result or "[no output]"
                     except Exception as _exc:  # noqa: BLE001
@@ -5718,9 +5742,7 @@ def main():
         prov = (
             model_config.provider
             if model_config
-            else provider_config.name
-            if provider_config
-            else "unknown"
+            else provider_config.name if provider_config else "unknown"
         )
         log_error(e, context=f"Provider '{prov}' not available", include_trace=True)
         print(f"\n⚠️  Provider '{prov}' not available: {e}")
@@ -5964,6 +5986,9 @@ def main():
                 delegation_models=config.delegate_allowed_models,
                 tool_instructions=provider_config.tool_instructions,
                 active_tool_names={getattr(t, "name", "") for t in tools} | set(available_tools),
+                decision_accountability_prompt=(
+                    ACCOUNTABILITY_PROMPT if config.decision_accountability_enabled else None
+                ),
             )
             if _project_context:
                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -6169,6 +6194,11 @@ def main():
                                 tool_instructions=provider_config.tool_instructions,
                                 active_tool_names={getattr(t, "name", "") for t in tools}
                                 | set(available_tools),
+                                decision_accountability_prompt=(
+                                    ACCOUNTABILITY_PROMPT
+                                    if config.decision_accountability_enabled
+                                    else None
+                                ),
                             )
                             if _project_context:
                                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -6269,6 +6299,11 @@ def main():
                                 tool_instructions=provider_config.tool_instructions,
                                 active_tool_names={getattr(t, "name", "") for t in tools}
                                 | set(available_tools),
+                                decision_accountability_prompt=(
+                                    ACCOUNTABILITY_PROMPT
+                                    if config.decision_accountability_enabled
+                                    else None
+                                ),
                             )
                             if _project_context:
                                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -6387,6 +6422,15 @@ def main():
                     elif isinstance(result, str) and result.startswith("deep_think:"):
                         # ── Hybrid /think: gather → analyze → synthesize ──
                         think_task = result.split(":", 1)[1]
+                        # Echo the user's /think command so it stays visible
+                        # during the multi-minute Stage 1/2 run.  Normal prompts
+                        # reach print_user_turn via the main handler, but slash
+                        # commands hit `continue` before that path — so we must
+                        # echo explicitly here.
+                        if console is not None:
+                            from src.ui.turns import print_user_turn
+
+                            print_user_turn(console, user_input)
                         try:
                             from datetime import date as _date
 
@@ -6653,6 +6697,11 @@ def main():
                                 tool_instructions=provider_config.tool_instructions,
                                 active_tool_names={getattr(t, "name", "") for t in tools}
                                 | set(available_tools),
+                                decision_accountability_prompt=(
+                                    ACCOUNTABILITY_PROMPT
+                                    if config.decision_accountability_enabled
+                                    else None
+                                ),
                             )
                             if _project_context:
                                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -6969,6 +7018,9 @@ def main():
                         tool_context_limit_pct=config.tool_context_limit_pct,
                         tier_cache_enabled=config.tier_cache_enabled,
                         checkpoint_store=_session.checkpoint_store,
+                        decision_accountability_enabled=config.decision_accountability_enabled,
+                        decision_accountability_report_uncertainty=config.decision_accountability_report_uncertainty,
+                        decision_accountability_min_confidence=config.decision_accountability_min_confidence,
                     )
                 log.debug(
                     "⏱ run_agent total: %.0fms",
