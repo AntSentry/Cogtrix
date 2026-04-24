@@ -690,6 +690,9 @@ def run_agent(
     tool_context_limit_pct: float = 0.80,
     tier_cache_enabled: bool = True,
     checkpoint_store: Any | None = None,
+    decision_accountability_enabled: bool = False,
+    decision_accountability_report_uncertainty: bool = True,
+    decision_accountability_min_confidence: float = 7.0,
 ) -> str:
     """Run agent using a custom LangGraph StateGraph.
 
@@ -740,6 +743,9 @@ def run_agent(
             tool_context_limit_pct=tool_context_limit_pct,
             tier_cache_enabled=tier_cache_enabled,
             checkpoint_store=checkpoint_store,
+            decision_accountability_enabled=decision_accountability_enabled,
+            decision_accountability_report_uncertainty=decision_accountability_report_uncertainty,
+            decision_accountability_min_confidence=decision_accountability_min_confidence,
         )
 
     _compression_min_age = config.compression_min_age

@@ -1092,7 +1092,7 @@ def classify_think_task(task: str, llm: Any) -> ThinkCategory:
     keyword_matches: list[ThinkCategory] = []
     for cat in THINK_CATEGORIES:
         for kw in cat.keywords:
-            if re.search(r"\b" + re.escape(kw.lower()) + r"\b", task_lower):
+            if re.search(r"\b" + re.escape(kw.lower()) + r"\w*", task_lower):
                 keyword_matches.append(cat)
                 break
     if len(keyword_matches) == 1:

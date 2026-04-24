@@ -308,6 +308,7 @@ def build_system_prompt(
     tool_instructions: str | None = None,
     milestone_instructions: str | None = None,
     active_tool_names: set[str] | None = None,
+    decision_accountability_prompt: str | None = None,
 ) -> str:
     """
     Build a complete system prompt with mode-specific additions.
@@ -333,6 +334,10 @@ def build_system_prompt(
             (``delegate_task`` or ``delegate_parallel``) is present.
             When ``None``, the table is included whenever *models* is
             non-empty (backward-compatible default).
+        decision_accountability_prompt: Optional decision accountability block
+            (``ACCOUNTABILITY_PROMPT`` from ``reflection_delegate.py``).
+            Injected last when ``config.decision_accountability["enabled"]``
+            is True (M2 integration point — ADR-0052).
 
     Returns:
         Combined system prompt
@@ -368,6 +373,9 @@ def build_system_prompt(
 
     if milestone_instructions:
         parts.append(milestone_instructions)
+
+    if decision_accountability_prompt:
+        parts.append(decision_accountability_prompt)
 
     return "\n\n".join(parts)
 

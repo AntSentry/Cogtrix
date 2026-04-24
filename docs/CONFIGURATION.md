@@ -9,6 +9,7 @@ This page covers every way to configure Cogtrix — from the simplest environmen
   - [Providers Section](#providers-section)
   - [Models Section](#models-section)
   - [Research Delegate Section](#research-delegate-section)
+  - [Decision Accountability](#decision-accountability)
   - [Prompt Optimizer](#prompt-optimizer)
   - [Context Compression](#context-compression)
   - [MCP Servers](#mcp-servers)
@@ -338,6 +339,48 @@ research_delegate:
 - Set `enabled: false` if you don't use web research with deep thinking, or if you want to save LLM calls on a metered API.
 - Increase `cap_ratio` toward `0.95` if the delegate's output is being truncated and you have a large context window.
 - Increase `timeout` if the delegate is timing out on slow models or large pages.
+
+### Decision Accountability
+
+Decision accountability adds an explicit self-debate layer to the agent's reasoning. When enabled, the agent is instructed to produce a structured plan with assumptions and evidence, then generate a counter-plan ("why this might be wrong") before acting. Responses where the adjusted confidence falls below the threshold receive an uncertainty note so you can review before proceeding.
+
+**Off by default** — this feature is opt-in. Enable it for high-stakes autonomous work (code changes, shell commands, API calls) where traceable reasoning matters.
+
+```yaml
+decision_accountability:
+  enabled: true
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `enabled` | bool | `false` | Enable the self-debate prompt and response parsing. Off by default — opt in when you need traceable reasoning. |
+| `min_confidence_threshold` | float | `7.0` | Adjusted confidence (0–10) below which the agent appends an uncertainty note. Adjusted confidence = base confidence − 1.0 per identified critical flaw. |
+| `require_counter_plan` | bool | `true` | When true, the accountability prompt instructs the agent to always produce a counter-plan before acting. |
+| `report_uncertainty` | bool | `true` | When true, responses where adjusted confidence falls below the threshold receive a visible `⚠️ Decision accountability:` note. |
+
+**How it works:**
+
+1. When `enabled: true`, Cogtrix appends the accountability block to the system prompt at session start. The block instructs the agent to structure each action plan using named delimiters (`---PLAN---`, `---ASSUMPTIONS---`, `---EVIDENCE---`, `---CONFIDENCE---`, `---COUNTER-PLAN---`, `---FLAWS---`).
+2. After every model response, Cogtrix parses this structure from the response text.
+3. The confidence score is adjusted: each identified critical flaw reduces it by 1.0.
+4. When the adjusted confidence falls below `min_confidence_threshold` and `report_uncertainty: true`, a note is appended to the response:
+
+```
+⚠️ Decision accountability: confidence 5.0/10 with 2 critical flaw(s): Missing validation;
+No rollback path. Adjusted confidence 3.0/10 is below threshold 7.0. Proceeding with caution.
+```
+
+5. The full structured output (plan, assumptions, evidence, counter-plan, flaws, confidence) is logged at INFO level under `decision_accountability:` for auditing.
+
+**Interaction with `/think`:**
+
+Decision accountability and Deep Think (`/think`) are independent features. Deep Think explores multiple solution branches in parallel. Decision accountability adds a plan/counter-plan layer to every agent action turn. Both can be active at the same time.
+
+**When to use:**
+
+- Enable for agents running autonomously on sensitive tasks (file edits, git operations, deployments).
+- Keep disabled for conversational sessions, simple lookups, or when using fast/small models where the extra prompt tokens would hurt performance.
+- The additional ~600 tokens in the system prompt add roughly 0.2–0.5s to TTFT depending on provider; no extra LLM calls are made (the agent reasons within its own response).
 
 ### Prompt Optimizer
 
@@ -1412,6 +1455,14 @@ research_delegate:
   cap_ratio: 0.85
   timeout: 300
 
+# ─── Decision Accountability ────────────────────────────────────
+# Off by default. Enable for high-stakes autonomous work.
+decision_accountability:
+  enabled: false
+  min_confidence_threshold: 7.0
+  require_counter_plan: true
+  report_uncertainty: true
+
 # ─── Prompt Optimizer ────────────────────────────────────────────
 prompt_optimizer: true
 
@@ -1593,6 +1644,13 @@ mcp_servers:
     "timeout": 300
   },
 
+  "decision_accountability": {
+    "enabled": false,
+    "min_confidence_threshold": 7.0,
+    "require_counter_plan": true,
+    "report_uncertainty": true
+  },
+
   "prompt_optimizer": true,
 
   "context_compression": {
@@ -1699,6 +1757,19 @@ models:
 |-----|-----|
 | `--provider ollama` | `--model <alias>` |
 | `-p ollama` | `-m <alias>` |
+
+### New feature: Decision Accountability (ADR-0052)
+
+**No migration required.** The feature is opt-in (`enabled: false` by default) and adds no breaking changes to existing configuration.
+
+To enable, add the following to your `.cogtrix.yaml`:
+
+```yaml
+decision_accountability:
+  enabled: true
+```
+
+If you have an existing config that previously contained a `decision_accountability` key with a dict value (from a pre-release build that used a different schema), replace it with the scalar fields shown above. The old dict form is no longer read by the parser.
 
 ---
 

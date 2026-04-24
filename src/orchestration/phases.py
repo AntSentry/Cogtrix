@@ -768,7 +768,7 @@ def run_research_delegate(
             source_tracker.add_source(
                 source_id=f"source_{idx}",
                 url=url,
-                content=response_text,  # Simplified - in practice would track per-URL content
+                content="",  # Domain-based origin only; per-URL content not available here
             )
         diversity_score = source_tracker.diversity_score()
         dominant_ratio = source_tracker.dominant_origin_ratio()

@@ -47,3 +47,7 @@ class AgentRunConfig:
     bound_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
     compression_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
     checkpoint_store: Any | None = None  # CheckpointStore for checkpoint tool
+    # ADR-0052 — decision accountability feature flags (populated from app Config)
+    decision_accountability_enabled: bool = False
+    decision_accountability_report_uncertainty: bool = True
+    decision_accountability_min_confidence: float = 7.0

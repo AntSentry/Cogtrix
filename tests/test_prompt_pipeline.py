@@ -517,6 +517,16 @@ class TestClassifyThinkTask:
         assert result.name == "database"
         assert llm.call_count == 0
 
+    def test_morphological_variants_match_keyword_root(self) -> None:
+        # Prefix-match: keyword "refactor" must match "refactoring", "refactored".
+        # Regression for the word-boundary fix that broke morphological variants.
+        llm = _FakeLLM("should not be called")
+        result = classify_think_task("I need help refactoring this module", llm)
+        assert (
+            result.name == "code_analysis"
+        ), "keyword 'refactor' must match 'refactoring' via prefix match"
+        assert llm.call_count == 0
+
     def test_no_keyword_uses_llm(self) -> None:
         llm = _FakeLLM("research")
         result = classify_think_task("what is the most efficient cache eviction policy", llm)

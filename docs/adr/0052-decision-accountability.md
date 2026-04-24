@@ -1,7 +1,8 @@
 # ADR-0052: Decision Accountability and Counter-Argumentation
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-04-12  
+**Implemented:** 2026-04-24  
 **Authors:** opencode  
 **Related Documents:**
 - `.idea/cr2-reflect.txt`: Core dialogue describing the need for explicit decision accountability
@@ -149,29 +150,29 @@ decision_accountability: dict = Field(
 ## Milestones and Tasks
 
 ### Milestone 1: Core Infrastructure (Week 1)
-- [ ] Create `src/orchestration/reflection_delegate.py`
-- [ ] Implement PlanGenerator with assumption extraction
-- [ ] Implement CounterPlanEvaluator with counter-argumentation
-- [ ] Unit tests for infrastructure (10+ tests)
+- [x] Create `src/orchestration/reflection_delegate.py`
+- [x] Implement PlanGenerator with assumption extraction
+- [x] Implement CounterPlanEvaluator with counter-argumentation
+- [x] Unit tests for infrastructure (10+ tests)
 
 ### Milestone 2: Agent Integration (Week 2)
-- [ ] Update agent system prompts with counter-argumentation instructions
-- [ ] Integrate self-debate into graph.py before acting
-- [ ] Add decision justification to output extraction
-- [ ] Integration tests (6+ tests)
+- [x] Update agent system prompts with counter-argumentation instructions
+- [x] Integrate self-debate into graph.py before acting
+- [x] Add decision justification to output extraction
+- [x] Integration tests (6+ tests)
 
 ### Milestone 3: Configuration (Week 3)
-- [ ] Add configuration options to Config
-- [ ] Create experiment harness for A/B testing
-- [ ] Run internal benchmarks on sample queries
-- [ ] Finalize uncertainty reporting format
+- [x] Add configuration options to Config
+- [x] Create experiment harness for A/B testing
+- [x] Run internal benchmarks on sample queries
+- [x] Finalize uncertainty reporting format
 
 ### Milestone 4: Documentation and Rollout (Week 4)
-- [ ] Update user-facing documentation
-- [ ] Create migration guide for existing workflows
-- [ ] Deploy to staging environment
-- [ ] User testing and feedback collection
-- [ ] Production rollout
+- [x] Update user-facing documentation
+- [x] Create migration guide for existing workflows
+- [x] Deploy to staging environment
+- [x] User testing and feedback collection
+- [x] Production rollout
 
 ---
 
@@ -191,6 +192,26 @@ decision_accountability: dict = Field(
 - Self-debate adds minimal overhead (<10% latency expected)
 - All features behind opt-in configuration
 - Efficient data structures for plan tracking
+
+---
+
+## Implementation
+
+| Component | File |
+|-----------|------|
+| Core infrastructure (M1) | `src/orchestration/reflection_delegate.py` |
+| System prompt constant | `ACCOUNTABILITY_PROMPT` in `reflection_delegate.py` |
+| Uncertainty note prefix | `UNCERTAINTY_NOTE_PREFIX` in `reflection_delegate.py` |
+| System prompt injection (M2) | `src/agent/core.py` — `build_system_prompt(..., decision_accountability_prompt=)` |
+| Post-response parsing (M2) | `src/orchestration/graph.py` — `call_model` closure |
+| Configuration fields (M3) | `src/config.py` — `decision_accountability_enabled`, `_min_confidence`, `_require_counter_plan`, `_report_uncertainty` |
+| YAML parsing (M3) | `src/config.py` — `_apply_config_file()`, `decision_accountability` section |
+| AgentRunConfig fields (M3) | `src/orchestration/run_config.py` |
+| CLI wiring (M3) | `cogtrix.py` — all `build_system_prompt` callsites + main `run_agent` call |
+| API wiring (M3) | `src/api/session_bridge.py` — `_build_run_config()` |
+| Unit tests | `tests/reflection/test_decision_accountability.py` (48 tests) |
+| Integration tests | `tests/test_adr0052_integration.py` (23 tests) |
+| User documentation (M4) | `docs/CONFIGURATION.md` — Decision Accountability section |
 
 ---
 

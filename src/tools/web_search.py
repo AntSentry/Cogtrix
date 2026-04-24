@@ -97,6 +97,8 @@ def extract_domain(url: str) -> str:
     """
     try:
         parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return "unknown"
         domain = parsed.netloc
         # Remove www. prefix for consistency
         if domain.startswith("www."):

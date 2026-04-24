@@ -9,9 +9,10 @@ trap.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, TypedDict
-from urllib.parse import urlparse
+
+from src.tools.web_search import extract_domain
 
 
 class SourceSnapshot(TypedDict):
@@ -47,7 +48,7 @@ class SourceTracker:
             url: The URL of the source
             content: The content extracted from the source
         """
-        domain = self._extract_domain(url)
+        domain = extract_domain(url)
         origin = self._infer_origin(content, url)
 
         self.sources.append(
@@ -81,14 +82,13 @@ class SourceTracker:
         Returns:
             Diversity score between 0.0 and 1.0
         """
-        unique_domains = len([d for d in self.domains if len(self.domains[d]) >= 1])
-        total_sources = sum(len(s) for s in self.domains.values())
+        total_sources = len(self.sources)
 
         # Empty tracker = perfect diversity (1.0)
         if total_sources == 0:
             return 1.0
 
-        return min(1.0, unique_domains / total_sources)
+        return len(self.domains) / total_sources
 
     def dominant_origin_ratio(self) -> float:
         """Calculate ratio of dominant origin to total sources.
@@ -140,25 +140,6 @@ class SourceTracker:
         source_ids = self.domains.get(domain, [])
         return [s for s in self.sources if s["source_id"] in source_ids]
 
-    def _extract_domain(self, url: str) -> str:
-        """Extract domain from URL.
-
-        Args:
-            url: The URL to extract domain from
-
-        Returns:
-            Domain name without www. prefix, or "unknown" if extraction fails
-        """
-        try:
-            parsed = urlparse(url)
-            domain = parsed.netloc
-            # Remove www. prefix for consistency
-            if domain.startswith("www."):
-                domain = domain[4:]
-            return domain
-        except Exception:
-            return "unknown"
-
     def _infer_origin(self, content: str, url: str) -> str:
         """Infer the origin/publication type from content and URL.
 
@@ -170,7 +151,7 @@ class SourceTracker:
             Inferred origin (e.g., "github", "wikipedia", "academic", "news_agency")
         """
         # Try to extract publication name from URL
-        domain = self._extract_domain(url)
+        domain = extract_domain(url)
 
         # Common patterns for origin identification
         if "wikipedia.org" in domain:
@@ -195,7 +176,7 @@ class SourceTracker:
         Returns:
             ISO formatted timestamp string
         """
-        return datetime.utcnow().isoformat()
+        return datetime.now(UTC).isoformat()
 
     def get_statistics(self) -> dict[str, Any]:
         """Get statistics about tracked sources.

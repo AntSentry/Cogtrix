@@ -1,34 +1,76 @@
 """Decision accountability and counter-argumentation for Cogtrix.
 
-This module implements explicit decision accountability and counter-argumentation
-for Cogtrix. It helps identify when the system is confidently wrong while having
-full capability to act, preventing silent failures and ensuring traceable reasoning.
+ADR-0052 Milestone 1: LLM-driven plan generation, counter-plan evaluation,
+and decision justification parsing.
 
-Core Components:
-- PlanGenerator: Generate plans with explicit assumptions and evidence
-- CounterPlanEvaluator: Generate counter-plans ("why this might be wrong")
-- Decision Justification Layer: Compare plan vs counter-plan, report uncertainty
+Milestone 2 integration points (graph.py):
+- Pass session ``llm`` to ``PlanGenerator`` and ``CounterPlanEvaluator``.
+- Call ``extract_decision_justification`` on agent responses to log structured output.
+- Inject ``ACCOUNTABILITY_PROMPT`` via ``build_system_prompt(...,
+  decision_accountability_prompt=ACCOUNTABILITY_PROMPT)`` when
+  ``config.decision_accountability["enabled"]`` is True.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, TypedDict
+
+from src.logging_config import get_logger
+
+log = get_logger()
+
+# ── System-prompt block — injected by M2 when the feature is enabled ──────────
+
+ACCOUNTABILITY_PROMPT = """\
+## Decision Accountability
+
+Before taking any action, structure your reasoning explicitly:
+
+---PLAN---
+<step-by-step approach to accomplish the task>
+---ASSUMPTIONS---
+- <assumption 1>
+- <assumption 2>
+---EVIDENCE---
+- <evidence supporting this plan>
+---CONFIDENCE---
+<number 0.0–10.0>
+---END---
+
+Then generate a counter-plan:
+
+---COUNTER-PLAN---
+<alternative approach or why the plan might be wrong>
+---FLAWS---
+- <specific flaw that could cause failure>
+---END---
+
+Proceed only when adjusted confidence (base confidence − 1.0 per critical flaw) ≥ 7.0.
+When it falls below 7.0, report uncertainty and suggest revisions instead of acting."""
+
+# Prefix used by graph.py when appending the uncertainty note to an agent response.
+# Parsers and API consumers can detect accountability warnings by this prefix.
+UNCERTAINTY_NOTE_PREFIX = "⚠️ Decision accountability:"
+
+
+# ── TypedDicts ────────────────────────────────────────────────────────────────
 
 
 class PlanSnapshot(TypedDict):
-    """Snapshot of a generated plan with assumptions and evidence."""
+    """Snapshot of a generated plan with assumptions, evidence, and confidence."""
 
     plan: str
     assumptions: list[str]
     evidence: list[str]
-    confidence: float  # 0-10 scale
+    confidence: float  # 0–10 scale
     timestamp: str
 
 
 class DecisionJustification(TypedDict):
-    """Decision justification with plan, counter-plan, and confidence."""
+    """Full decision justification: plan, counter-plan, flaws, and proceed gate."""
 
     plan: PlanSnapshot
     counter_plan: str
@@ -38,108 +80,198 @@ class DecisionJustification(TypedDict):
     timestamp: str
 
 
+# ── Internal helpers ──────────────────────────────────────────────────────────
+
+
+def _call_llm(llm: Any, prompt: str) -> str:
+    """Invoke *llm* with a single human message; return text content.
+
+    Returns an empty string on any failure — callers must handle fallback.
+    """
+    from langchain_core.messages import HumanMessage
+
+    try:
+        result = llm.invoke([HumanMessage(content=prompt)])
+        content = result.content
+        if isinstance(content, list):
+            content = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in content)
+        return str(content) if content else ""
+    except Exception as exc:  # noqa: BLE001
+        log.warning("reflection_delegate LLM call failed: %s", exc)
+        return ""
+
+
+def _extract_section(text: str, start_marker: str, end_marker: str) -> str:
+    """Return the text between *start_marker* and *end_marker*, stripped."""
+    start = text.find(start_marker)
+    if start == -1:
+        return ""
+    start += len(start_marker)
+    end = text.find(end_marker, start)
+    return text[start : end if end != -1 else None].strip()
+
+
+def _parse_bullet_list(text: str) -> list[str]:
+    """Parse lines starting with '- ' or '* ' into a clean list."""
+    items = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(("- ", "* ")):
+            item = line[2:].strip()
+            if item:
+                items.append(item)
+    return items
+
+
+_NO_FLAWS_PHRASES = frozenset(
+    [
+        # Short base phrases (as standalone items)
+        "no critical flaws",
+        "no major flaws",
+        "no significant flaws",
+        "no flaws",
+        "sound plan",
+        "plan is sound",
+        # Full-phrase variants the LLM commonly emits
+        "no critical flaws identified",
+        "no critical flaws found",
+        "no flaws identified",
+        "no flaws found",
+        "no major flaws identified",
+        "no significant flaws identified",
+        "the plan is sound",
+        "no issues identified",
+        "no issues found",
+    ]
+)
+
+
+def _filter_non_flaws(flaws: list[str]) -> list[str]:
+    """Drop 'no flaws' placeholder entries produced by well-behaved LLMs.
+
+    Uses normalized exact match (lowercase, trailing punctuation stripped)
+    so that a real flaw like "Plan is sound only for trivial inputs — fails on
+    edge cases" is not dropped even though it contains "plan is sound".
+    """
+    result = []
+    for f in flaws:
+        # Normalize: lowercase and strip trailing punctuation
+        f_normalized = f.lower().strip().rstrip(".,;!?")
+        if f_normalized not in _NO_FLAWS_PHRASES:
+            result.append(f)
+    return result
+
+
+# ── Core classes ──────────────────────────────────────────────────────────────
+
+
 @dataclass
 class PlanGenerator:
-    """Generate plans with explicit assumptions and evidence."""
+    """Generate plans with explicit assumptions and evidence using the session LLM.
+
+    Args:
+        llm: The session LLM (passed from build_agent_graph closure in M2).
+    """
+
+    llm: Any
 
     def generate_plan(self, task: str, context: str = "") -> PlanSnapshot:
-        """Generate a plan with explicit assumptions and evidence.
+        """Generate a plan by calling the LLM with a structured prompt.
 
-        Args:
-            task: The task to accomplish
-            context: Additional context for the task
-
-        Returns:
-            PlanSnapshot with plan, assumptions, evidence, and confidence
+        Parses the delimited response for plan text, assumptions, evidence, and
+        confidence.  Falls back to a minimal plan when the LLM response cannot
+        be parsed.
         """
-        # For now, return a placeholder plan
-        # In production, this would call the LLM to generate the plan
-
-        return PlanSnapshot(
-            plan="Placeholder plan for task: " + task,
-            assumptions=["Assumption 1", "Assumption 2"],
-            evidence=["Evidence 1", "Evidence 2"],
-            confidence=7.0,  # Default confidence
-            timestamp=self._current_timestamp(),
+        prompt = (
+            "You are an analytical planner. Generate a structured plan for the task below.\n\n"
+            f"## Task\n\n{task}\n"
+        )
+        if context:
+            prompt += f"\n## Context\n\n{context}\n"
+        prompt += (
+            "\n## Response Format\n\n"
+            "Use EXACTLY this format — no extra sections:\n\n"
+            "---PLAN---\n"
+            "<step-by-step approach>\n"
+            "---ASSUMPTIONS---\n"
+            "- <assumption 1>\n"
+            "---EVIDENCE---\n"
+            "- <supporting evidence>\n"
+            "---CONFIDENCE---\n"
+            "<number 0.0–10.0>\n"
+            "---END---\n\n"
+            "Confidence: 10=certain, 7+=proceed, <7=uncertain, <5=needs revision. "
+            "Only include what you genuinely know."
         )
 
-    def _extract_assumptions(self, plan: str) -> list[str]:
-        """Extract assumptions from plan.
+        raw = _call_llm(self.llm, prompt)
+        log.debug("reflection_delegate generate_plan raw=%d chars", len(raw))
 
-        Args:
-            plan: The plan to analyze
+        plan_text = _extract_section(raw, "---PLAN---", "---ASSUMPTIONS---")
+        assumptions_text = _extract_section(raw, "---ASSUMPTIONS---", "---EVIDENCE---")
+        evidence_text = _extract_section(raw, "---EVIDENCE---", "---CONFIDENCE---")
+        confidence_text = _extract_section(raw, "---CONFIDENCE---", "---END---")
 
-        Returns:
-            List of extracted assumptions
-        """
-        # For now, return placeholder assumptions
-        # In production, this would use LLM or NLP to extract assumptions
-        return ["Assumption 1", "Assumption 2"]
+        assumptions = _parse_bullet_list(assumptions_text) or ["No explicit assumptions identified"]
+        evidence = _parse_bullet_list(evidence_text) or ["No explicit evidence cited"]
 
-    def _extract_evidence(self, plan: str, context: str) -> list[str]:
-        """Extract evidence supporting the plan.
+        # Heuristic baseline, overridden by the LLM's self-assessed confidence when valid
+        confidence = self._calculate_confidence(plan_text or task, assumptions, evidence)
+        try:
+            m = re.search(r"\d+(?:\.\d+)?", confidence_text or "")
+            if m:
+                llm_conf = float(m.group())
+                if 0.0 <= llm_conf <= 10.0:
+                    confidence = llm_conf
+        except ValueError:
+            pass
 
-        Args:
-            plan: The plan to analyze
-            context: Additional context for the task
-
-        Returns:
-            List of extracted evidence
-        """
-        # For now, return placeholder evidence
-        # In production, this would use LLM or NLP to extract evidence
-        return ["Evidence 1", "Evidence 2"]
+        return PlanSnapshot(
+            plan=plan_text or f"Plan for: {task}",
+            assumptions=assumptions,
+            evidence=evidence,
+            confidence=confidence,
+            timestamp=self._current_timestamp(),
+        )
 
     def _calculate_confidence(
         self, plan: str, assumptions: list[str], evidence: list[str]
     ) -> float:
-        """Calculate confidence in the plan based on assumptions and evidence.
-
-        Args:
-            plan: The plan to evaluate
-            assumptions: List of assumptions in the plan
-            evidence: List of evidence supporting the plan
-
-        Returns:
-            Confidence score between 0 and 10
-        """
-        # Simple heuristic: more evidence = higher confidence
-        base_confidence = 5.0
+        """Heuristic: more evidence raises confidence, more assumptions lower it."""
+        base = 5.0
         evidence_bonus = min(5.0, len(evidence) * 0.5)
         assumption_penalty = len(assumptions) * 0.3
-
-        return max(0.0, min(10.0, base_confidence + evidence_bonus - assumption_penalty))
+        return max(0.0, min(10.0, base + evidence_bonus - assumption_penalty))
 
     def _current_timestamp(self) -> str:
-        """Get current timestamp in ISO format.
-
-        Returns:
-            ISO formatted timestamp string
-        """
-        return datetime.utcnow().isoformat()
+        return datetime.now(UTC).isoformat()
 
 
 @dataclass
 class CounterPlanEvaluator:
-    """Evaluate plans by generating counter-arguments."""
+    """Evaluate plans by generating LLM-driven counter-arguments.
+
+    Args:
+        llm: The session LLM (passed from build_agent_graph closure in M2).
+    """
+
+    llm: Any
 
     def evaluate_plan(self, plan: PlanSnapshot, task: str) -> DecisionJustification:
-        """Generate counter-plan and evaluate original plan.
-
-        Args:
-            plan: The plan to evaluate
-            task: The task description
-
-        Returns:
-            DecisionJustification with counter-plan, flaws, and should_proceed decision
-        """
-        counter_plan = self._generate_counter_plan(plan, task)
-        flaws = self._identify_flaws(plan, counter_plan)
+        """Generate a counter-plan, identify flaws, and decide whether to proceed."""
+        counter_plan_raw = self._generate_counter_plan(plan, task)
+        flaws = self._identify_flaws(plan, counter_plan_raw)
         confidence_adjustment = self._calculate_confidence_adjustment(flaws)
+
+        # Extract readable counter-plan text (strip delimiters for storage)
+        counter_plan_text = (
+            _extract_section(counter_plan_raw, "---COUNTER-PLAN---", "---FLAWS---")
+            or counter_plan_raw
+        )
 
         return DecisionJustification(
             plan=plan,
-            counter_plan=counter_plan,
+            counter_plan=counter_plan_text,
             flaws=flaws,
             confidence_adjustment=confidence_adjustment,
             should_proceed=self._should_proceed(confidence_adjustment, plan["confidence"]),
@@ -147,105 +279,98 @@ class CounterPlanEvaluator:
         )
 
     def _generate_counter_plan(self, plan: PlanSnapshot, task: str) -> str:
-        """Generate counter-plan asking "why this might be wrong".
-
-        Args:
-            plan: The plan to challenge
-            task: The task description
-
-        Returns:
-            Counter-plan as a string
-        """
-        # For now, return placeholder counter-plan
-        # In production, this would call the LLM to generate counter-plan
-
-        return (
-            f"Counter-plan for: {plan['plan']}\n\n"
-            f"Potential issues:\n"
-            f"- {plan['assumptions'][0] if plan['assumptions'] else 'Unknown assumption'} may not hold\n"
-            f"- Alternative approach not considered"
+        """Call the LLM to produce a counter-plan that challenges the original."""
+        assumptions_str = "\n".join(f"- {a}" for a in plan["assumptions"])
+        prompt = (
+            "You are a critical reviewer. Find weaknesses in the plan below.\n\n"
+            f"## Task\n\n{task}\n\n"
+            f"## Plan to Critique\n\n{plan['plan']}\n\n"
+            f"## Plan Assumptions\n\n{assumptions_str}\n\n"
+            "## Response Format\n\n"
+            "Use EXACTLY this format:\n\n"
+            "---COUNTER-PLAN---\n"
+            "<alternative approach or critique>\n"
+            "---FLAWS---\n"
+            "- <specific flaw that could cause failure>\n"
+            "---END---\n\n"
+            "Be specific. If the plan is sound, write 'No critical flaws identified' "
+            "under ---FLAWS--- (on its own line, as a bullet)."
         )
+        raw = _call_llm(self.llm, prompt)
+        return raw or f"Counter-plan unavailable for: {plan['plan'][:80]}"
 
     def _identify_flaws(self, plan: PlanSnapshot, counter_plan: str) -> list[str]:
-        """Identify flaws in the original plan from counter-plan.
-
-        Args:
-            plan: The original plan
-            counter_plan: The counter-plan
-
-        Returns:
-            List of identified flaws
-        """
-        # For now, return placeholder flaws
-        # In production, this would use LLM or NLP to extract flaws
-
-        flaws = []
-
-        if not plan.get("evidence") or len(plan.get("evidence", [])) == 0:
-            flaws.append("No evidence provided for plan")
-
-        if plan.get("confidence", 10) < 7.0:
-            flaws.append("Low confidence in plan (< 7.0)")
-
-        if "Potential issues" in counter_plan:
-            flaws.append("Counter-plan identified potential issues")
-
-        return flaws
+        """Parse the counter-plan response for a bullet list of flaws."""
+        flaws_text = _extract_section(counter_plan, "---FLAWS---", "---END---")
+        raw_flaws = (
+            _parse_bullet_list(flaws_text) if flaws_text else _parse_bullet_list(counter_plan)
+        )
+        return _filter_non_flaws(raw_flaws)
 
     def _calculate_confidence_adjustment(self, flaws: list[str]) -> float:
-        """Calculate confidence adjustment based on flaws.
-
-        Args:
-            flaws: List of identified flaws
-
-        Returns:
-            Confidence adjustment (negative for flaws, 0 if no flaws)
-        """
-        if not flaws:
-            return 0.0
-
-        # Each flaw reduces confidence by 1.0
-        return -len(flaws) * 1.0
+        """Each identified flaw reduces confidence by 1.0."""
+        return -float(len(flaws))
 
     def _should_proceed(self, confidence_adjustment: float, original_confidence: float) -> bool:
-        """Determine if plan should proceed based on confidence.
-
-        Args:
-            confidence_adjustment: The confidence adjustment from flaws
-            original_confidence: The original confidence score
-
-        Returns:
-            True if plan should proceed, False otherwise
-        """
-        adjusted_confidence = original_confidence + confidence_adjustment
-        return adjusted_confidence >= 7.0  # Minimum confidence threshold
+        """Proceed when adjusted confidence meets the minimum threshold (7.0)."""
+        return original_confidence + confidence_adjustment >= 7.0
 
     def _current_timestamp(self) -> str:
-        """Get current timestamp in ISO format.
-
-        Returns:
-            ISO formatted timestamp string
-        """
-        return datetime.utcnow().isoformat()
+        return datetime.now(UTC).isoformat()
 
 
-def extract_decision_justification(agent_response: str) -> dict[str, Any]:
-    """Extract decision justification from agent response.
+# ── Output parser for M2 graph.py integration ─────────────────────────────────
 
-    Args:
-        agent_response: The agent's response string
+
+def extract_decision_justification(agent_response: str) -> dict[str, Any] | None:
+    """Parse structured decision accountability output from an agent response.
+
+    Called by M2 (graph.py) after receiving an agent response to extract and
+    log the structured plan/counter-plan/flaws when the agent followed the
+    ACCOUNTABILITY_PROMPT format.
 
     Returns:
-        Dictionary with decision justification components
+        Dict with plan/assumptions/evidence/counter_plan/flaws/confidence/
+        confidence_adjustment/should_proceed, or ``None`` when the response
+        does not contain the expected structure.
     """
-    # For now, return placeholder
-    # In production, this would parse the agent response for decision components
+    if "---PLAN---" not in agent_response:
+        return None
 
+    plan_text = _extract_section(agent_response, "---PLAN---", "---ASSUMPTIONS---")
+    if not plan_text:
+        return None
+
+    assumptions = _parse_bullet_list(
+        _extract_section(agent_response, "---ASSUMPTIONS---", "---EVIDENCE---")
+    )
+    evidence = _parse_bullet_list(
+        _extract_section(agent_response, "---EVIDENCE---", "---CONFIDENCE---")
+    )
+    confidence_text = _extract_section(agent_response, "---CONFIDENCE---", "---END---")
+    counter_plan = _extract_section(agent_response, "---COUNTER-PLAN---", "---FLAWS---")
+    flaws = _filter_non_flaws(
+        _parse_bullet_list(_extract_section(agent_response, "---FLAWS---", "---END---"))
+    )
+
+    confidence = 7.0
+    try:
+        m = re.search(r"[\d.]+", confidence_text or "")
+        if m:
+            parsed = float(m.group())
+            if 0.0 <= parsed <= 10.0:
+                confidence = parsed
+    except ValueError:
+        pass
+
+    confidence_adjustment = -float(len(flaws))
     return {
-        "plan": "Placeholder plan",
-        "assumptions": ["Placeholder assumption"],
-        "counter_plan": "Placeholder counter-plan",
-        "flaws": [],
-        "confidence": 7.0,
-        "should_proceed": True,
+        "plan": plan_text,
+        "assumptions": assumptions,
+        "evidence": evidence,
+        "counter_plan": counter_plan,
+        "flaws": flaws,
+        "confidence": confidence,
+        "confidence_adjustment": confidence_adjustment,
+        "should_proceed": (confidence + confidence_adjustment) >= 7.0,
     }

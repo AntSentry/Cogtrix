@@ -377,22 +377,17 @@ class Config:
     overconfidence in claims supported only by sources from a single origin.
     """
 
-    # Decision accountability settings (M6.2)
-    decision_accountability: dict = field(
-        default_factory=lambda: {
-            "enabled": True,
-            "min_confidence_threshold": 7.0,
-            "require_counter_plan": True,
-            "report_uncertainty": True,
-        }
-    )
-    """Decision accountability and counter-argumentation settings.
-
-    Controls decision accountability and counter-argumentation for autonomous execution.
-    Helps identify when the system is confidently wrong while having full capability to act,
-    preventing silent failures and ensuring traceable reasoning.
-    """
-
+    # Decision accountability settings (ADR-0052 M2/M3)
+    decision_accountability_enabled: bool = False
+    """Inject the self-debate prompt and parse structured output (ADR-0052).
+    Off by default — opt in via decision_accountability.enabled in .cogtrix.yaml."""
+    decision_accountability_min_confidence: float = 7.0
+    """Minimum adjusted confidence (0–10) to proceed; below this the agent appends
+    an uncertainty note when decision_accountability_report_uncertainty is True."""
+    decision_accountability_require_counter_plan: bool = True
+    """When True, the accountability prompt requires a counter-plan before acting."""
+    decision_accountability_report_uncertainty: bool = True
+    """When True, append an uncertainty note to responses where should_proceed is False."""
 
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading
@@ -1260,6 +1255,30 @@ def _apply_config_file(config: Config, path: Path) -> None:
                 config.research_delegate_auto_threshold = fval
             elif fval is not None:
                 _log.warning("research_delegate.auto_threshold must be in (0, 1], using default")
+
+    # ── Decision accountability (ADR-0052) ────────────────────────
+    da_data = data.get("decision_accountability", {}) or {}
+    if da_data:
+        if "enabled" in da_data:
+            config.decision_accountability_enabled = bool(da_data["enabled"])
+        if "min_confidence_threshold" in da_data:
+            fval = _safe_float(
+                da_data["min_confidence_threshold"],
+                "decision_accountability.min_confidence_threshold",
+            )
+            if fval is not None and 0.0 <= fval <= 10.0:
+                config.decision_accountability_min_confidence = fval
+            elif fval is not None:
+                _log.warning(
+                    "decision_accountability.min_confidence_threshold must be in [0, 10], "
+                    "using default"
+                )
+        if "require_counter_plan" in da_data:
+            config.decision_accountability_require_counter_plan = bool(
+                da_data["require_counter_plan"]
+            )
+        if "report_uncertainty" in da_data:
+            config.decision_accountability_report_uncertainty = bool(da_data["report_uncertainty"])
 
     # ── Audit log ─────────────────────────────────────────────────
     audit_data = data.get("audit_log", {}) or {}
