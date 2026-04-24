@@ -112,7 +112,7 @@ lxml==6.1.0
     # via ddgs
 markdown-it-py==4.0.0
     # via rich
-marshmallow==3.26.2
+marshmallow==4.3.0
     # via dataclasses-json
 mdurl==0.1.2
     # via markdown-it-py
