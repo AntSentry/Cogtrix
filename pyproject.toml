@@ -42,7 +42,7 @@ dependencies = [
     # Tools Dependencies
     "python-dateutil~=2.9.0",   # datetime_tool.py
     "pytz~=2026.1",             # datetime_tool.py (calendar-versioned)
-    "ddgs~=9.12.0",             # web_search.py
+    "ddgs~=9.14.1",             # web_search.py
     "croniter~=6.0",             # cron_tools.py
     "pluggy~=1.6",               # src/plugins/ — tool plugin system
     "prompt-toolkit>=3.0",       # pinned prompt input session
