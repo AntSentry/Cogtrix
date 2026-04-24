@@ -397,6 +397,12 @@ class Config:
     task_ownership_ambiguous_action: str = "ask"
     """How to handle AMBIGUOUS ownership. Values: 'ask' | 'inform' | 'execute'."""
 
+    # ── Pre-action confirmation gate ─────────────────────────────────────────
+    pre_action_confirmation_enabled: bool = False
+    """When True, inject the pre-action confirmation prompt so the agent asks
+    for consent before irreversible operations. Off by default — opt in via
+    pre_action_confirmation.enabled in .cogtrix.yaml."""
+
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading
     # from the consolidated ``services`` dict.
@@ -1305,6 +1311,12 @@ def _apply_config_file(config: Config, path: Path) -> None:
                     " got %r, using default 'ask'",
                     _toc_val,
                 )
+
+    # ── Pre-action confirmation gate ──────────────────────────────────────────
+    pac_data = data.get("pre_action_confirmation", {}) or {}
+    if pac_data:
+        if "enabled" in pac_data:
+            config.pre_action_confirmation_enabled = bool(pac_data["enabled"])
 
     # ── Audit log ─────────────────────────────────────────────────
     audit_data = data.get("audit_log", {}) or {}

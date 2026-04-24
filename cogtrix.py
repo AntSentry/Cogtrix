@@ -102,7 +102,10 @@ from src.orchestration.phases import (  # noqa: F401
     was_deep_think_called,
     was_delegation_called,
 )
-from src.orchestration.reflection_delegate import ACCOUNTABILITY_PROMPT
+from src.orchestration.reflection_delegate import (
+    ACCOUNTABILITY_PROMPT,
+    PRE_ACTION_CONFIRMATION_PROMPT,
+)
 from src.orchestration.runner import (  # noqa: F401
     ToolCallLogger,
     build_tool_results_response,
@@ -5593,6 +5596,9 @@ def main():
             decision_accountability_prompt=(
                 ACCOUNTABILITY_PROMPT if config.decision_accountability_enabled else None
             ),
+            pre_action_confirmation_prompt=(
+                PRE_ACTION_CONFIRMATION_PROMPT if config.pre_action_confirmation_enabled else None
+            ),
         )
         if _project_context:
             system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -5989,6 +5995,11 @@ def main():
                 decision_accountability_prompt=(
                     ACCOUNTABILITY_PROMPT if config.decision_accountability_enabled else None
                 ),
+                pre_action_confirmation_prompt=(
+                    PRE_ACTION_CONFIRMATION_PROMPT
+                    if config.pre_action_confirmation_enabled
+                    else None
+                ),
             )
             if _project_context:
                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -6199,6 +6210,11 @@ def main():
                                     if config.decision_accountability_enabled
                                     else None
                                 ),
+                                pre_action_confirmation_prompt=(
+                                    PRE_ACTION_CONFIRMATION_PROMPT
+                                    if config.pre_action_confirmation_enabled
+                                    else None
+                                ),
                             )
                             if _project_context:
                                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
@@ -6302,6 +6318,11 @@ def main():
                                 decision_accountability_prompt=(
                                     ACCOUNTABILITY_PROMPT
                                     if config.decision_accountability_enabled
+                                    else None
+                                ),
+                                pre_action_confirmation_prompt=(
+                                    PRE_ACTION_CONFIRMATION_PROMPT
+                                    if config.pre_action_confirmation_enabled
                                     else None
                                 ),
                             )
@@ -6700,6 +6721,11 @@ def main():
                                 decision_accountability_prompt=(
                                     ACCOUNTABILITY_PROMPT
                                     if config.decision_accountability_enabled
+                                    else None
+                                ),
+                                pre_action_confirmation_prompt=(
+                                    PRE_ACTION_CONFIRMATION_PROMPT
+                                    if config.pre_action_confirmation_enabled
                                     else None
                                 ),
                             )

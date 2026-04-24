@@ -55,3 +55,5 @@ class AgentRunConfig:
     task_ownership_classifier_enabled: bool = True
     task_ownership_classifier_llm_fallback: bool = False
     task_ownership_ambiguous_action: str = "ask"
+    # Pre-action confirmation gate (populated from app Config)
+    pre_action_confirmation_enabled: bool = False

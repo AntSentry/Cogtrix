@@ -304,14 +304,21 @@ def _build_run_config(
             delegation_models = (
                 getattr(app_cfg, "delegate_allowed_models", None) if app_cfg else None
             )
-            from src.orchestration.reflection_delegate import ACCOUNTABILITY_PROMPT
+            from src.orchestration.reflection_delegate import (
+                ACCOUNTABILITY_PROMPT,
+                PRE_ACTION_CONFIRMATION_PROMPT,
+            )
 
             _da_enabled = app_cfg.decision_accountability_enabled if app_cfg is not None else False
+            _pac_enabled = app_cfg.pre_action_confirmation_enabled if app_cfg is not None else False
             system_prompt = build_system_prompt(
                 models=models_dict,
                 delegation_models=delegation_models,
                 active_tool_names=tool_names,
                 decision_accountability_prompt=(ACCOUNTABILITY_PROMPT if _da_enabled else None),
+                pre_action_confirmation_prompt=(
+                    PRE_ACTION_CONFIRMATION_PROMPT if _pac_enabled else None
+                ),
             )
         except Exception as exc:
             log.warning("Could not build system prompt: %s", exc)
@@ -365,6 +372,9 @@ def _build_run_config(
         ),
         task_ownership_ambiguous_action=(
             app_cfg.task_ownership_ambiguous_action if app_cfg is not None else "ask"
+        ),
+        pre_action_confirmation_enabled=(
+            app_cfg.pre_action_confirmation_enabled if app_cfg is not None else False
         ),
     )
 

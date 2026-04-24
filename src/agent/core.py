@@ -123,6 +123,12 @@ Trust user-stated facts. Don't verify unless they demonstrably fail.
 
 ## Context Budget
 Limited context window. Use `list_directory` first, then read only needed files. Page large files (200 lines). Delegate independent subtasks.
+
+## Clarification Policy
+When an action is irreversible AND the target scope is ambiguous, ask one specific
+question before acting ("Should I delete only *.log files or everything in /tmp/build/?").
+Ask exactly ONE question, then stop. State an assumption and proceed when risk is low
+or one option is a clear default. Never resolve conflicting instructions silently — surface them.
 """
 
 
@@ -309,6 +315,7 @@ def build_system_prompt(
     milestone_instructions: str | None = None,
     active_tool_names: set[str] | None = None,
     decision_accountability_prompt: str | None = None,
+    pre_action_confirmation_prompt: str | None = None,
 ) -> str:
     """
     Build a complete system prompt with mode-specific additions.
@@ -376,6 +383,9 @@ def build_system_prompt(
 
     if decision_accountability_prompt:
         parts.append(decision_accountability_prompt)
+
+    if pre_action_confirmation_prompt:
+        parts.append(pre_action_confirmation_prompt)
 
     return "\n\n".join(parts)
 

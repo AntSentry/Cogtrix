@@ -374,3 +374,42 @@ def extract_decision_justification(agent_response: str) -> dict[str, Any] | None
         "confidence_adjustment": confidence_adjustment,
         "should_proceed": (confidence + confidence_adjustment) >= 7.0,
     }
+
+
+# ── Clarification policy prompts ──────────────────────────────────────────────
+#
+# CLARIFICATION_POLICY_PROMPT is a reference constant — not injected directly;
+# the abbreviated version lives in DEFAULT_SYSTEM_PROMPT in core.py.
+# PRE_ACTION_CONFIRMATION_PROMPT is injected via build_system_prompt() when
+# config.pre_action_confirmation_enabled is True.
+
+CLARIFICATION_POLICY_PROMPT = """\
+## Clarification Policy
+
+**Ask one focused question before acting when ALL of these hold:**
+- The action is irreversible (delete, install, deploy, drop, overwrite, format)
+- AND the target scope is genuinely ambiguous ("delete the old files" — which files?)
+- OR two equally-valid options exist with no default ("set up auth" — OAuth or JWT?)
+- OR a prior instruction directly conflicts with this request
+
+**State your assumption and proceed when:**
+- Risk is low and any valid interpretation produces an acceptable result
+- One option is a clear default given the conversation context
+- The task is underspecified but reversible
+
+**Rules:**
+- Ask exactly ONE question per response, phrased specifically
+  (not "can you clarify?" — "Should I delete only *.log files or everything in /tmp/build/?")
+- After asking, stop — do not begin execution
+- Surface conflicts explicitly; never resolve them silently"""
+
+PRE_ACTION_CONFIRMATION_PROMPT = """\
+## Pre-Action Confirmation
+
+Before any irreversible operation (delete, uninstall, deploy to production, \
+drop table/database, overwrite data, format/wipe storage):
+1. State exactly what you are about to do and what the consequence is
+2. Ask "Shall I proceed?" and wait for explicit confirmation before using any tool
+
+Skip only when the user's message already contains explicit execution consent \
+("go ahead", "yes do it", "proceed", "confirmed", "yes install it")."""
