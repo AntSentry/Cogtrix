@@ -126,7 +126,7 @@ numpy==2.4.4
     # via langchain-community
 ollama==0.6.1
     # via langchain-ollama
-openai==2.30.0
+openai==2.32.0
     # via
     #   cogtrix
     #   langchain-openai
