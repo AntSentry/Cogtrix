@@ -393,6 +393,7 @@ class Config:
     preventing silent failures and ensuring traceable reasoning.
     """
 
+
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading
     # from the consolidated ``services`` dict.

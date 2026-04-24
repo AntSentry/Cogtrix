@@ -93,7 +93,6 @@ def set_allowed_read_dirs(dirs: list[str] | None) -> None:
     global _extra_read_dirs
     _extra_read_dirs = [Path(d).resolve() for d in (dirs or [])]
 
-
 class ReadFileInput(BaseModel):
     """Input schema for reading files."""
 

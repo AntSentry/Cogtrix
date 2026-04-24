@@ -5718,7 +5718,9 @@ def main():
         prov = (
             model_config.provider
             if model_config
-            else provider_config.name if provider_config else "unknown"
+            else provider_config.name
+            if provider_config
+            else "unknown"
         )
         log_error(e, context=f"Provider '{prov}' not available", include_trace=True)
         print(f"\n⚠️  Provider '{prov}' not available: {e}")
