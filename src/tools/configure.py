@@ -606,7 +606,7 @@ def create_request_tools_tool(
     active_names: set[str] | None = None,
     protected_names: set[str] | None = None,
     tool_index: Any = None,
-    denials: set[str] | None = None,
+    denials: frozenset[str] | set[str] | None = None,
 ) -> Any:
     """
     Create the ``request_tools`` meta-tool.

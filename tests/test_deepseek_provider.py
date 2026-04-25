@@ -347,13 +347,24 @@ class TestDeepSeekStreamingCapture:
         )
 
     def test_streaming_chunk_reasoning_content_captured(self) -> None:
+        """reasoning_content is captured from choices[0].delta — NOT from top-level chunk."""
         from langchain_core.messages import AIMessageChunk
 
         model = self._make_model()
+        # Real OpenAI streaming format: delta is nested under choices[0]
         chunk = {
-            "delta": {"role": "assistant", "content": "Hi", "reasoning_content": "Let me think"},
-            "finish_reason": None,
-            "index": 0,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "content": "Hi",
+                        "reasoning_content": "Let me think",
+                    },
+                    "finish_reason": None,
+                }
+            ],
+            "model": "deepseek-reasoner",
         }
         result = model._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, {})
         if result is not None:
@@ -366,9 +377,14 @@ class TestDeepSeekStreamingCapture:
 
         model = self._make_model()
         chunk = {
-            "delta": {"role": "assistant", "content": "Hi"},
-            "finish_reason": None,
-            "index": 0,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"role": "assistant", "content": "Hi"},
+                    "finish_reason": None,
+                }
+            ],
+            "model": "deepseek-reasoner",
         }
         result = model._convert_chunk_to_generation_chunk(chunk, AIMessageChunk, {})
         if result is not None:

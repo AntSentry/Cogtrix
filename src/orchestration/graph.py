@@ -1353,7 +1353,7 @@ def build_agent_graph(
                 # of the "Tool names must be unique" 400 on re-add).
                 _tool_lookup.pop(tool_name, None)
                 _active_names.discard(tool_name)
-                session_state.denials.add(tool_name)
+                session_state.deny_tool(tool_name)
                 try:
                     _disabled_obj = next(
                         t for t in active_tools_list if getattr(t, "name", "") == tool_name
@@ -1501,7 +1501,7 @@ def build_agent_graph(
                     match, source = None, ""
 
                 if match and source == "available":
-                    if match in session_state.denials:
+                    if session_state.is_denied(match):
                         result_msgs.append(
                             ToolMessage(
                                 content=f"Tool '{match}' is disabled by the user.",
@@ -1748,7 +1748,7 @@ def build_agent_graph(
                         if resolved and source == "available":
                             rname = resolved
                     _existing_active = {getattr(t, "name", "") for t in active_tools_list}
-                    if rname in session_state.denials:
+                    if session_state.is_denied(rname):
                         guidance_lines.append(
                             f"'{rname}' has been disabled this session and cannot be re-loaded."
                         )
@@ -1854,7 +1854,7 @@ def build_agent_graph(
                     tool_catalog,
                     active_names=active_names_ref,
                     protected_names=protected,
-                    denials=session_state.denials,
+                    denials=session_state.get_denials_snapshot(),
                 )
                 if rt:
                     active_tools_list.append(rt)

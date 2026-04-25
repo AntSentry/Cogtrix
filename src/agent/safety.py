@@ -279,7 +279,7 @@ def create_safe_tool_wrapper(
                         except Exception:
                             pass
                     with _confirmation_lock:
-                        if ss.deny_all or tool_name in ss.denials:
+                        if ss.is_denied(tool_name):
                             return "User denied execution"
                         if tool_name in approvals:
                             pass
@@ -314,11 +314,11 @@ def create_safe_tool_wrapper(
                             elif result == ConfirmationResult.APPROVED_ONCE:
                                 pass
                             elif result == ConfirmationResult.DENIED_ALL:
-                                ss.deny_all = True
+                                ss.set_deny_all()
                                 ui.show_message("✗ All tool requests will be forbidden", "red")
                                 return "User denied execution"
                             elif result == ConfirmationResult.DENIED_DISABLE:
-                                ss.denials.add(tool_name)
+                                ss.deny_tool(tool_name)
                                 ui.show_message(
                                     f"✗ Tool '{tool_name}' disabled for this session", "red"
                                 )

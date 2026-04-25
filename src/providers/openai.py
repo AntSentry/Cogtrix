@@ -111,11 +111,18 @@ if CHAT_AVAILABLE:
             if result is None:
                 return result
             try:
-                delta = chunk.get("delta", {}) if isinstance(chunk, dict) else {}
-                rc = delta.get("reasoning_content") if isinstance(delta, dict) else None
-                if rc and hasattr(result, "message"):
-                    result.message.additional_kwargs["reasoning_content"] = rc
-            except (AttributeError, KeyError, TypeError):
+                # chunk is the full streaming response dict: {"choices": [{"delta": {...}}]}
+                # reasoning_content lives at choices[0]["delta"], NOT at the top-level chunk.
+                if isinstance(chunk, dict):
+                    choices = (
+                        chunk.get("choices") or (chunk.get("chunk") or {}).get("choices") or []
+                    )
+                    if choices:
+                        delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                        rc = delta.get("reasoning_content") if isinstance(delta, dict) else None
+                        if rc and hasattr(result, "message"):
+                            result.message.additional_kwargs["reasoning_content"] = rc
+            except (AttributeError, KeyError, TypeError, IndexError):
                 pass
             return result
 
