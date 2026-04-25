@@ -705,6 +705,7 @@ _PROVIDER_ENV_VARS: dict[str, str] = {
     "gemini": "GEMINI_API_KEY",
     "xai": "XAI_API_KEY",
     "groq": "GROQ_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
     "mistral": "MISTRAL_API_KEY",
     "cohere": "COHERE_API_KEY",
     "together": "TOGETHER_API_KEY",
@@ -4775,6 +4776,15 @@ def run_single_prompt(
                     decision_accountability_min_confidence=(
                         config.decision_accountability_min_confidence if config else 7.0
                     ),
+                    task_ownership_classifier_enabled=(
+                        config.task_ownership_classifier_enabled if config else True
+                    ),
+                    task_ownership_classifier_llm_fallback=(
+                        config.task_ownership_classifier_llm_fallback if config else False
+                    ),
+                    task_ownership_ambiguous_action=(
+                        config.task_ownership_ambiguous_action if config else "ask"
+                    ),
                 )
         finally:
             _spinner.stop()
@@ -5112,6 +5122,7 @@ def main():
                 "ANTHROPIC_API_KEY",
                 "GEMINI_API_KEY",
                 "XAI_API_KEY",
+                "DEEPSEEK_API_KEY",
                 "COGTRIX_OLLAMA",
                 "OLLAMA_BASE_URL",
             )
@@ -5715,6 +5726,15 @@ def main():
                             ),
                             decision_accountability_min_confidence=(
                                 config.decision_accountability_min_confidence if config else 7.0
+                            ),
+                            task_ownership_classifier_enabled=(
+                                config.task_ownership_classifier_enabled if config else True
+                            ),
+                            task_ownership_classifier_llm_fallback=(
+                                config.task_ownership_classifier_llm_fallback if config else False
+                            ),
+                            task_ownership_ambiguous_action=(
+                                config.task_ownership_ambiguous_action if config else "ask"
                             ),
                         )
                         return result or "[no output]"
@@ -7047,6 +7067,9 @@ def main():
                         decision_accountability_enabled=config.decision_accountability_enabled,
                         decision_accountability_report_uncertainty=config.decision_accountability_report_uncertainty,
                         decision_accountability_min_confidence=config.decision_accountability_min_confidence,
+                        task_ownership_classifier_enabled=config.task_ownership_classifier_enabled,
+                        task_ownership_classifier_llm_fallback=config.task_ownership_classifier_llm_fallback,
+                        task_ownership_ambiguous_action=config.task_ownership_ambiguous_action,
                     )
                 log.debug(
                     "⏱ run_agent total: %.0fms",

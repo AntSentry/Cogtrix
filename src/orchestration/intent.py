@@ -1451,12 +1451,12 @@ _ADVISE_PATTERNS = re.compile(
 
 _AMBIGUOUS_PATTERNS = re.compile(
     r"""
-    ^\s*(?:
+    ^\s*
+    (?:(?:please|can\s+you|could\s+you|would\s+you)\s+)?   # optional politeness prefix (M6)
+    (?:
         check(?:\s+(?:if|whether|that|on))?\b
       | look\s+(?:at|into|up)\b
       | verify\b
-      | find\b
-      | see\b
       | confirm\b
     )
     """,
@@ -1484,12 +1484,24 @@ _EXECUTE_IMPERATIVE = re.compile(
 _IRREVERSIBLE_TARGETS = re.compile(
     r"""
     \b(?:
+        # Package installation (destructive by nature)
         install|uninstall|remove\s+package
-      | delete|rm|drop\s+(?:table|database|column)
-      | deploy|provision|push\s+to\s+prod
-      | format|wipe|destroy
-      | pip\s+install|apt\s+install|brew\s+install
-      | npm\s+install\s+-g|yarn\s+global
+      | pip\s+install|pip3?\s+install
+      | apt(?:-get)?\s+install|brew\s+install|yum\s+install|dnf\s+install
+      | npm\s+install\s+-g|yarn\s+global|pnpm\s+(?:add|install)\s+-g
+      | terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade|uninstall)
+        # Data deletion — requires destructive object context (M1 fix: not bare delete/drop)
+      | delete\s+(?:all|the|this|a|my|these|those|every|each|file|folder|dir|table|record|account|user|repo|database|bucket|object)
+      | rm\s+-[rRf]+|rm\s+--recursive|rm\s+--force   # rm with destructive flags (-r, -f, -rf, etc.)
+      | drop\s+(?:table|database|column|schema|index|view)
+        # Infra deployment — scoped to production/destructive contexts
+      | deploy\s+to\s+prod(?:uction)?
+      | push\s+(?:to\s+(?:main|master|prod(?:uction)?)|\-\-force)
+        # Disk/storage operations — require device/data context
+      | format\s+(?:disk|drive|partition|volume|/dev)
+      | wipe\s+(?:disk|drive|data|storage|the\s+drive|all)
+      | destroy\s+(?:cluster|resource|instance|db|database|env(?:ironment)?|stack|infra)
+      | provision\s+(?:server|instance|cluster|node|vm|machine)
     )\b
     """,
     re.IGNORECASE | re.VERBOSE,
@@ -1535,13 +1547,42 @@ Message: <msg>{prompt}</msg>
 """
 
 
-def _classify_ownership_layer2(prompt: str, llm: Any) -> OwnershipResult | None:
-    """Layer 2: LLM micro-call. Only invoked when Layer 1 is uncertain."""
-    sanitized = prompt.replace("<", "(").replace(">", ")").replace("\n", " ")[:300]
+def _classify_ownership_layer2(
+    prompt: str, llm: Any, timeout_seconds: int = 10
+) -> OwnershipResult | None:
+    """Layer 2: LLM micro-call with timeout. Only invoked when Layer 1 is uncertain."""
+    # Sanitize: strip angle-brackets, newlines, and classifier label tokens
+    # (AGENT/USER/AMBIGUOUS) to prevent prompt injection biasing ownership mode.
+    sanitized = prompt.replace("<", "(").replace(">", ")").replace("\n", " ").replace("\r", " ")
+    sanitized = re.sub(r"\b(AGENT|USER|AMBIGUOUS)\b", "***", sanitized, flags=re.IGNORECASE)
+    # Truncate at a word boundary so the classifier sees complete tokens
+    _trunc = sanitized[:300]
+    _m = re.match(r".{0,300}\b", _trunc, re.DOTALL)
+    sanitized = _m.group(0).strip() if (_m and _m.group(0).strip()) else _trunc
     try:
+        import concurrent.futures as _cf
+
         from langchain_core.messages import HumanMessage
 
-        result = llm.invoke([HumanMessage(content=_OWNERSHIP_LLM_PROMPT.format(prompt=sanitized))])
+        _msg = HumanMessage(content=_OWNERSHIP_LLM_PROMPT.format(prompt=sanitized))
+        # Use shutdown(wait=False) on timeout so the hung LLM thread does not
+        # block the caller — the `with` context manager would call
+        # shutdown(wait=True) which blocks until the thread finishes.
+        _pool = _cf.ThreadPoolExecutor(max_workers=1)
+        try:
+            _fut = _pool.submit(llm.invoke, [_msg])
+            try:
+                result = _fut.result(timeout=timeout_seconds)
+            except _cf.TimeoutError:
+                _pool.shutdown(wait=False)
+                log.warning(
+                    "Ownership classifier LLM call timed out after %ds — "
+                    "falling back to Layer 1 result",
+                    timeout_seconds,
+                )
+                return None
+        finally:
+            _pool.shutdown(wait=False)
         content = result.content
         if isinstance(content, list):
             content = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in content)
@@ -1590,6 +1631,7 @@ def classify_task_ownership(
     llm_fallback_enabled: bool = False,
     llm_fallback_confidence_threshold: float = 0.6,
     reversibility_override_confidence: float = 0.7,
+    llm_timeout_seconds: int = 10,
 ) -> OwnershipResult:
     """Classify who owns the execution of *prompt*.
 
@@ -1613,7 +1655,7 @@ def classify_task_ownership(
             or result.confidence < llm_fallback_confidence_threshold
         )
     ):
-        llm_result = _classify_ownership_layer2(prompt, llm)
+        llm_result = _classify_ownership_layer2(prompt, llm, timeout_seconds=llm_timeout_seconds)
         if llm_result is not None:
             result = llm_result
             log.debug(

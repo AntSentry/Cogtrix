@@ -37,7 +37,7 @@ ARG BUILDPLATFORM
 LABEL org.opencontainers.image.title="Cogtrix" \
       org.opencontainers.image.description="Modular AI assistant" \
       org.opencontainers.image.source="https://github.com/NorthlandPositronics/Cogtrix" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="LicenseRef-Cogtrix-Source-Available-1.0"
 
 # --no-log-init prevents sparse utmp/wtmp files for high-numbered UIDs
 RUN groupadd --gid 1000 cogtrix && \

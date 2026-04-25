@@ -85,6 +85,7 @@ README.md
 docs/adr
 docs/bugs
 docs/prompts
+docs/testing
 docs/ux
 docs/*.pdf
 #docker/

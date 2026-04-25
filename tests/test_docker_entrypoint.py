@@ -219,13 +219,14 @@ class TestEntrypointLogic:
         text = _entrypoint_text()
         assert "-t 0" in text, "Wizard guard must check '[ -t 0 ]' (stdin is a TTY)"
 
-    def test_wizard_checks_all_six_api_key_env_vars(self) -> None:
+    def test_wizard_checks_all_api_key_env_vars(self) -> None:
         text = _entrypoint_text()
         expected_vars = [
             "OPENAI_API_KEY",
             "ANTHROPIC_API_KEY",
             "GEMINI_API_KEY",
             "XAI_API_KEY",
+            "DEEPSEEK_API_KEY",
             "COGTRIX_OLLAMA",
             "OLLAMA_BASE_URL",
         ]

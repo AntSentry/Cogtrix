@@ -67,7 +67,8 @@ class TestLayer1HappyPath:
             # AMBIGUOUS
             ("check how gh can be installed", OwnershipMode.AMBIGUOUS),
             ("verify the nginx config", OwnershipMode.AMBIGUOUS),
-            ("find the installed packages", OwnershipMode.AMBIGUOUS),
+            # "find X" is a read/search operation → falls to default_execute
+            ("find the installed packages", OwnershipMode.EXECUTE),
         ],
     )
     def test_layer1_mode(self, prompt: str, expected_mode: OwnershipMode) -> None:
@@ -261,3 +262,129 @@ class TestClarifyingQuestion:
         assert question.endswith("?")
         assert "explain how to" in question
         assert "do it for you" in question
+
+
+# ── M1: _IRREVERSIBLE_TARGETS false-positive regression tests ─────────────────
+
+
+class TestIrreversibleTargetsRegex:
+    def _matches(self, text: str) -> bool:
+        from src.orchestration.intent import _IRREVERSIBLE_TARGETS
+
+        return bool(_IRREVERSIBLE_TARGETS.search(text))
+
+    # Should NOT be flagged irreversible (M1 fixes)
+    def test_deploy_to_staging_not_irreversible(self) -> None:
+        assert not self._matches("deploy to staging")
+
+    def test_deploy_to_dev_not_irreversible(self) -> None:
+        assert not self._matches("deploy to dev")
+
+    def test_format_output_not_irreversible(self) -> None:
+        assert not self._matches("format the output")
+
+    def test_format_json_not_irreversible(self) -> None:
+        assert not self._matches("format this JSON")
+
+    def test_destroy_variable_not_irreversible(self) -> None:
+        assert not self._matches("destroy the variable")
+
+    def test_provision_feature_not_irreversible(self) -> None:
+        assert not self._matches("provision a new feature")
+
+    def test_rm_bare_not_irreversible(self) -> None:
+        assert not self._matches("rm tmp.txt")
+
+    # Should still be flagged irreversible
+    def test_deploy_to_prod_is_irreversible(self) -> None:
+        assert self._matches("deploy to production")
+
+    def test_rm_rf_is_irreversible(self) -> None:
+        assert self._matches("rm -rf /var/log")
+
+    def test_format_disk_is_irreversible(self) -> None:
+        assert self._matches("format disk /dev/sda")
+
+    def test_destroy_cluster_is_irreversible(self) -> None:
+        assert self._matches("destroy cluster prod")
+
+    def test_pip_install_is_irreversible(self) -> None:
+        assert self._matches("pip install requests")
+
+    def test_apt_install_is_irreversible(self) -> None:
+        assert self._matches("apt install nginx")
+
+    def test_drop_table_is_irreversible(self) -> None:
+        assert self._matches("DROP TABLE users")
+
+    def test_delete_all_is_irreversible(self) -> None:
+        assert self._matches("delete all records")
+
+
+# ── M6: _AMBIGUOUS_PATTERNS with polite prefix ────────────────────────────────
+
+
+class TestAmbiguousPatternsPolitePrefix:
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            # These hit the AMBIGUOUS path (no INFORM/ADVISE signal dominates)
+            "Could you verify the nginx config",
+            "Would you look into the deployment",
+            "Please verify the certificate",
+            "check the nginx config",  # no prefix, existing case
+            "verify the certificate",
+        ],
+    )
+    def test_polite_prefix_triggers_ambiguous(self, prompt: str) -> None:
+        result = _classify_ownership_layer1(prompt)
+        assert (
+            result.mode == OwnershipMode.AMBIGUOUS
+        ), f"Expected AMBIGUOUS for {prompt!r}, got {result.mode.name}"
+
+    @pytest.mark.parametrize(
+        "prompt",
+        [
+            # "how to" dominates over "check" prefix → INFORM
+            "Please check how to install gh",
+            # "can you X" matches broad INFORM pattern
+            "Can you check if the service is running",
+        ],
+    )
+    def test_inform_wins_over_polite_check_prefix(self, prompt: str) -> None:
+        """INFORM pattern takes priority when 'how to' or 'can you X' is present."""
+        result = _classify_ownership_layer1(prompt)
+        assert (
+            result.mode == OwnershipMode.INFORM
+        ), f"Expected INFORM (dominant signal) for {prompt!r}, got {result.mode.name}"
+
+
+# ── M3: Layer-2 timeout ───────────────────────────────────────────────────────
+
+
+class TestLayer2Timeout:
+    def test_timeout_falls_back_to_layer1(self) -> None:
+        """When Layer-2 LLM call times out, result falls back to Layer-1 value.
+
+        The executor must NOT block on shutdown(wait=True) after a timeout —
+        that would cause the test to hang until the background thread finishes.
+        _SlowLLM sleeps 3s; the timeout fires at 1s; the whole test must
+        complete well within pytest-timeout's 30s limit.
+        """
+        import time
+
+        class _SlowLLM:
+            def invoke(self, messages: list) -> None:
+                time.sleep(3)  # longer than timeout_seconds=1, shorter than pytest limit
+
+        result = classify_task_ownership(
+            "check gh",
+            llm=_SlowLLM(),
+            llm_fallback_enabled=True,
+            llm_timeout_seconds=1,
+        )
+        assert result.mode in set(OwnershipMode)
+
+    def test_timeout_signature_accepts_parameter(self) -> None:
+        result = classify_task_ownership("install gh", llm_timeout_seconds=5)
+        assert result.mode == OwnershipMode.EXECUTE

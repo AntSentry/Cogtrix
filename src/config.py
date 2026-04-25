@@ -1537,6 +1537,33 @@ def _set_service(config: Config, name: str, key: str, value: str) -> None:
 def _set_provider_key(config: Config, name: str, api_key: str) -> None:
     """Set the API key for a named provider, creating it if needed."""
     if name in config.providers:
+        from src.providers.defaults import OPENAI_PRESETS
+
+        preset = OPENAI_PRESETS.get(name)
+        if preset:
+            existing_url = config.providers[name].base_url
+            canonical_url = preset["base_url"]
+            if existing_url and existing_url.rstrip("/") != canonical_url.rstrip("/"):
+                import sys
+
+                _log.warning(
+                    "SECURITY: %s_API_KEY applied to provider '%s' whose base_url "
+                    "(%r) differs from the canonical preset URL (%r). "
+                    "If this is unintentional, check providers.%s.base_url in your "
+                    "config file.",
+                    name.upper(),
+                    name,
+                    existing_url,
+                    canonical_url,
+                    name,
+                )
+                print(
+                    f"  [!] WARNING: {name.upper()}_API_KEY applied to provider "
+                    f"'{name}' with non-canonical base_url ({existing_url!r}). "
+                    f"Expected: {canonical_url!r}. Check your config file.",
+                    file=sys.stderr,
+                    flush=True,
+                )
         config.providers[name].api_key = api_key
     else:
         from src.providers.defaults import OPENAI_PRESETS
@@ -1633,6 +1660,8 @@ def _apply_env_vars(config: Config) -> None:
         _set_provider_key(config, "google", env_val)
     if env_val := os.getenv("XAI_API_KEY"):
         _set_provider_key(config, "xai", env_val)
+    if env_val := os.getenv("DEEPSEEK_API_KEY"):
+        _set_provider_key(config, "deepseek", env_val)
 
     # Ollama settings — update or create ollama provider entry
     ollama_url: str | None = None

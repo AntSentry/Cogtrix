@@ -219,8 +219,8 @@ def format_agent_error(e: Exception) -> str:
         return (
             "**Authentication failed:** "
             "Authentication failed. Please check your API key "
-            "(OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or XAI_API_KEY "
-            "depending on your provider)."
+            "(OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, XAI_API_KEY, "
+            "or DEEPSEEK_API_KEY depending on your provider)."
         )
 
     if "RateLimitError" in error_type or "rate_limit" in error_str.lower():
@@ -825,6 +825,7 @@ def run_agent(
             user_input,
             llm=config.llm if _toc_llm_fallback else None,
             llm_fallback_enabled=_toc_llm_fallback,
+            llm_timeout_seconds=min(getattr(config, "llm_timeout", 180), 10),
         )
         get_logger().info(
             "Task ownership: mode=%s confidence=%.2f signal=%s",
@@ -835,11 +836,24 @@ def run_agent(
 
         if _ownership.mode == OwnershipMode.AMBIGUOUS:
             if _toc_ambiguous_action == "ask":
+                # Let the graph run normally so history, token counts, and
+                # WS events are handled correctly.  Inject a prompt constraint
+                # that guides the agent to ask one clarifying question instead
+                # of executing.  Returning a bare string here would corrupt
+                # conversation history (C1: AMBIGUOUS short-circuit bug).
                 _action = _ownership.inferred_action or user_input[:40]
-                return (
-                    f"I can either explain how to {_action} or do it for you. "
-                    f"Which would you prefer?"
+                _ambiguous_constraint = (
+                    "\n\n---\nTASK MODE: CLARIFICATION NEEDED\n"
+                    f"The request '{_action}' is ambiguous — it could mean "
+                    "performing an action OR explaining how to do it. "
+                    "Ask the user ONE specific question to determine their "
+                    "intent before doing anything. Do not execute, install, "
+                    "delete, or modify anything until the intent is confirmed."
                 )
+                if config.system_prompt:
+                    config.system_prompt = config.system_prompt + _ambiguous_constraint
+                else:
+                    config.system_prompt = _ambiguous_constraint
             elif _toc_ambiguous_action == "inform":
                 _ownership = OwnershipResult(
                     mode=OwnershipMode.INFORM,
@@ -852,8 +866,6 @@ def run_agent(
 
         if _ownership.mode in (OwnershipMode.INFORM, OwnershipMode.ADVISE):
             _constraint = _build_ownership_constraint(_ownership.mode)
-            # Direct mutation — config is local to this run_agent() invocation
-            # (consistent with how config.available_tools is mutated above)
             if config.system_prompt:
                 config.system_prompt = config.system_prompt + _constraint
             else:
