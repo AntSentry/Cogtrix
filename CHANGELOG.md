@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5](https://github.com/NorthlandPositronics/Cogtrix/compare/v0.2.4...v0.2.5) (2026-04-25)
+
+
+### Bug Fixes
+
+* sync uv.lock and regenerate requirements.txt ([#30](https://github.com/NorthlandPositronics/Cogtrix/issues/30)) ([#31](https://github.com/NorthlandPositronics/Cogtrix/issues/31)) ([0f86c1a](https://github.com/NorthlandPositronics/Cogtrix/commit/0f86c1ad4357300d60e2d177f3b0a26809b402a4))
+
 ## [Unreleased]
 
 ### Features
