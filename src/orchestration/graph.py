@@ -282,7 +282,22 @@ def _detect_tool_request(messages: list, start_idx: int = 0) -> ToolManagementRe
 
     if not all_add and not all_remove:
         return None
-    return ToolManagementRequest(add=all_add, remove=all_remove)
+    # Deduplicate and strip empty strings so LLM-generated garbage (e.g.
+    # duplicate names, empty strings from JSON coercion) produces a clear
+    # no-op or guidance line rather than a silent failure.
+    seen_add: set[str] = set()
+    deduped_add: list[str] = []
+    for n in all_add:
+        if n and n not in seen_add:
+            seen_add.add(n)
+            deduped_add.append(n)
+    seen_rem: set[str] = set()
+    deduped_rem: list[str] = []
+    for n in all_remove:
+        if n and n not in seen_rem:
+            seen_rem.add(n)
+            deduped_rem.append(n)
+    return ToolManagementRequest(add=deduped_add, remove=deduped_rem)
 
 
 def _detect_invalid_tool_calls(
@@ -858,6 +873,42 @@ def build_agent_graph(
                 _bound_cache.move_to_end(fingerprint)
             else:
                 tool_list = list(active_tools_list) if active_tools_list else []
+                # Deduplicate by name — guards against duplicate entries that arise when
+                # tool-budget enforcement removes a tool from active_names but not from
+                # active_tools_list, and request_tools later re-adds it from available.
+                # Without this, providers that enforce unique tool names (DeepSeek,
+                # OpenAI strict mode) return 400 "Tool names must be unique".
+                # Keep the LAST occurrence of each tool name — request_tools always
+                # appends so the last entry is the most recently loaded instance,
+                # which has the current output_cap and confirmation state.
+                _seen_names_rev: set[str] = set()
+                deduped_rev: list = []
+                for _t in reversed(tool_list):
+                    _tname = getattr(_t, "name", "")
+                    if _tname not in _seen_names_rev:
+                        _seen_names_rev.add(_tname)
+                        deduped_rev.append(_t)
+                    else:
+                        _graph_log.warning(
+                            "Duplicate tool name %r in active_tools_list — "
+                            "dropping extra instance to avoid API 400. "
+                            "Check budget-enforcement and request_tools paths.",
+                            _tname,
+                        )
+                        # Also repair the live list so downstream code stays consistent
+                        try:
+                            active_tools_list.remove(_t)
+                        except ValueError:
+                            pass
+                tool_list = list(reversed(deduped_rev))
+                # If dedup removed duplicates the fingerprint (computed before the
+                # lock from the stale list) may differ from the clean tool_list.
+                # Recompute from the actual bound list so the cache key is stable
+                # and future turns with a clean list get a cache hit (F5).
+                clean_fingerprint = tuple(getattr(t, "name", "") for t in tool_list)
+                if clean_fingerprint != fingerprint:
+                    _cached_fingerprint[0] = clean_fingerprint
+                    fingerprint = clean_fingerprint
                 if len(_bound_cache) >= 8:
                     _bound_cache.popitem(last=False)
                 _bound_cache[fingerprint] = llm.bind_tools(tool_list) if tool_list else llm
@@ -1294,16 +1345,28 @@ def build_agent_graph(
             _tool_call_counts[tool_name] = count
             if count > _TOOL_BUDGET_HARD:
                 # Remove from active set AND add to denials so the model
-                # can't re-load it via request_tools(add=[...])
+                # can't re-load it via request_tools(add=[...]).
+                # Also remove from active_tools_list so bind_tools stops
+                # advertising the disabled tool to the LLM, and so
+                # _reset_for_new_run doesn't silently re-enable it by
+                # rebuilding _tool_lookup from the stale list (root cause
+                # of the "Tool names must be unique" 400 on re-add).
                 _tool_lookup.pop(tool_name, None)
                 _active_names.discard(tool_name)
                 session_state.denials.add(tool_name)
+                try:
+                    _disabled_obj = next(
+                        t for t in active_tools_list if getattr(t, "name", "") == tool_name
+                    )
+                    active_tools_list.remove(_disabled_obj)
+                except StopIteration:
+                    pass
                 _tool_version[0] += 1  # force bind_tools refresh
                 return ToolMessage(
                     content=(
                         f"Tool '{tool_name}' has been disabled after {_TOOL_BUDGET_HARD} calls "
-                        f"this turn. Please synthesize your findings into a final response now "
-                        f"using the data you already have."
+                        f"and is no longer available. Please synthesize your findings into a "
+                        f"final response now using the data you already have."
                     ),
                     tool_call_id=call["id"],
                     name=tool_name,
@@ -1684,7 +1747,17 @@ def build_agent_graph(
                         )
                         if resolved and source == "available":
                             rname = resolved
-                    if rname in _available_tools_ref[0] and rname not in tools_activated:
+                    _existing_active = {getattr(t, "name", "") for t in active_tools_list}
+                    if rname in session_state.denials:
+                        guidance_lines.append(
+                            f"'{rname}' has been disabled this session and cannot be re-loaded."
+                        )
+                        continue
+                    if (
+                        rname in _available_tools_ref[0]
+                        and rname not in tools_activated
+                        and rname not in _existing_active  # guard: never create duplicates
+                    ):
                         tool_obj = _available_tools_ref[0].pop(rname)
                         tool_catalog.pop(rname, None)
                         if isinstance(tool_obj, _LazyToolProxy):
