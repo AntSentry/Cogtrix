@@ -73,7 +73,7 @@ Execute shell commands with timeout protection.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `cmd` | string | Yes | Shell command to execute |
+| `command` | string | Yes | Shell command to execute |
 | `working_directory` | string | No | Working directory (default: current) |
 | `timeout` | int | No | Timeout in seconds (default: 30) |
 

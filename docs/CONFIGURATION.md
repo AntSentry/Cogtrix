@@ -405,20 +405,18 @@ task_ownership_classifier:
 
 ### Pre-Action Confirmation
 
-When enabled, the agent is instructed to state what it is about to do and ask "Shall I proceed?" before any irreversible operation (delete, install, deploy to production, drop table, overwrite data).
+When enabled, the agent will be instructed to request confirmation before irreversible operations (delete, install, deploy to production, drop tables, overwrite data). This is a planned feature — the configuration field is accepted and stored, but the constraint injection is not yet active in this release. Setting `enabled: true` has no effect on current behavior.
 
-**Off by default** — opt in for autonomous workflows where you want explicit consent gates before destructive actions.
+For the functional pre-execution safety gate available now, see [Task Ownership Classifier](#task-ownership-classifier) above — it constrains the agent to explain rather than act when it detects informational or advisory intent, and prompts for clarification on ambiguous requests.
 
 ```yaml
 pre_action_confirmation:
-  enabled: true
+  enabled: false   # currently a no-op; constraint injection is planned
 ```
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enabled` | bool | `false` | Inject the pre-action confirmation prompt. The agent will pause and ask before irreversible operations. |
-
-**Exception:** If the user's message already contains explicit execution consent ("go ahead", "yes do it", "proceed", "confirmed"), the agent skips the confirmation step.
+| `enabled` | bool | `false` | Reserved for future use. No behavior change in current version. |
 
 ### Prompt Optimizer
 
