@@ -22,6 +22,7 @@ jobs:
         id: release
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          config-file-path: .github/release/release-please-config.json
 
   # ─────────────────────────────────────────────────────────────
   # Keep uv.lock in sync with the version bump

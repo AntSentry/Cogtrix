@@ -4,7 +4,7 @@ group "default" {
 
 target "cogtrix" {
   context    = "."
-  dockerfile = "Dockerfile"
+  dockerfile = "docker/Dockerfile"
   platforms  = ["linux/amd64", "linux/arm64"]
   tags       = ["ghcr.io/northlandpositronics/cogtrix:latest"]
   attest = [

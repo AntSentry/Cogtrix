@@ -200,7 +200,7 @@ When sending a message, the `mode` field selects the reasoning pipeline:
 
 ## Docker usage
 
-The `docker-entrypoint.sh` in the project root intercepts `api` or `--api` as the first argument, runs `alembic upgrade head`, and starts uvicorn:
+The `docker-entrypoint.sh` in the `docker/` directory intercepts `api` or `--api` as the first argument, runs `alembic upgrade head`, and starts uvicorn:
 
 ```bash
 docker run -e COGTRIX_JWT_SECRET=<secret> \
@@ -208,7 +208,7 @@ docker run -e COGTRIX_JWT_SECRET=<secret> \
   cogtrix api
 ```
 
-The Dockerfile healthcheck probes `GET /api/v1/health` and exits immediately in CLI mode (no sentinel file) so orchestrators do not mark CLI containers as unhealthy.
+The `docker/Dockerfile` healthcheck probes `GET /api/v1/health` and exits immediately in CLI mode (no sentinel file) so orchestrators do not mark CLI containers as unhealthy.
 
 ---
 

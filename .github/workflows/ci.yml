@@ -186,7 +186,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Build image
-        run: docker build -t cogtrix:ci .
+        run: docker build -f docker/Dockerfile -t cogtrix:ci .
 
   # ─────────────────────────────────────────────────────────────
   # Publish jobs — run on push to main only.
@@ -237,7 +237,7 @@ jobs:
           BASE="ghcr.io/${{ env.IMAGE_NAME }}"
           SHA_TAG="${BASE}:${SHA::7}-${{ matrix.arch }}"
           VER_TAG="${BASE}:${{ env.VERSION }}-${{ matrix.arch }}"
-          docker build -t "${SHA_TAG}" -t "${VER_TAG}" .
+          docker build -f docker/Dockerfile -t "${SHA_TAG}" -t "${VER_TAG}" .
           docker push "${SHA_TAG}"
           docker push "${VER_TAG}"
 
