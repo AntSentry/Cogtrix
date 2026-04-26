@@ -11,6 +11,6 @@ import hmac
 
 def hash_api_key(token: str) -> str:
     """Return the HMAC-SHA256 hex digest for an API key token."""
-    return hmac.new(
+    return hmac.new(  # codeql[py/weak-sensitive-data-hashing] HMAC-SHA256 is appropriate for random API key tokens (256-bit entropy); bcrypt/argon2 are for low-entropy passwords, not random tokens
         b"cogtrix-api-key-v1", token.encode(), "sha256"
-    ).hexdigest()  # codeql[py/weak-sensitive-data-hashing] HMAC-SHA256 is appropriate for random API key tokens (256-bit entropy); bcrypt/argon2 are for low-entropy passwords, not random tokens
+    ).hexdigest()
