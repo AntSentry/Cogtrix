@@ -305,7 +305,7 @@ docker run -it --network host \
 
 ```bash
 docker run -it --network host \
-  -v cogtrix-data:/app/data \
+  -v cogtrix-data:/data \
   ghcr.io/northlandpositronics/cogtrix:latest
 ```
 

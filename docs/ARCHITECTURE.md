@@ -64,7 +64,7 @@ Cogtrix is a modular LangChain-based AI agent built with a layered architecture:
 ┌───────────────┴───────────────┐ ┌───────────────┴───────────────┐
 │        Memory System          │ │        Tool Modules           │
 │       (src/memory/)           │ │       (src/tools/)            │
-│  • Mode managers              │ │  • 72 built-in tools          │
+│  • Mode managers              │ │  • 79 built-in tools          │
 │  • Context preparation        │ │  • Auto-discovery             │
 │  • JSON persistence           │ │  • Pydantic schemas           │
 └───────────────────────────────┘ └───────────────────────────────┘
@@ -451,8 +451,8 @@ Individual kwargs are preserved in `run_agent()` for backward compatibility; whe
 | `has_phantom_tool_call(result)` | Detect empty AIMessage with `finish_reason=tool_calls` |
 | `format_agent_error(e)` | Categorize exceptions into user-friendly Markdown error messages |
 | `ToolCallLogger` | Tracks tool invocations by `call_id` for accurate duration measurement |
-| `_build_ownership_constraint(mode)` | Build system-prompt constraint text for INFORM/ADVISE/AMBIGUOUS modes |
-| `classify_task_ownership(prompt, ...)` | 3-layer pipeline imported from `intent.py`; injects constraint into `system_prompt` before the graph runs |
+| `classify_task_ownership(prompt, ...)` | 3-layer pipeline defined in `intent.py`; called by `run_agent()` to determine execution ownership |
+| `_build_ownership_constraint(mode)` | Generates system-prompt constraint text for INFORM/ADVISE/AMBIGUOUS modes; called inside `run_agent()` to inject the constraint before the graph starts |
 
 Before `run_agent()` starts the LangGraph graph, it calls `classify_task_ownership()` to determine whether the prompt is an execution request (EXECUTE), an information request (INFORM/ADVISE), or ambiguous. For INFORM and ADVISE modes, `_build_ownership_constraint()` generates a system-prompt constraint that instructs the agent not to execute operations — only explain. For AMBIGUOUS mode with `ambiguous_action="ask"`, the agent is constrained to ask one focused clarifying question before proceeding.
 
@@ -582,6 +582,8 @@ class SessionState:
     pinned_tools: set[str]      # manually pinned tools (persist across prompt cycles)
     all_tool_descriptions: dict[str, str]   # process-scoped, populated at startup
     all_tool_originals: dict[str, Any]      # process-scoped, populated at startup
+    checkpoint_store: Any | None = None     # CheckpointStore for checkpoint tool
+    _lock: threading.Lock       # guards denials/deny_all against concurrent access
 ```
 
 **Two-tier tool loading:**
@@ -595,6 +597,18 @@ class SessionState:
 - `all_tool_descriptions`, `all_tool_originals` — process-scoped; populated once at startup
 
 In assistant mode, each call receives its own `SessionState(no_confirm=True)` to prevent any state bleeding between concurrent conversations.
+
+**Thread-safe denial access:** `SessionState` carries a `threading.Lock` (`_lock`) that guards `denials` and `deny_all` against TOCTOU races between the tool-executor `ThreadPoolExecutor` (8 workers) and API/CLI mutation paths. All callers must use the helper methods rather than accessing fields directly:
+
+| Method | Purpose |
+|--------|---------|
+| `is_denied(tool_name)` | Atomic check: `deny_all or tool_name in denials` |
+| `deny_tool(tool_name)` | Atomic add to `denials` |
+| `allow_tool(tool_name)` | Atomic remove from `denials` |
+| `set_deny_all()` | Atomic set `deny_all = True` |
+| `get_denials_snapshot()` | Immutable `frozenset` snapshot for safe off-lock inspection |
+
+`reset_for_new_session()` and `reset_for_new_prompt()` also acquire `_lock` before mutating `denials`/`deny_all`.
 
 #### 3h. Session Orchestrator (`src/orchestration/session_orchestrator.py`)
 
@@ -635,7 +649,7 @@ Wraps sensitive tools with confirmation prompts.
 **Mechanism:**
 
 1. Tools marked with `requires_confirmation: True` are wrapped via `create_safe_tool_wrapper()`
-2. Wrapper intercepts execution and checks `session_state.deny_all` and `session_state.denials` inside `_confirmation_lock` to eliminate TOCTOU races
+2. Wrapper intercepts execution and calls `session_state.is_denied(tool_name)` — an atomic check under `SessionState._lock` — to eliminate TOCTOU races between tool-executor threads and API/CLI mutations to `deny_all`/`denials`
 3. When `session_state.no_confirm` is `True` (assistant mode), the tool is auto-approved silently
 4. Otherwise, the confirmation prompt is shown; the user can choose:
    - `y` — Yes, allow once
@@ -712,7 +726,7 @@ Resolution order:
 3. Fuzzy match (Jaccard token overlap + substring/prefix bonuses) → `("name", "available"|"active")`
 4. No match → `(None, "none")`
 
-The fuzzy threshold is `FUZZY_MATCH_THRESHOLD = 0.40`. Token overlap uses underscore-split normalization. Substring containment and token-prefix hits add score bonuses so abbreviated names (e.g., `search` → `search_web`) resolve correctly.
+The fuzzy threshold is `FUZZY_MATCH_THRESHOLD = 0.65` (raised from 0.40 to prevent false positives such as `read_file`↔`write_file`). Token overlap uses underscore-split normalization. Substring containment and token-prefix hits add score bonuses (prefix bonus: +0.35) so abbreviated names (e.g., `search` → `search_web`, `shell_exec` → `shell_execute`) resolve correctly.
 
 ### 7. Tool Registry (`src/registry.py`)
 
@@ -1091,7 +1105,7 @@ Every message in assistant mode passes through a `GuardrailPipeline` that wraps 
 | `InputGuard` | Length limit, Unicode steganography detection, 15 pre-compiled injection regex patterns, optional custom patterns. |
 | `EncodingDetectionGuard` | Detects encoding-based bypass attempts (Morse code, Base64, hex, leetspeak/ROT13). Scores each message with four sub-detectors (0–1 each); blocks when max score exceeds configurable threshold (default 0.6). |
 | `ToolCallGuard` | Inspects tool arguments before execution. Injection scan across all arguments; path blocking for file tools (blocks /etc/, /proc/, .env, id_rsa, and configurable custom paths); exfiltration detection for web tools (flags API keys, SSH keys, and SSNs in URL/query arguments). |
-| `LLMJudge` | Opt-in LLM-as-judge classifier. Fail-open on error. Disabled by default (adds 500ms–2s). |
+| `LLMJudge` | Opt-in LLM-as-judge classifier. Fail-closed on error (blocks content if the judge crashes or returns empty — intentional secure-by-default). Disabled by default (adds 500ms–2s). |
 | `OutputGuard` | Strips markdown images, HTML tags, banned strings, PII (email, credit card, SSN, private IP), and URLs (matched case-insensitively). Runs before memory update so conversation history only stores sanitized content. |
 
 The pipeline order for input checks is: `blacklist → rate_limiter → input_guard → encoding_guard → llm_judge`.
@@ -1417,7 +1431,7 @@ memory_manager.save()
 | Sensitive | `execute_shell_command`, `write_file`, `patch_file`, `append_file`, `execute_python`, `git_add`, `git_commit`, `git_create_branch`, `git_checkout` | Yes |
 | External | `http_post` | Yes |
 
-Tool confirmation checks are serialized inside `_confirmation_lock` in `create_safe_tool_wrapper()` to eliminate TOCTOU races between `deny_all` / `denials` checks and the prompt display.
+Denial checks (`is_denied()`) are atomic under `SessionState._lock`, eliminating TOCTOU races between tool-executor threads and API/CLI mutations. `_confirmation_lock` in `create_safe_tool_wrapper()` is a separate, narrower lock that serializes the confirmation prompt UI so concurrent tool calls do not interleave their prompts.
 
 ### File Path Safety
 
