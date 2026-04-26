@@ -1118,9 +1118,17 @@ class BaseMemoryManager(ABC):
         ``_python_exit()`` from blocking on ThreadPoolExecutor threads.
         """
         fut = self._bg_future
+        bg_still_running = fut is not None and fut.running()
         if fut is not None and not fut.done():
             fut.cancel()
         self._bg_future = None
+        if bg_still_running:
+            # The background thread holds _hybrid_lock while performing an
+            # LLM/embedding call.  Calling save() here would deadlock waiting
+            # for that lock.  Skip the save — os._exit(0) is called by the
+            # caller immediately after, so the state will not be lost beyond
+            # the current in-flight background job.
+            return
         self.save()
 
     def clear(self) -> None:  # noqa: B027
