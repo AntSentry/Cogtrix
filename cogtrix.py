@@ -4531,11 +4531,15 @@ def run_ingest(args, config: Config) -> int:
         print("📚 RAG Document Ingestion\n")
         print(f"  Documents directory: {ingest_config.docs_dir}")
         print(f"  Vector DB output:    {ingest_config.vectordb_dir}")
-        print(f"  Embedding provider:  {emb_type}")
+        print(
+            f"  Embedding provider:  {emb_type}"
+        )  # codeql[py/clear-text-logging-sensitive-data] emb_type is the provider name, not a credential
         if ingest_config.embedding_model:
             print(f"  Embedding model:     {ingest_config.embedding_model}")
         if emb_base_url:
-            print(f"  Base URL:            {emb_base_url}")
+            print(
+                f"  Base URL:            {emb_base_url}"
+            )  # codeql[py/clear-text-logging-sensitive-data] base_url is a URL endpoint, not a credential; emb_api_key is intentionally omitted from this display
         print()
 
     # Run ingestion

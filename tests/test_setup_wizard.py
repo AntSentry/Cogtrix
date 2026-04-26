@@ -1290,7 +1290,9 @@ class TestSanitizeYamlForPrompt:
         yaml_str = "services:\n  email:\n    password: smtp-pass\n    host: mail.example.com\n"
         result = _sanitize_yaml_for_prompt(yaml_str)
         assert "smtp-pass" not in result
-        assert "mail.example.com" in result
+        assert (
+            "mail.example.com" in result
+        )  # codeql[py/incomplete-url-substring-sanitization] test assertion — verifies non-secret field is preserved, not a security validator
 
     def test_invalid_yaml_returns_placeholder(self):
         result = _sanitize_yaml_for_prompt("{bad: yaml: content")

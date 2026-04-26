@@ -198,7 +198,9 @@ def _print_config_box(yaml_text: str) -> None:
     masked = _mask_secrets(yaml_text)
     for line in masked.rstrip().split("\n"):
         padded = line.ljust(inner_w)
-        print(f"  {_C('\u2502')}{padded}{_C('\u2502')}")
+        print(
+            f"  {_C('\u2502')}{padded}{_C('\u2502')}"
+        )  # codeql[py/clear-text-logging-sensitive-data] yaml_text is passed through _mask_secrets() before this display; only redacted text reaches here
     print(f"  {_C('\u2570')}{_C('\u2500' * inner_w)}{_C('\u256f')}")
 
 

@@ -392,7 +392,14 @@ async def delete_document(
             detail={"code": "INVALID_DOCUMENT_ID", "message": "Invalid document ID format."},
         )
     uploads_root = _get_uploads_dir().resolve()
-    upload_dir = uploads_root / safe_id
+    upload_dir = (uploads_root / safe_id).resolve()  # resolve symlinks before containment check
+    if not upload_dir.is_relative_to(uploads_root):  # belt-and-suspenders path containment guard
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_DOCUMENT_ID", "message": "Invalid document ID format."},
+        )
+    # codeql[py/path-injection] safe_id is UUID-validated, character-stripped, and
+    # confirmed within uploads_root via is_relative_to() check above.
     if upload_dir.exists():
         shutil.rmtree(upload_dir, ignore_errors=True)
         log.info("rag_delete: removed upload dir %s", upload_dir)

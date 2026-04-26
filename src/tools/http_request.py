@@ -368,9 +368,9 @@ _RE_STYLE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
 _RE_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _RE_SVG = re.compile(r"<svg[^>]*>.*?</svg>", re.DOTALL | re.IGNORECASE)
 _RE_BLOCK_ELEMENT = re.compile(r"<(?:p|div|br|h[1-6]|li|tr|section|article)[^>]*>", re.IGNORECASE)
-_RE_HTML_TAG = re.compile(
+_RE_HTML_TAG = re.compile(  # codeql[py/bad-tag-filter] not a security sanitizer — LLM text extraction only, not XSS prevention
     r"<[^>]{0,2000}>"
-)  # codeql[py/bad-tag-filter] not a security sanitizer — used only for LLM text extraction, not XSS prevention
+)
 _RE_INLINE_WS = re.compile(r"[^\S\n]+")
 _RE_MULTI_BLANK = re.compile(r"\n\s*\n+")
 
