@@ -62,6 +62,46 @@ class TestMCPServerConfig:
         cfg1.args.append("x")
         assert cfg2.args == []
 
+    def test_pin_field_default_is_true(self):
+        cfg = MCPServerConfig(name="test", url="http://localhost:8001/sse")
+        assert cfg.pin is True
+
+    def test_pin_field_explicit_false(self):
+        cfg = MCPServerConfig(name="test", url="http://localhost:8001/sse", pin=False)
+        assert cfg.pin is False
+
+    def test_sse_connect_uses_bounded_read_timeout(self):
+        """SSE connection must NOT use sse_read_timeout=None — unbounded streams hide network failures."""
+        import asyncio
+        import contextlib
+        from unittest.mock import patch
+
+        cfg = MCPServerConfig(name="s", url="http://localhost:9999/sse")
+        conn = MCPConnection(cfg)
+
+        captured_kwargs: dict = {}
+
+        @contextlib.asynccontextmanager
+        async def _fake_sse(**kwargs):
+            captured_kwargs.update(kwargs)
+            # Yield fake streams so MCPConnection.connect doesn't need a real server
+            raise ConnectionError("test sentinel — not a real connection")
+            yield  # type: ignore[misc]
+
+        with patch("src.mcp_client.sse_client", side_effect=_fake_sse):
+            try:
+                asyncio.run(conn.connect())
+            except Exception:
+                pass
+
+        assert (
+            "sse_read_timeout" in captured_kwargs
+        ), "sse_client must be called with an explicit sse_read_timeout keyword"
+        assert (
+            captured_kwargs["sse_read_timeout"] is not None
+        ), "sse_read_timeout=None is unbounded and hides network failures"
+        assert captured_kwargs["sse_read_timeout"] > 0, "sse_read_timeout must be a positive number"
+
 
 # ── json_schema_to_pydantic ───────────────────────────────────────────────────
 

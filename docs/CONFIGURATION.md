@@ -589,8 +589,11 @@ Transport is auto-detected from the config keys:
 | `headers` | object | `null` | HTTP headers for SSE transport (e.g., auth tokens) |
 | `requires_confirmation` | bool | `true` | Whether tools from this server need user confirmation |
 | `timeout` | int | `30` | Per-call timeout in seconds |
+| `pin` | bool | `true` | Pin all tools from this server into the active set at startup so the LLM sees them directly. Set to `false` for very large servers (hundreds of tools) to keep them in the on-demand pool instead. |
 
-MCP tools are registered into the on-demand pool and loaded by the agent via `request_tools`, just like built-in tools. They appear in `/tools` with an `[mcp]` tag.
+MCP tools with `pin: true` (the default) are pinned into the active tool set at startup — the LLM sees them in its bound function list from the very first turn and will prefer the most specific tool for a task. Tools from servers with `pin: false` remain in the on-demand pool and must be loaded via `request_tools`.
+
+They appear in `/tools` with an `[mcp]` tag.
 
 **Prerequisite:** Install the MCP SDK: `uv pip install "cogtrix[mcp]"` (or `pip install mcp`). If the package is not installed and `mcp_servers` is configured, a warning is logged and servers are skipped.
 

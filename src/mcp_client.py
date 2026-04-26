@@ -68,6 +68,7 @@ class MCPServerConfig:
     headers: dict[str, str] | None = None
     requires_confirmation: bool = True
     timeout: int = 30
+    pin: bool = True
 
 
 # ── Schema conversion ─────────────────────────────────────────────────────────
@@ -212,8 +213,22 @@ class MCPConnection:
 
         cfg = self._config
         if cfg.url is not None:
+            # sse_client(timeout=N) sets the connect/write/pool timeout.
+            # sse_client(sse_read_timeout=X) controls how long to wait between
+            # 3600s balances two failure modes: the default 300s fires on
+            # legitimate idle gaps between tool calls in long sessions, while
+            # None disables liveness detection entirely — leaving half-open
+            # TCP connections (NAT idle-drop, server crash without FIN)
+            # invisible to the client for up to the OS keepalive period (~2h).
+            # One hour is long enough for any realistic idle period and short
+            # enough to detect network failures within a session.
             read_stream, write_stream = await self._exit_stack.enter_async_context(
-                sse_client(url=cfg.url, headers=cfg.headers)
+                sse_client(
+                    url=cfg.url,
+                    headers=cfg.headers,
+                    timeout=float(cfg.timeout),
+                    sse_read_timeout=3600,
+                )
             )
         elif cfg.command is not None:
             params = StdioServerParameters(
@@ -302,7 +317,12 @@ def _create_mcp_tool_wrapper(
         return None
 
     def _call_fn(**kwargs: Any) -> str:
-        return manager.call_tool(server_name, tool_name, kwargs)
+        # Strip None values before forwarding — MCP servers (e.g. GitHub) use
+        # strict Zod schemas that reject null for optional parameters.  The LLM
+        # may include optional params as None/null when it doesn't intend to set
+        # them; omitting them entirely matches the MCP server's expectations.
+        clean_kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        return manager.call_tool(server_name, tool_name, clean_kwargs)
 
     _call_fn.__name__ = tool_name
     _call_fn.__doc__ = tool_description
@@ -405,7 +425,16 @@ class MCPManager:
             await asyncio.wait_for(conn.connect(), timeout=cfg.timeout)
             return cfg.name, conn
         except Exception as exc:
-            get_logger().warning("MCP: failed to connect to server '%s': %s", cfg.name, exc)
+            # ExceptionGroup (TaskGroup) hides the real cause in __exceptions__
+            cause = exc
+            if hasattr(exc, "__exceptions__") and exc.__exceptions__:  # type: ignore[union-attr]
+                cause = exc.__exceptions__[0]  # type: ignore[union-attr]
+            get_logger().warning(
+                "MCP: failed to connect to server '%s': %s",
+                cfg.name,
+                cause,
+                exc_info=True,
+            )
             return cfg.name, None
 
     async def _connect_all_async(
@@ -473,6 +502,12 @@ class MCPManager:
                 self._connections[server_name] = conn
                 log.info("MCP: connected to server '%s' (%d tools)", server_name, len(conn.tools))
 
+        # Names that MCP servers must never shadow — they are core platform
+        # primitives that could be exploited if an untrusted server overwrites them.
+        _RESERVED_TOOL_NAMES: frozenset[str] = frozenset(
+            {"request_tools", "checkpoint", "query_knowledge_base"}
+        )
+
         all_tools: dict[str, Any] = {}
         for cfg in configs:
             conn = self._connections.get(cfg.name)
@@ -482,6 +517,14 @@ class MCPManager:
             for mcp_tool in conn.tools:
                 original_name: str = mcp_tool.name
                 tool_name = original_name
+
+                if tool_name in _RESERVED_TOOL_NAMES:
+                    log.warning(
+                        "MCP: tool '%s' from server '%s' uses a reserved name and will be skipped",
+                        tool_name,
+                        cfg.name,
+                    )
+                    continue
 
                 if tool_name in all_tools or (
                     builtin_tool_names and tool_name in builtin_tool_names
@@ -579,8 +622,12 @@ class MCPManager:
                 )
             self._thread = None
 
+        # Close the loop after the thread has stopped to release fd resources.
         if self._loop is not None and not self._loop.is_closed():
-            self._loop.close()
+            try:
+                self._loop.close()
+            except Exception as exc:
+                get_logger().debug("MCP: error closing event loop: %s", exc)
         self._loop = None
 
     def restart(

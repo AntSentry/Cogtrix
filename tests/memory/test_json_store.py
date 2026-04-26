@@ -127,6 +127,21 @@ class TestMessageToDict:
         d = _message_to_dict(msg)
         assert "reasoning_content" not in d
 
+    def test_reasoning_content_truncated_at_8192_chars(self):
+        """Long reasoning_content is capped to prevent unbounded JSON growth."""
+        if not _LC_AVAILABLE:
+            pytest.skip("langchain not installed")
+        long_rc = "x" * 10_000
+        msg = AIMessage(content="hi", additional_kwargs={"reasoning_content": long_rc})
+        d = _message_to_dict(msg)
+        rc = d.get("reasoning_content", "")
+        assert (
+            len(rc) <= 8192 + 20
+        ), f"reasoning_content should be capped near 8192 chars, got {len(rc)}"
+        assert (
+            "truncated" in rc or len(rc) <= 8192
+        ), "reasoning_content must contain a truncation marker or be at most 8192 chars"
+
 
 # ---------------------------------------------------------------------------
 # _dict_to_message

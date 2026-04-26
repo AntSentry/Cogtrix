@@ -76,6 +76,50 @@ class SessionState:
         with self._lock:
             return frozenset(self.denials)
 
+    # ── loaded_tools helpers ─────────────────────────────────────────────────
+
+    def add_loaded_tool(self, tool_name: str) -> None:
+        with self._lock:
+            self.loaded_tools.add(tool_name)
+
+    def remove_loaded_tool(self, tool_name: str) -> None:
+        with self._lock:
+            self.loaded_tools.discard(tool_name)
+
+    def get_loaded_snapshot(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self.loaded_tools)
+
+    # ── pinned_tools helpers ─────────────────────────────────────────────────
+
+    def add_pinned_tool(self, tool_name: str) -> None:
+        with self._lock:
+            self.pinned_tools.add(tool_name)
+            self.loaded_tools.add(tool_name)
+
+    def remove_pinned_tool(self, tool_name: str) -> None:
+        with self._lock:
+            self.pinned_tools.discard(tool_name)
+            self.loaded_tools.discard(tool_name)
+
+    def get_pinned_snapshot(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self.pinned_tools)
+
+    # ── approvals helpers ────────────────────────────────────────────────────
+
+    def add_approval(self, tool_name: str) -> None:
+        with self._lock:
+            self.approvals.add(tool_name)
+
+    def revoke_approval(self, tool_name: str) -> None:
+        with self._lock:
+            self.approvals.discard(tool_name)
+
+    def get_approvals_snapshot(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self.approvals)
+
     def reset_for_new_session(self) -> None:
         """Clear session-scoped state. Preserves no_confirm and tool catalogs.
 
@@ -88,11 +132,9 @@ class SessionState:
         with self._lock:
             self.denials.clear()
             self.deny_all = False
-        # approvals/loaded_tools/pinned_tools are not guarded by _lock yet;
-        # clear them outside the lock to avoid holding it for unbounded time.
-        self.loaded_tools.clear()
-        self.pinned_tools.clear()
-        self.approvals.clear()
+            self.loaded_tools.clear()
+            self.pinned_tools.clear()
+            self.approvals.clear()
 
     def reset_for_new_prompt(self) -> None:
         """Reset per-prompt state.
@@ -103,4 +145,4 @@ class SessionState:
         """
         with self._lock:
             self.deny_all = False
-        self.loaded_tools &= self.pinned_tools
+            self.loaded_tools &= self.pinned_tools

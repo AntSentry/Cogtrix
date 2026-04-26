@@ -194,8 +194,90 @@ class TestBuildAgentGraph:
         ai_messages = [m for m in messages if isinstance(m, AIMessage) and m.content]
         assert any("All done" in m.content for m in ai_messages)
 
-    def test_unknown_tool_fuzzy_match(self):
-        """Calling a tool not in active_tools_list but in available_tools activates it."""
+    def test_fuzzy_matched_available_tool_returns_guidance(self):
+        """Fuzzy-resolving a tool in available_tools also returns guidance, not auto-load.
+
+        Uses 'search_web_tool' which fuzzy-matches 'search_web' via shared tokens
+        and word-containment boost (score > 0.65 threshold).
+        """
+        # LLM calls "search_web_tool" (typo), fuzzy-match resolves to "search_web" in available
+        tool_call = {"name": "search_web_tool", "args": {}, "id": "call_fuzzy2"}
+        ai_with_tools = AIMessage(content="", tool_calls=[tool_call], id="m_fuzzy2")
+        final_response = AIMessage(content="Done", id="m_final2")
+
+        available_tool = MagicMock()
+        available_tool.name = "search_web"
+        available_tool.invoke.return_value = ToolMessage(
+            content="result", tool_call_id="call_fuzzy2", name="search_web"
+        )
+
+        mock_llm = _make_mock_llm([ai_with_tools, final_response])
+        mock_llm.bind_tools.return_value = mock_llm
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={"search_web": available_tool},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        with patch("cogtrix._spinner"):
+            result = graph.invoke({"messages": [HumanMessage(content="search")]})
+
+        messages = result.get("messages", [])
+        tool_messages = [m for m in messages if isinstance(m, ToolMessage)]
+        # search_web must NOT be auto-loaded; guidance message returned instead
+        assert not any(
+            t.content == "result" for t in tool_messages
+        ), "available tool must not be invoked directly — requires request_tools() first"
+        assert any(
+            "request_tools" in (t.content or "") for t in tool_messages
+        ), "LLM must be told to use request_tools() when calling a fuzzy-matched available tool"
+
+    def test_denied_available_tool_returns_disabled_message(self):
+        """A tool in available_tools that is denied returns 'disabled' message."""
+        from src.orchestration.session_state import SessionState
+
+        tool_call = {"name": "search_web", "args": {}, "id": "call_denied"}
+        ai_with_tools = AIMessage(content="", tool_calls=[tool_call], id="m_denied")
+        final_response = AIMessage(content="Done", id="m_final_denied")
+
+        available_tool = MagicMock()
+        available_tool.name = "search_web"
+
+        session = SessionState()
+        session.deny_tool("search_web")
+
+        mock_llm = _make_mock_llm([ai_with_tools, final_response])
+        mock_llm.bind_tools.return_value = mock_llm
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={"search_web": available_tool},
+            registry=_make_registry(),
+            approvals=set(),
+            session_state=session,
+        )
+        with patch("cogtrix._spinner"):
+            result = graph.invoke({"messages": [HumanMessage(content="search")]})
+
+        messages = result.get("messages", [])
+        tool_messages = [m for m in messages if isinstance(m, ToolMessage)]
+        assert any(
+            "disabled" in (t.content or "").lower() for t in tool_messages
+        ), "denied tool must produce a 'disabled' message rather than guidance or invocation"
+
+    def test_unknown_tool_returns_discovery_guidance(self):
+        """Calling a tool that is in available_tools but not active now returns
+        guidance to use request_tools(query=...) instead of silently auto-loading.
+
+        This enforces tool equality: all tools — built-in and MCP — must be
+        discovered through request_tools so the model picks the most specific
+        one rather than falling back to training-familiar generics.
+        """
         tool_call = {"name": "search_web", "args": {}, "id": "call_fuzzy"}
         ai_with_tools = AIMessage(content="", tool_calls=[tool_call], id="m_fuzzy")
         final_response = AIMessage(content="Found it", id="m_final")
@@ -223,11 +305,13 @@ class TestBuildAgentGraph:
         with patch("cogtrix._spinner"):
             result = graph.invoke({"messages": [HumanMessage(content="search")]})
 
-        assert any(t.name == "search_web" for t in active_tools_list)
+        # Tool must NOT be auto-loaded — it stays in available_tools
+        assert not any(t.name == "search_web" for t in active_tools_list)
 
+        # The agent must receive guidance to use request_tools instead
         messages = result.get("messages", [])
         tool_messages = [m for m in messages if isinstance(m, ToolMessage)]
-        assert any("search result" in m.content for m in tool_messages)
+        assert any("request_tools" in m.content for m in tool_messages)
 
 
 # ---------------------------------------------------------------------------
@@ -266,11 +350,13 @@ class TestRunAgent:
         ai_contents = [m.content for m in collected if isinstance(m, AIMessage)]
         assert any("Populated!" in c for c in ai_contents)
 
-    def test_active_tools_modified_in_place(self):
-        """Tool expansion inside the graph is visible to the caller via active_tools_list.
+    def test_on_demand_tool_not_auto_loaded(self):
+        """Tools in available_tools are NOT auto-loaded when called directly.
 
-        The list must be non-empty when passed to run_agent so that the ``or []``
-        guard in run_agent uses the caller's object rather than a new one.
+        The agent must be guided to use request_tools(query=...) instead.
+        This ensures all tools are discovered through the same mechanism,
+        preventing training-data bias from favouring familiar tool names.
+        The active_tools_list must not gain the on-demand tool.
         """
         tool_call = {"name": "new_tool", "args": {}, "id": "tc1"}
         ai_with_tools = AIMessage(content="", tool_calls=[tool_call], id="expand_m1")
@@ -303,7 +389,10 @@ class TestRunAgent:
                 active_tools_list=active_tools_list,
             )
 
-        assert any(getattr(t, "name", None) == "new_tool" for t in active_tools_list)
+        # new_tool must NOT be auto-loaded into active_tools_list
+        assert not any(getattr(t, "name", None) == "new_tool" for t in active_tools_list)
+        # sentinel must still be present (list not corrupted)
+        assert any(getattr(t, "name", None) == "sentinel" for t in active_tools_list)
 
 
 # ---------------------------------------------------------------------------

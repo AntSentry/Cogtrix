@@ -2631,6 +2631,7 @@ class SlashCommandRegistry:
                         ),
                         "source": "mcp",
                         "server": (tool_obj.metadata or {}).get("server", ""),
+                        "pin": True,  # conservative default: matches startup behavior
                     }
                     reg.tool_metadata[tname] = meta
                     _session.all_tool_originals[tname] = tool_obj
@@ -5364,7 +5365,7 @@ def main():
 
     # ── Connect to MCP servers ───────────────────────────────────────────────
     _mcp_manager: MCPManager | None = None  # type: ignore[assignment]
-    if MCP_AVAILABLE and config.mcp_servers:
+    if MCP_AVAILABLE and config.mcp_servers and tool_filter != "none":
         _mcp_manager = MCPManager()
         _KNOWN_MCP_FIELDS = {
             "command",
@@ -5374,6 +5375,7 @@ def main():
             "headers",
             "requires_confirmation",
             "timeout",
+            "pin",
         }
         _mcp_configs = []
         for _mcp_name, _srv_cfg in config.mcp_servers.items():
@@ -5386,15 +5388,19 @@ def main():
                 )
             _filtered = {k: v for k, v in _srv_cfg.items() if k in _KNOWN_MCP_FIELDS}
             _mcp_configs.append(MCPServerConfig(name=_mcp_name, **_filtered))
+        # Build a map of server_name -> pin so we can tag each tool's metadata.
+        _mcp_pin_map = {cfg.name: cfg.pin for cfg in _mcp_configs}
         mcp_tools = _mcp_manager.connect_all(_mcp_configs, builtin_tool_names=set(registry.tools))
         for tool_name, tool_obj in mcp_tools.items():
             registry.tools[tool_name] = tool_obj
+            _srv_name = (tool_obj.metadata or {}).get("server", "")
             registry.tool_metadata[tool_name] = {
                 "requires_confirmation": (tool_obj.metadata or {}).get(
                     "requires_confirmation", True
                 ),
                 "source": "mcp",
-                "server": (tool_obj.metadata or {}).get("server", ""),
+                "server": _srv_name,
+                "pin": _mcp_pin_map.get(_srv_name, True),
             }
         if mcp_tools:
             log.info(
@@ -5433,6 +5439,39 @@ def main():
         if available_tools:
             # Apply preset: only active tools stay in registry
             registry.tools = active_dict
+
+        # Auto-pin MCP tools whose server config has pin=True (the default).
+        # apply_tool_preset() moves every tool into available_tools because all
+        # mode presets are empty. The LLM never discovers on-demand tools that
+        # are not in its training data, so MCP tools would be permanently invisible.
+        # This pass promotes them back into the active set so the LLM sees them
+        # in its bound function list from the very first turn.
+        for _mcp_tool_name in list(available_tools):
+            if registry.tool_metadata.get(_mcp_tool_name, {}).get("pin", False):
+                _mcp_tool = available_tools.pop(_mcp_tool_name)
+                registry.tools[_mcp_tool_name] = _mcp_tool
+                _session.loaded_tools.add(_mcp_tool_name)
+                _session.pinned_tools.add(_mcp_tool_name)
+                log.debug(
+                    "Auto-pinned MCP tool '%s' from server '%s'",
+                    _mcp_tool_name,
+                    registry.tool_metadata[_mcp_tool_name].get("server", "?"),
+                )
+
+        # Warn when too many MCP tools are pinned — each schema consumes ~300 tokens
+        _pinned_mcp_count = sum(
+            1
+            for n in _session.pinned_tools
+            if registry.tool_metadata.get(n, {}).get("source") == "mcp"
+        )
+        if _pinned_mcp_count > 50:
+            log.warning(
+                "MCP: %d tools are pinned into the active set (pin=True). "
+                "This adds ~%d tokens of tool schema overhead per turn. "
+                "Consider setting pin: false for large MCP servers.",
+                _pinned_mcp_count,
+                _pinned_mcp_count * 300,
+            )
 
         # Auto-activate query_knowledge_base when a knowledge base exists
         if rag_should_auto_activate() and "query_knowledge_base" in available_tools:

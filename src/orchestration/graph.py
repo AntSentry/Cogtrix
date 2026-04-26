@@ -605,6 +605,16 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
     return corrected
 
 
+def _safe_tool_name(name: str, max_len: int = 80) -> str:
+    """Strip everything except word chars, hyphens, and dots; truncate.
+
+    Prevents model-supplied names from carrying injection payload into
+    guidance messages that are fed back to the model.
+    """
+    sanitized = re.sub(r"[^\w\-\.]", "", name)
+    return sanitized[:max_len] if sanitized else "<unknown>"
+
+
 def build_agent_graph(
     llm: Any = None,
     system_prompt: str = "",
@@ -1497,7 +1507,9 @@ def build_agent_graph(
                     tool_call_id=call["id"],
                     name=tool_name,
                 )
-            result = tool.invoke(tool_input, run_config)
+            _corrected = _correct_tool_args(tool, call.get("args", {}))
+            _corrected_input = {**tool_input, "args": _corrected}
+            result = tool.invoke(_corrected_input, run_config)
 
             # Soft budget nudge: after N calls to the same tool, hint to synthesize.
             _cnt = _tool_call_counts.get(tool_name, 0)
@@ -1586,9 +1598,7 @@ def build_agent_graph(
                 if tool_name == "request_tools":
                     saw_request_tools = True
             else:
-                can_expand = auto_expansion_count[0] < _MAX_TOOL_EXPANSIONS
-
-                if can_expand and _available_tools_ref[0]:
+                if _available_tools_ref[0]:
                     match, source = _resolve_tool_name(
                         tool_name,
                         _available_tools_ref[0],
@@ -1607,136 +1617,44 @@ def build_agent_graph(
                             )
                         )
                         continue
-                    tool_obj = _available_tools_ref[0].pop(match)
-                    tool_catalog.pop(match, None)
-                    # Resolve LazyToolProxy before adding to active tools —
-                    # bind_tools() requires real StructuredTool objects.
-                    # Use isinstance() rather than hasattr() to avoid
-                    # accidentally calling _resolve() on MagicMock objects
-                    # in tests or other non-proxy objects that happen to have
-                    # a _resolve attribute.
-                    if isinstance(tool_obj, _LazyToolProxy):
-                        tool_obj = tool_obj._resolve()
-                        if tool_obj is None:
-                            result_msgs.append(
-                                ToolMessage(
-                                    content=f"Tool '{match}' could not be loaded.",
-                                    tool_call_id=call["id"],
-                                    name=tool_name,
-                                )
-                            )
-                            continue
-                    apply_output_cap(tool_obj, output_cap)
-                    if registry is not None and registry.requires_confirmation(match):
-                        if session_state.no_confirm:
-                            approvals.add(match)
-                        tool_obj = _safe_wrap(
-                            tool_obj,
-                            match,
-                            registry,
-                            approvals,
-                            session_state=session_state,
-                            ui=confirmation_ui,
-                            git_native=git_native,
+                    # Do NOT auto-load the tool. Requiring the model to go through
+                    # request_tools() ensures all tools — built-in and MCP — are
+                    # discovered through the same catalog, preventing training-data
+                    # bias from favouring familiar tool names over more specific ones.
+                    result_msgs.append(
+                        ToolMessage(
+                            content=(
+                                f"Tool '{match}' is available but not loaded. "
+                                f'Call request_tools(query="<describe what you need to do>") '
+                                f"to find and load the best tool for your task. "
+                                f"Using the semantic query ensures you get the most specific "
+                                f"tool available rather than a generic alternative."
+                            ),
+                            tool_call_id=call["id"],
+                            name=tool_name,
                         )
-                    active_tools_list.append(tool_obj)
-                    active_names_ref.add(match)
-                    tool_lookup_ref[match] = tool_obj
-                    tools_activated.append(match)
-                    session_state.loaded_tools.add(match)
-                    auto_expansion_count[0] += 1
-
-                    if match != tool_name:
-                        guidance_lines.append(
-                            f"'{tool_name}' resolved to '{match}' (now activated)."
-                        )
-
-                    if tool_call_guard is not None:
-                        _guard_result = tool_call_guard(match, call.get("args", {}))
-                        if hasattr(_guard_result, "is_safe") and not _guard_result.is_safe:
-                            log.warning(
-                                "Tool call blocked [%s]: %s — %s",
-                                getattr(_guard_result, "guard_name", ""),
-                                match,
-                                getattr(_guard_result, "reason", ""),
-                            )
-                            result_msgs.append(
-                                ToolMessage(
-                                    content=(
-                                        f"Tool call blocked by security policy: "
-                                        f"{getattr(_guard_result, 'reason', 'blocked')}"
-                                    ),
-                                    tool_call_id=call["id"],
-                                    name=tool_name,
-                                )
-                            )
-                            continue
-                    try:
-                        corrected_args = _correct_tool_args(tool_obj, call.get("args", {}))
-                        corrected_input = {
-                            **call,
-                            "name": match,
-                            "type": "tool_call",
-                            "args": corrected_args,
-                        }
-                        result = tool_obj.invoke(corrected_input, config)
-                        # Store cache key under the resolved name so
-                        # deduplication works for both alias and canonical
-                        # name (BUG-198).
-                        resolved_call = {**call, "name": match}
-                        if isinstance(result, ToolMessage):
-                            _store_call_result(
-                                resolved_call,
-                                result.content if isinstance(result.content, str) else "",
-                            )
-                            result_msgs.append(result)
-                        else:
-                            text = str(result) if result is not None else ""
-                            _store_call_result(resolved_call, text)
-                            result_msgs.append(
-                                ToolMessage(
-                                    content=text,
-                                    tool_call_id=call["id"],
-                                    name=match,
-                                )
-                            )
-                    except UserCancelledRun:
-                        cancel_requested = True
-                        result_msgs.append(
-                            ToolMessage(
-                                content="User cancelled agent workflow",
-                                tool_call_id=call["id"],
-                                name=match,
-                            )
-                        )
-                        break
-                    except Exception as exc:
-                        log.warning("Tool %s raised: %s", match, exc, exc_info=True)
-                        result_msgs.append(
-                            ToolMessage(
-                                content=f"Error executing {match}: {exc}",
-                                tool_call_id=call["id"],
-                                name=match,
-                            )
-                        )
+                    )
+                    continue
 
                 elif match and source == "active":
                     guidance_lines.append(
-                        f"'{tool_name}' is not a tool name. "
-                        f"Use the already-active tool '{match}' instead."
+                        f"'{_safe_tool_name(tool_name)}' is not a tool name. "
+                        f"Use the already-active tool '{_safe_tool_name(match)}' instead."
                     )
                     result_msgs.append(
                         ToolMessage(
                             content=(
-                                f"'{tool_name}' is not a valid tool. "
-                                f"Did you mean '{match}'? It is already active."
+                                f"'{_safe_tool_name(tool_name)}' is not a valid tool. "
+                                f"Did you mean '{_safe_tool_name(match)}'? It is already active."
                             ),
                             tool_call_id=call["id"],
                             name=tool_name,
                         )
                     )
                 else:
-                    guidance_lines.append(f"'{tool_name}' does not match any known tool.")
+                    guidance_lines.append(
+                        f"'{_safe_tool_name(tool_name)}' does not match any known tool."
+                    )
                     result_msgs.append(
                         ToolMessage(
                             content=f"'{tool_name}' is not a valid tool and could not be resolved.",
@@ -1764,25 +1682,25 @@ def build_agent_graph(
                 if _pmatch and _pmatch in session_state.denials:
                     # F4: pre-filter must respect denials, same as serial path
                     guidance_lines.append(
-                        f"'{_pname}' has been disabled this session and cannot be re-loaded."
+                        f"'{_safe_tool_name(_pname)}' has been disabled this session and cannot be re-loaded."
                     )
                     result_msgs.append(
                         ToolMessage(
-                            content=f"'{_pname}' is disabled for this session.",
+                            content=f"'{_safe_tool_name(_pname)}' is disabled for this session.",
                             tool_call_id=_pcall["id"],
                             name=_pname,
                         )
                     )
                 elif _pmatch and _psource == "active":
                     guidance_lines.append(
-                        f"'{_pname}' is not a tool name. "
-                        f"Use the already-active tool '{_pmatch}' instead."
+                        f"'{_safe_tool_name(_pname)}' is not a tool name. "
+                        f"Use the already-active tool '{_safe_tool_name(_pmatch)}' instead."
                     )
                     result_msgs.append(
                         ToolMessage(
                             content=(
-                                f"'{_pname}' is not a valid tool. "
-                                f"Did you mean '{_pmatch}'? It is already active."
+                                f"'{_safe_tool_name(_pname)}' is not a valid tool. "
+                                f"Did you mean '{_safe_tool_name(_pmatch)}'? It is already active."
                             ),
                             tool_call_id=_pcall["id"],
                             name=_pname,
@@ -1792,21 +1710,23 @@ def build_agent_graph(
                     # F3: tool exists in the on-demand pool but is not yet active —
                     # give an actionable hint rather than the generic "not resolved"
                     guidance_lines.append(
-                        f"'{_pname}' matched '{_pmatch}' which is available but not active. "
-                        f"Call request_tools(add=['{_pmatch}']) first, then retry."
+                        f"'{_safe_tool_name(_pname)}' matched '{_safe_tool_name(_pmatch)}' which is available but not active. "
+                        f"Call request_tools(add=['{_safe_tool_name(_pmatch)}']) first, then retry."
                     )
                     result_msgs.append(
                         ToolMessage(
                             content=(
-                                f"'{_pname}' matched '{_pmatch}' but it is not yet active. "
-                                f"Use request_tools(add=['{_pmatch}']) to load it first."
+                                f"'{_safe_tool_name(_pname)}' matched '{_safe_tool_name(_pmatch)}' but it is not yet active. "
+                                f"Use request_tools(add=['{_safe_tool_name(_pmatch)}']) to load it first."
                             ),
                             tool_call_id=_pcall["id"],
                             name=_pname,
                         )
                     )
                 else:
-                    guidance_lines.append(f"'{_pname}' does not match any known tool.")
+                    guidance_lines.append(
+                        f"'{_safe_tool_name(_pname)}' does not match any known tool."
+                    )
                     result_msgs.append(
                         ToolMessage(
                             content=f"'{_pname}' is not a valid tool and could not be resolved.",
@@ -1917,14 +1837,14 @@ def build_agent_graph(
                     _existing_active = {getattr(t, "name", "") for t in active_tools_list}
                     if session_state.is_denied(rname):
                         guidance_lines.append(
-                            f"'{rname}' has been disabled this session and cannot be re-loaded."
+                            f"'{_safe_tool_name(rname)}' has been disabled this session and cannot be re-loaded."
                         )
                         continue
                     if rname not in _available_tools_ref[0] and rname not in _existing_active:
                         # Tool is not known at all — give early feedback so the
                         # model doesn't keep requesting a non-existent tool name.
                         guidance_lines.append(
-                            f"'{rname}' is not a recognised tool name and cannot be loaded. "
+                            f"'{_safe_tool_name(rname)}' is not a recognised tool name and cannot be loaded. "
                             "Call request_tools() with no arguments to see the available catalog."
                         )
                         continue
@@ -1972,7 +1892,7 @@ def build_agent_graph(
                         continue
                     if rname in protected:
                         guidance_lines.append(
-                            f"'{rname}' is core to this mode and cannot be released."
+                            f"'{_safe_tool_name(rname)}' is core to this mode and cannot be released."
                         )
                     elif rname in active_names_ref:
                         idx = next(
@@ -1994,7 +1914,9 @@ def build_agent_graph(
                             if rname in tool_lookup_ref:
                                 del tool_lookup_ref[rname]
                     else:
-                        guidance_lines.append(f"'{rname}' is not in the active set.")
+                        guidance_lines.append(
+                            f"'{_safe_tool_name(rname)}' is not in the active set."
+                        )
 
         # Circuit-breaker for repeated request_tools no-ops
         if saw_request_tools:

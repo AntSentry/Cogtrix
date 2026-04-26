@@ -94,8 +94,12 @@ def _message_to_dict(msg: Any) -> dict:
             # Preserve reasoning_content for DeepSeek round-trip: the API
             # requires this field to be echoed back in subsequent calls.
             # Without serialization it is lost on save/load, causing 400 errors.
+            # Cap at 8192 chars to prevent multi-KB CoT from compounding into
+            # very large JSON files that are fully loaded on every session restore.
             rc = (msg.additional_kwargs or {}).get("reasoning_content")
             if rc:
+                if len(rc) > 8192:
+                    rc = rc[:8192] + " … [truncated]"
                 d["reasoning_content"] = rc
 
         if ts:

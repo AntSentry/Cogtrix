@@ -196,6 +196,69 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         log.warning("Could not initialize tool registry: %s", exc)
         app.state.tool_registry = None
 
+    # Connect MCP servers and register their tools
+    app.state.mcp_manager = None
+    app.state.pinned_mcp_tool_names = set()  # type: ignore[var-annotated]
+    if cfg is not None and getattr(cfg, "mcp_servers", None):
+        try:
+            from src.mcp_client import MCP_AVAILABLE, MCPManager, MCPServerConfig
+
+            if MCP_AVAILABLE:
+                mcp_manager = MCPManager()
+                _KNOWN_MCP_FIELDS = {
+                    "command",
+                    "args",
+                    "env",
+                    "url",
+                    "headers",
+                    "requires_confirmation",
+                    "timeout",
+                    "pin",
+                }
+                mcp_configs = []
+                for _name, _srv_cfg in cfg.mcp_servers.items():
+                    _filtered = {k: v for k, v in _srv_cfg.items() if k in _KNOWN_MCP_FIELDS}
+                    mcp_configs.append(MCPServerConfig(name=_name, **_filtered))
+
+                _mcp_pin_map = {c.name: c.pin for c in mcp_configs}
+                tool_registry = app.state.tool_registry
+                mcp_tools = mcp_manager.connect_all(
+                    mcp_configs,
+                    builtin_tool_names=set((tool_registry.tools if tool_registry else {}).keys()),
+                )
+                if tool_registry is not None:
+                    for tool_name, tool_obj in mcp_tools.items():
+                        tool_registry.tools[tool_name] = tool_obj
+                        srv_name = (tool_obj.metadata or {}).get("server", "")
+                        tool_registry.tool_metadata[tool_name] = {
+                            "requires_confirmation": (tool_obj.metadata or {}).get(
+                                "requires_confirmation", True
+                            ),
+                            "source": "mcp",
+                            "server": srv_name,
+                            "pin": _mcp_pin_map.get(srv_name, True),
+                        }
+                        if _mcp_pin_map.get(srv_name, True):
+                            app.state.pinned_mcp_tool_names.add(tool_name)
+
+                app.state.mcp_manager = mcp_manager
+                log.info(
+                    "MCP: connected %d server(s), %d tool(s) registered (%d pinned)",
+                    len(mcp_configs),
+                    len(mcp_tools),
+                    len(app.state.pinned_mcp_tool_names),
+                )
+                if len(app.state.pinned_mcp_tool_names) > 50:
+                    log.warning(
+                        "MCP: %d tools are pinned (pin=True). "
+                        "This adds ~%d tokens of overhead per API turn. "
+                        "Consider setting pin: false for large MCP servers.",
+                        len(app.state.pinned_mcp_tool_names),
+                        len(app.state.pinned_mcp_tool_names) * 300,
+                    )
+        except Exception as exc:
+            log.warning("Could not initialize MCP servers: %s", exc)
+
     # Configure tool modules that rely on provider/model settings from config.
     if cfg is not None:
         try:
@@ -293,6 +356,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             log.info("Session registry stopped and sessions saved")
     except Exception as exc:
         log.warning("Error stopping session registry: %s", exc)
+
+    _mcp_mgr = getattr(app.state, "mcp_manager", None)
+    if _mcp_mgr is not None:
+        try:
+            _mcp_mgr.close_all()
+        except Exception as exc:
+            log.warning("Error stopping MCP manager: %s", exc)
 
     # Dispose the async engine connection pool
     try:

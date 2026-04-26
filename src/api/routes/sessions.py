@@ -266,6 +266,17 @@ async def create_session(
                             tool_obj = avail.pop(name)
                             atl = getattr(rc, "active_tools_list", None)
                             if atl is not None:
+                                # Apply safety wrapper if required (for audit trail even in no_confirm mode)
+                                if tool_registry.requires_confirmation(name):
+                                    from src.agent.safety import create_safe_tool_wrapper
+
+                                    tool_obj = create_safe_tool_wrapper(
+                                        tool_obj,
+                                        name,
+                                        tool_registry,
+                                        set(),  # no pre-approved set for initial load
+                                        session_state=ss,
+                                    )
                                 atl.append(tool_obj)
                 for name in body.auto_approve_tools:
                     ss.approvals.add(name)
