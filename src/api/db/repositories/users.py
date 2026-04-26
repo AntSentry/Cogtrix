@@ -22,6 +22,7 @@ class UserRepository:
         email: str,
         password_hash: str,
         role: str = "user",
+        org_id: str | None = None,
     ) -> User:
         """Insert a new User row and return it."""
         user = User(
@@ -30,6 +31,7 @@ class UserRepository:
             email=email.lower(),
             password_hash=password_hash,
             role=role,
+            org_id=org_id,
         )
         self._db.add(user)
         await self._db.flush()
@@ -89,6 +91,19 @@ class UserRepository:
         """Return all users ordered by creation time."""
         result = await self._db.execute(select(User).order_by(User.created_at))
         return list(result.scalars().all())
+
+    async def list_by_org(self, org_id: str) -> list[User]:
+        """Return all users belonging to the given organization."""
+        result = await self._db.execute(
+            select(User).where(User.org_id == org_id).order_by(User.created_at)
+        )
+        return list(result.scalars().all())
+
+    async def assign_org(self, user_id: str, org_id: str | None) -> User | None:
+        """Set or clear the org_id for a user; return the updated user or None."""
+        stmt = update(User).where(User.id == user_id).values(org_id=org_id).returning(User)
+        result = await self._db.execute(stmt)
+        return result.scalar_one_or_none()
 
     async def update_role(self, user_id: str, role: str) -> User | None:
         """Update the role of the user with the given UUID; return the updated user or None."""

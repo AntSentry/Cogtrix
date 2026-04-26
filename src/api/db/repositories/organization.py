@@ -1,0 +1,114 @@
+"""Organization repository — CRUD operations for the Organization ORM model."""
+
+from __future__ import annotations
+
+import json
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.api.db.models import Organization, User
+
+
+class OrganizationRepository:
+    """Data access layer for Organization records."""
+
+    def __init__(self, db: AsyncSession) -> None:
+        self._db = db
+
+    async def create(
+        self,
+        *,
+        org_id: str,
+        name: str,
+        slug: str,
+        plan: str = "free",
+        settings: dict | None = None,
+    ) -> Organization:
+        """Insert a new Organization row and return it."""
+        org = Organization(
+            id=org_id,
+            name=name,
+            slug=slug,
+            plan=plan,
+            settings=json.dumps(settings) if settings is not None else None,
+        )
+        self._db.add(org)
+        await self._db.flush()
+        await self._db.refresh(org)
+        return org
+
+    async def get_by_id(self, org_id: str) -> Organization | None:
+        """Return the organization with the given UUID, or None."""
+        result = await self._db.execute(select(Organization).where(Organization.id == org_id))
+        return result.scalar_one_or_none()
+
+    async def get_by_slug(self, slug: str) -> Organization | None:
+        """Return the organization with the given slug, or None."""
+        result = await self._db.execute(select(Organization).where(Organization.slug == slug))
+        return result.scalar_one_or_none()
+
+    async def get_by_name(self, name: str) -> Organization | None:
+        """Return the organization with the given name, or None."""
+        result = await self._db.execute(select(Organization).where(Organization.name == name))
+        return result.scalar_one_or_none()
+
+    async def list_all(self, *, include_inactive: bool = False) -> list[Organization]:
+        """Return all organizations ordered by creation time."""
+        stmt = select(Organization).order_by(Organization.created_at)
+        if not include_inactive:
+            stmt = stmt.where(Organization.is_active.is_(True))
+        result = await self._db.execute(stmt)
+        return list(result.scalars().all())
+
+    async def update(
+        self,
+        org_id: str,
+        *,
+        name: str | None = None,
+        plan: str | None = None,
+        settings: dict | None = None,
+        is_active: bool | None = None,
+    ) -> Organization | None:
+        """Partially update an organization; return the updated row or None."""
+        values: dict = {}
+        if name is not None:
+            values["name"] = name
+        if plan is not None:
+            values["plan"] = plan
+        if settings is not None:
+            values["settings"] = json.dumps(settings)
+        if is_active is not None:
+            values["is_active"] = is_active
+        if not values:
+            return await self.get_by_id(org_id)
+        stmt = (
+            update(Organization)
+            .where(Organization.id == org_id)
+            .values(**values)
+            .returning(Organization)
+        )
+        result = await self._db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def delete(self, org_id: str) -> bool:
+        """Hard-delete the organization; return True if a row was deleted."""
+        stmt = delete(Organization).where(Organization.id == org_id)
+        result = await self._db.execute(stmt)
+        return result.rowcount > 0
+
+    async def list_users(self, org_id: str) -> list[User]:
+        """Return all users belonging to the given organization."""
+        result = await self._db.execute(
+            select(User).where(User.org_id == org_id).order_by(User.created_at)
+        )
+        return list(result.scalars().all())
+
+    async def count_users(self, org_id: str) -> int:
+        """Return the number of users in the given organization."""
+        from sqlalchemy import func
+
+        result = await self._db.execute(
+            select(func.count()).select_from(User).where(User.org_id == org_id)
+        )
+        return result.scalar_one()
