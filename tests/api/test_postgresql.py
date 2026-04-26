@@ -253,18 +253,22 @@ class TestMigration0002:
         bind.dialect.name = dialect_name
         return bind
 
-    def test_upgrade_calls_alter_column_on_sqlite(self):
-        """On SQLite both Boolean columns get server_default corrected."""
+    def test_upgrade_calls_batch_alter_on_sqlite(self):
+        """On SQLite both Boolean columns get server_default corrected via batch mode."""
         m = _load_migration_0002()
         bind = self._make_bind("sqlite")
+        batch_ctx = MagicMock()
+        batch_ctx.__enter__ = MagicMock(return_value=batch_ctx)
+        batch_ctx.__exit__ = MagicMock(return_value=False)
         with patch.object(m.op, "get_bind", return_value=bind):
-            with patch.object(m.op, "alter_column") as mock_alter:
+            with patch.object(m.op, "batch_alter_table", return_value=batch_ctx) as mock_batch:
                 m.upgrade()
 
-        assert mock_alter.call_count == 2
-        tables_patched = {c.args[0] for c in mock_alter.call_args_list}
+        assert mock_batch.call_count == 2
+        tables_patched = {c.args[0] for c in mock_batch.call_args_list}
         assert "refresh_tokens" in tables_patched
         assert "api_keys" in tables_patched
+        assert batch_ctx.alter_column.call_count == 2
 
     def test_upgrade_skips_alter_column_on_postgresql(self):
         """On PostgreSQL upgrade() is a no-op — no ALTER TABLE emitted."""
