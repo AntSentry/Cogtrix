@@ -211,7 +211,7 @@ class TestGemmaConnectivity:
             {
                 "model": _GEMMA_MODEL,
                 "messages": [{"role": "user", "content": "Reply with just the word PONG."}],
-                "max_tokens": 10,
+                "max_tokens": 32,
             }
         ).encode()
         req = urllib.request.Request(
