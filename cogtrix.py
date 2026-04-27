@@ -6165,6 +6165,15 @@ def main():
                 user_input = input(_prompt).strip()
 
             if not user_input:
+                # Guard against a tight busy-loop when stdin is an orphaned
+                # PTY slave (e.g. `docker compose run` with the terminal
+                # subsequently disconnected).  In that state, input() returns
+                # "" immediately instead of blocking, which would peg one CPU
+                # core at ~100%.  A short sleep keeps the loop alive for cron
+                # jobs while consuming negligible CPU.  See issue #100.
+                import time as _time
+
+                _time.sleep(0.05)
                 continue
 
             already_optimized = False
