@@ -47,6 +47,7 @@ from src.api.routes import (
     messages,
     rag,
     saml,
+    scim,
     sessions,
     system,
     tasks,
@@ -537,6 +538,8 @@ def create_app() -> FastAPI:
     app.include_router(users.router, prefix=api_prefix)
     app.include_router(workflows.router, prefix=api_prefix)
     app.include_router(saml.router, prefix=api_prefix)
+    # SCIM is mounted at /scim/v2/ (no api_prefix — standard SCIM path)
+    app.include_router(scim.router)
 
     # WebSocket routers — prefixed /ws/v1 (embedded in route modules)
     app.include_router(messages.ws_router)

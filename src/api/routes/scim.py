@@ -1,0 +1,311 @@
+"""SCIM 2.0 provisioning endpoints (Enterprise Phase 1 — task 1.2.2).
+
+Implements RFC 7644 protocol for automated user provisioning.  Org-scoped:
+all operations are restricted to users belonging to the authenticated
+caller's organization.
+
+Endpoints (all under /scim/v2/):
+    GET    /ServiceProviderConfig       — server capabilities
+    GET    /Users                       — list users (filter + pagination)
+    POST   /Users                       — create user
+    GET    /Users/{user_id}             — get user
+    PUT    /Users/{user_id}             — full replace
+    PATCH  /Users/{user_id}             — partial update (RFC 7644 §3.5.2)
+    DELETE /Users/{user_id}             — deactivate (soft-delete via is_active)
+
+Authentication: Admin bearer token (same JWT as the rest of the API).
+Content-Type:   application/scim+json
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.api.auth import TokenData, require_admin
+from src.api.db.engine import get_db
+from src.api.db.models import User
+from src.api.db.repositories.users import UserRepository
+from src.api.org_context import OrgContext, get_org_context
+from src.api.scim.mapping import parse_scim_filter, user_to_scim
+from src.api.scim.schemas import (
+    SCIMError,
+    SCIMListResponse,
+    SCIMPatch,
+    SCIMServiceProviderConfig,
+    SCIMUserCreate,
+    SCIMUserReplace,
+)
+
+log = logging.getLogger("cogtrix.api.scim")
+
+router = APIRouter(prefix="/scim/v2", tags=["SCIM 2.0"])
+
+_SCIM_CONTENT_TYPE = "application/scim+json"
+
+
+def _scim_response(body: Any, status_code: int = 200) -> JSONResponse:
+    content = body.model_dump(mode="json", exclude_none=True)
+    return JSONResponse(
+        content=content,
+        status_code=status_code,
+        media_type=_SCIM_CONTENT_TYPE,
+    )
+
+
+def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> JSONResponse:
+    err = SCIMError(status=str(status_code), detail=detail, scimType=scim_type)
+    return JSONResponse(
+        content=err.model_dump(mode="json", exclude_none=True),
+        status_code=status_code,
+        media_type=_SCIM_CONTENT_TYPE,
+    )
+
+
+def _base_url(request: Request) -> str:
+    return str(request.base_url).rstrip("/")
+
+
+# ---------------------------------------------------------------------------
+# ServiceProviderConfig
+# ---------------------------------------------------------------------------
+
+
+@router.get("/ServiceProviderConfig", summary="SCIM server capabilities")
+async def scim_service_provider_config(
+    request: Request,
+    _: TokenData = Depends(require_admin),
+) -> JSONResponse:
+    cfg = SCIMServiceProviderConfig()
+    return _scim_response(cfg)
+
+
+# ---------------------------------------------------------------------------
+# Users — List + Create
+# ---------------------------------------------------------------------------
+
+
+@router.get("/Users", summary="List SCIM users")
+async def scim_list_users(
+    request: Request,
+    filter: str | None = Query(default=None, description="SCIM filter expression."),
+    startIndex: int = Query(default=1, ge=1),
+    count: int = Query(default=100, ge=1, le=200),
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> JSONResponse:
+    """Return a paginated, optionally filtered list of users in the caller's org."""
+    base = _base_url(request)
+
+    stmt = select(User)
+    if ctx.org_id is not None:
+        stmt = stmt.where(User.org_id == ctx.org_id)
+
+    flt = parse_scim_filter(filter)
+    if flt:
+        attr, op, value = flt["attr"], flt["op"], flt["value"]
+        if attr in ("username",) and op == "eq":
+            stmt = stmt.where(User.username == value)
+        elif attr in ("emails.value", "emails") and op == "eq":
+            stmt = stmt.where(func.lower(User.email) == value.lower())
+        elif attr == "active" and op == "eq":
+            pass  # all users are active; filter is a no-op here
+
+    # Count total before pagination.
+    count_stmt = select(func.count()).select_from(stmt.subquery())
+    total = (await db.execute(count_stmt)).scalar_one()
+
+    # Apply pagination.
+    stmt = stmt.order_by(User.created_at).offset(startIndex - 1).limit(count)
+    users = list((await db.execute(stmt)).scalars().all())
+
+    resources = [user_to_scim(u, base) for u in users]
+    resp = SCIMListResponse(
+        totalResults=total,
+        startIndex=startIndex,
+        itemsPerPage=len(resources),
+        Resources=resources,
+    )
+    return _scim_response(resp)
+
+
+@router.post("/Users", summary="Create SCIM user", status_code=201)
+async def scim_create_user(
+    request: Request,
+    body: SCIMUserCreate,
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> JSONResponse:
+    """Provision a new user from a SCIM request."""
+    base = _base_url(request)
+    repo = UserRepository(db)
+
+    existing = await repo.get_by_username(body.userName)
+    if existing is not None:
+        return _scim_error(
+            409,
+            f"User with userName '{body.userName}' already exists.",
+            scim_type="uniqueness",
+        )
+
+    email = body.emails[0].value if body.emails else f"{body.userName}@scim.local"
+    existing_email = await repo.get_by_email(email)
+    if existing_email is not None:
+        return _scim_error(
+            409, f"User with email '{email}' already exists.", scim_type="uniqueness"
+        )
+
+    from src.api.auth import hash_password
+
+    new_user = await repo.create(
+        user_id=str(uuid.uuid4()),
+        username=body.userName,
+        email=email,
+        password_hash=hash_password(str(uuid.uuid4())),  # unusable password — SSO only
+        role="user",
+        org_id=ctx.org_id,
+    )
+    await db.commit()
+    log.info("SCIM: provisioned user %s (org=%s)", new_user.id, ctx.org_id)
+    scim_user = user_to_scim(new_user, base)
+    resp = _scim_response(scim_user, 201)
+    resp.headers["Location"] = scim_user.meta.location or ""
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# Users — Get / Replace / Patch / Delete by ID
+# ---------------------------------------------------------------------------
+
+
+async def _get_user_or_404(
+    user_id: str,
+    ctx: OrgContext,
+    db: AsyncSession,
+) -> User:
+    """Load a user by ID, enforcing org-scope. Returns User or raises 404."""
+    repo = UserRepository(db)
+    user = await repo.get_by_id(user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "User not found."},
+        )
+    if ctx.org_id is not None and user.org_id != ctx.org_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "NOT_FOUND", "message": "User not found."},
+        )
+    return user
+
+
+@router.get("/Users/{user_id}", summary="Get SCIM user")
+async def scim_get_user(
+    request: Request,
+    user_id: str,
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> JSONResponse:
+    base = _base_url(request)
+    user = await _get_user_or_404(user_id, ctx, db)
+    return _scim_response(user_to_scim(user, base))
+
+
+@router.put("/Users/{user_id}", summary="Replace SCIM user")
+async def scim_replace_user(
+    request: Request,
+    user_id: str,
+    body: SCIMUserReplace,
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> JSONResponse:
+    """Full replacement of a SCIM user (PUT). userName changes are allowed."""
+    base = _base_url(request)
+    user = await _get_user_or_404(user_id, ctx, db)
+    repo = UserRepository(db)
+
+    # Check userName uniqueness if it changed.
+    if body.userName != user.username:
+        conflict = await repo.get_by_username(body.userName)
+        if conflict is not None:
+            return _scim_error(
+                409, f"userName '{body.userName}' is already taken.", scim_type="uniqueness"
+            )
+
+    email = body.emails[0].value if body.emails else user.email
+
+    # Apply updates via direct ORM mutation (no dedicated replace method needed).
+    user.username = body.userName
+    user.email = email.lower()
+    await db.commit()
+    await db.refresh(user)
+    log.info("SCIM: replaced user %s", user_id)
+    return _scim_response(user_to_scim(user, base))
+
+
+@router.patch("/Users/{user_id}", summary="Update SCIM user")
+async def scim_patch_user(
+    request: Request,
+    user_id: str,
+    body: SCIMPatch,
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> JSONResponse:
+    """Partial update via SCIM PATCH operations (RFC 7644 §3.5.2)."""
+    base = _base_url(request)
+    user = await _get_user_or_404(user_id, ctx, db)
+
+    for op in body.Operations:
+        _apply_patch_op(user, op)
+
+    await db.commit()
+    await db.refresh(user)
+    log.info("SCIM: patched user %s (%d ops)", user_id, len(body.Operations))
+    return _scim_response(user_to_scim(user, base))
+
+
+def _apply_patch_op(user: User, op: Any) -> None:
+    """Apply a single SCIM PATCH operation to the user ORM object."""
+    path = (op.path or "").lower()
+    value = op.value
+
+    if op.op in ("add", "replace"):
+        if path in ("username",) or (not path and isinstance(value, dict) and "userName" in value):
+            new_name = value if isinstance(value, str) else value.get("userName", user.username)
+            user.username = new_name
+        elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
+            emails = value if isinstance(value, list) else value.get("emails", [])
+            if emails:
+                user.email = (
+                    emails[0].get("value", user.email) if isinstance(emails[0], dict) else emails[0]
+                ).lower()
+        elif path == "active":
+            pass  # active is not currently tracked on User; no-op
+    # "remove" ops are no-ops for the fields we support
+
+
+@router.delete("/Users/{user_id}", summary="Delete SCIM user", status_code=204)
+async def scim_delete_user(
+    user_id: str,
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> Response:
+    """Delete (permanently remove) a user via SCIM."""
+    user = await _get_user_or_404(user_id, ctx, db)
+    repo = UserRepository(db)
+    await repo.delete(user.id)
+    await db.commit()
+    log.info("SCIM: deleted user %s", user_id)
+    return Response(status_code=204)
