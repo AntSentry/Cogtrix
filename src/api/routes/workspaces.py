@@ -1,6 +1,9 @@
-"""Workspace management routes (Enterprise Phase 1 — task 1.3.1).
+"""Workspace management routes (Enterprise Phase 1 — tasks 1.3.1 + 1.3.2).
 
 Endpoints under /api/v1/workspaces — admin-only, org-scoped.
+Config endpoints (1.3.2):
+    GET  /workspaces/{id}/config   — read typed workspace config
+    PATCH /workspaces/{id}/config  — update workspace config fields
 """
 
 from __future__ import annotations
@@ -250,3 +253,62 @@ async def remove_ws_member(
         )
     await db.commit()
     return APIResponse(data=None)
+
+
+# ---------------------------------------------------------------------------
+# Workspace-scoped config (task 1.3.2)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{workspace_id}/config",
+    response_model=APIResponse[dict],
+    summary="Get workspace config",
+)
+async def get_ws_config(
+    workspace_id: str,
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> APIResponse[dict]:
+    """Return the typed config overlay for a workspace."""
+    from src.api.workspace_context import WorkspaceConfig
+
+    repo = WorkspaceRepository(db)
+    ws = await _get_ws_in_org(workspace_id, ctx, repo)
+    cfg = WorkspaceConfig.from_json(ws.settings)  # type: ignore[union-attr]
+    return APIResponse(data=cfg.to_dict())
+
+
+@router.patch(
+    "/{workspace_id}/config",
+    response_model=APIResponse[dict],
+    summary="Update workspace config",
+)
+async def update_ws_config(
+    workspace_id: str,
+    body: dict,
+    ctx: OrgContext = Depends(require_org_context),
+    db: AsyncSession = Depends(get_db),
+    _: TokenData = Depends(require_admin),
+) -> APIResponse[dict]:
+    """Merge *body* into the workspace config overlay (partial update).
+
+    Keys set to ``null`` are cleared; other keys are written or updated.
+    """
+    from src.api.workspace_context import WorkspaceConfig
+
+    repo = WorkspaceRepository(db)
+    ws = await _get_ws_in_org(workspace_id, ctx, repo)
+    existing = WorkspaceConfig.from_json(ws.settings)  # type: ignore[union-attr]
+    current = existing.to_dict()
+    for key, value in body.items():
+        if value is None:
+            current.pop(key, None)
+        else:
+            current[key] = value
+    new_settings = json.dumps(current) if current else None
+    await repo.update(workspace_id, settings=new_settings)
+    await db.commit()
+    merged_cfg = WorkspaceConfig.from_json(new_settings)
+    return APIResponse(data=merged_cfg.to_dict())
