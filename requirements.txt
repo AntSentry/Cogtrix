@@ -72,7 +72,7 @@ langchain-classic==1.0.4
     # via langchain-community
 langchain-community==0.4.1
     # via cogtrix
-langchain-core==1.2.31
+langchain-core==1.3.2
     # via
     #   cogtrix
     #   langchain-classic

@@ -22,7 +22,7 @@ classifiers = [
 
 dependencies = [
     # LangChain Ecosystem
-    "langchain-core~=1.2.23",
+    "langchain-core~=1.3.2",
     "langchain-ollama~=1.0.1",
     "langchain-openai~=1.1.12",
     "langchain-text-splitters~=1.1.0",
