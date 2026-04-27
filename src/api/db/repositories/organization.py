@@ -112,3 +112,24 @@ class OrganizationRepository:
             select(func.count()).select_from(User).where(User.org_id == org_id)
         )
         return result.scalar_one()
+
+    async def ensure_default_org(self) -> Organization:
+        """Return the default organization, creating it if it does not exist.
+
+        Used at application startup and in tests to guarantee the compatibility
+        default org (slug='default') is always present.  Idempotent: calling
+        this multiple times always returns the same row.
+        """
+        import uuid as _uuid
+
+        DEFAULT_SLUG = "default"
+        existing = await self.get_by_slug(DEFAULT_SLUG)
+        if existing is not None:
+            return existing
+
+        return await self.create(
+            org_id=str(_uuid.uuid4()),
+            name="Default Organization",
+            slug=DEFAULT_SLUG,
+            plan="free",
+        )
