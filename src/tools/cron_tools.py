@@ -294,6 +294,14 @@ class CronScheduler:
             return
         try:
             llm = factory()
+            if llm is None:
+                log.warning(
+                    "Cron job %s fired but LLM factory returned None — "
+                    "LLM not yet initialised; job will retry on next schedule.",
+                    job.id,
+                )
+                _print_cron_output(job.name, job.prompt, "[LLM not ready — will retry]")
+                return
             response = llm.invoke([_HumanMessage(content=job.prompt)])
             content = getattr(response, "content", str(response))
             _print_cron_output(job.name, job.prompt, content)

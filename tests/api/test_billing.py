@@ -21,7 +21,6 @@ import os
 import pathlib
 import subprocess
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -32,12 +31,11 @@ os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 # Ensure stripe is importable; skip entire module if not installed.
 stripe_mod = pytest.importorskip("stripe", reason="stripe package not installed")
 
-from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from src.api.db.engine import Base  # noqa: E402
-from src.api.db.models import Organization, Plan  # noqa: E402
+from src.api.db.models import Organization  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.plans import PlanRepository  # noqa: E402
 from src.api.routes.billing import (  # noqa: E402
@@ -239,9 +237,7 @@ class TestSubscriptionUpdated:
             async with sf() as session:
                 org_repo = OrganizationRepository(session)
                 org_id = _uid()
-                org = await org_repo.create(
-                    org_id=org_id, name="Update Org", slug="update-org"
-                )
+                org = await org_repo.create(org_id=org_id, name="Update Org", slug="update-org")
                 org.stripe_subscription_id = "sub_update123"
                 org.stripe_subscription_status = "active"
                 await session.commit()
@@ -276,9 +272,7 @@ class TestSubscriptionDeleted:
                 await plan_repo.create(plan_id=pro_plan_id, name="Pro", slug="pro", limits={})
 
                 org_id = _uid()
-                org = await org_repo.create(
-                    org_id=org_id, name="Cancel Org", slug="cancel-org"
-                )
+                org = await org_repo.create(org_id=org_id, name="Cancel Org", slug="cancel-org")
                 org.stripe_subscription_id = "sub_del123"
                 org.stripe_subscription_status = "active"
                 org.plan = "pro"
@@ -311,11 +305,9 @@ class TestSubscriptionDeleted:
 def _make_app_for_billing(org: Organization, user_id: str):
     """Build a minimal FastAPI test app that injects a fixed OrgContext."""
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
     from src.api.org_context import OrgContext
     from src.api.routes import billing as billing_module
-    from src.api.schemas.common import APIResponse
 
     app = FastAPI()
 
@@ -394,7 +386,6 @@ class TestWebhookEndpoint:
     def _make_webhook_app(self, sf):
         """Build a dedicated webhook test app wired to the in-memory session."""
         from fastapi import FastAPI
-        from fastapi.testclient import TestClient
 
         from src.api.routes import billing as billing_module
 
