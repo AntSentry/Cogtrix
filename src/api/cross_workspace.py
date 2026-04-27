@@ -98,7 +98,21 @@ class CrossWorkspaceMessage:
 
 
 def _inbox_dir(data_root: Path, workspace_id: str) -> Path:
-    return data_root / "cross_workspace" / workspace_id
+    """Return the inbox directory for *workspace_id*, validated against traversal.
+
+    Raises ValueError when the resolved path escapes the cross_workspace root,
+    which would indicate a path-traversal attempt via a crafted workspace_id.
+    """
+    base = data_root / "cross_workspace"
+    candidate = (base / workspace_id).resolve()
+    # Ensure the resolved path stays inside base (handles ../ sequences)
+    try:
+        candidate.relative_to(base.resolve())
+    except ValueError:
+        raise ValueError(
+            f"Invalid workspace_id — path traversal detected: {workspace_id!r}"
+        ) from None
+    return candidate
 
 
 def write_to_inbox(

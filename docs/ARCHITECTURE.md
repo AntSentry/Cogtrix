@@ -64,7 +64,7 @@ Cogtrix is a modular LangChain-based AI agent built with a layered architecture:
 ┌───────────────┴───────────────┐ ┌───────────────┴───────────────┐
 │        Memory System          │ │        Tool Modules           │
 │       (src/memory/)           │ │       (src/tools/)            │
-│  • Mode managers              │ │  • 79 built-in tools          │
+│  • Mode managers              │ │  • 72 built-in tools          │
 │  • Context preparation        │ │  • Auto-discovery             │
 │  • JSON persistence           │ │  • Pydantic schemas           │
 └───────────────────────────────┘ └───────────────────────────────┘
@@ -135,41 +135,61 @@ src/
 │   ├── __main__.py        # uvicorn entry point
 │   ├── db/
 │   │   ├── engine.py      # Async SQLAlchemy engine (aiosqlite/asyncpg), get_db() dependency
-│   │   ├── models.py      # ORM models: User, ApiSessionRecord, Message, RefreshToken, ApiKey
+│   │   ├── models.py      # ORM models: User, Organization, Team, Workspace, WorkspaceMembership,
+│   │   │                  #   ApiSessionRecord, Message, RefreshToken, ApiKey, Plan, UsageRecord
 │   │   └── repositories/
-│   │       ├── users.py      # UserRepository (atomic first-user admin election)
-│   │       ├── sessions.py   # SessionRepository
-│   │       ├── messages.py   # MessageRepository
-│   │       ├── tokens.py     # RefreshTokenRepository
-│   │       └── api_keys.py   # ApiKeyRepository
+│   │       ├── users.py         # UserRepository (atomic first-user admin election)
+│   │       ├── sessions.py      # SessionRepository
+│   │       ├── messages.py      # MessageRepository
+│   │       ├── tokens.py        # RefreshTokenRepository
+│   │       ├── api_keys.py      # ApiKeyRepository
+│   │       ├── organization.py  # OrganizationRepository (multi-tenancy)
+│   │       ├── teams.py         # TeamRepository, TeamMembershipRepository
+│   │       ├── workspaces.py    # WorkspaceRepository
+│   │       ├── plans.py         # PlanRepository
+│   │       └── usage.py         # UsageRepository (metering)
 │   ├── routes/
-│   │   ├── auth.py        # Registration, login, refresh, logout, profile, API key CRUD (8 endpoints)
-│   │   ├── sessions.py    # Session lifecycle: create, list, get, update, delete (5 endpoints)
-│   │   ├── messages.py    # Send message, list history, clear history; WebSocket stream (4 endpoints)
-│   │   ├── memory.py      # Get memory state, switch mode, clear memory (3 endpoints)
-│   │   ├── tools.py       # List tools, load, enable, disable (4 endpoints)
-│   │   ├── config.py      # Read/write config sections, provider management, model aliases (12 endpoints)
-│   │   ├── assistant.py   # Start/stop assistant, channel management, phonebook, outbound, campaigns (24 endpoints)
-│   │   ├── workflows.py   # Workflow CRUD, per-workflow docs, chat bindings (11 endpoints)
-│   │   ├── users.py       # User management: list, create, update role, delete (5 admin endpoints)
-│   │   ├── rag.py         # Upload documents, list, delete, query knowledge base (5 endpoints)
-│   │   ├── mcp.py         # List servers, connect, disconnect, restart, list tools (5 endpoints)
-│   │   ├── system.py      # Server info, shutdown; live log WebSocket (2 REST + 1 WS endpoint)
-│   │   └── health.py      # Liveness (/health) and readiness (/health/ready) probes (2 endpoints)
+│   │   ├── auth.py           # Registration, login, refresh, logout, profile, API key CRUD (8 endpoints)
+│   │   ├── sessions.py       # Session lifecycle: create, list, get, update, delete (5 endpoints)
+│   │   ├── messages.py       # Send message, list history, clear history; WebSocket stream (4 endpoints)
+│   │   ├── memory.py         # Get memory state, switch mode, clear memory (3 endpoints)
+│   │   ├── tools.py          # List tools, load, enable, disable (4 endpoints)
+│   │   ├── config.py         # Read/write config sections, provider management, model aliases (12 endpoints)
+│   │   ├── assistant.py      # Start/stop assistant, channel management, phonebook, outbound, campaigns (24 endpoints)
+│   │   ├── workflows.py      # Workflow CRUD, per-workflow docs, chat bindings (11 endpoints)
+│   │   ├── users.py          # User management: list, create, update role, delete (5 admin endpoints)
+│   │   ├── rag.py            # Upload documents, list, delete, query knowledge base (5 endpoints)
+│   │   ├── mcp.py            # List servers, connect, disconnect, restart, list tools (5 endpoints)
+│   │   ├── system.py         # Server info, shutdown; live log WebSocket (2 REST + 1 WS endpoint)
+│   │   ├── health.py         # Liveness (/health) and readiness (/health/ready) probes (2 endpoints)
+│   │   ├── plans.py          # Plan CRUD, assign to org (8 endpoints)
+│   │   ├── usage.py          # Usage summary, per-event records, manual record (3 endpoints)
+│   │   ├── enforcement.py    # Plan limit snapshot and headroom (1 endpoint)
+│   │   ├── teams.py          # Team management, membership (8 endpoints)
+│   │   ├── workspaces.py     # Workspace CRUD, membership, scoped config (10 endpoints)
+│   │   ├── cross_workspace.py # Cross-workspace message bus (5 endpoints)
+│   │   ├── saml.py           # SAML 2.0 SSO: metadata, login, ACS, SLO (4 endpoints)
+│   │   ├── scim.py           # SCIM 2.0 user provisioning — RFC 7643/7644 (7 endpoints)
+│   │   ├── ldap.py           # LDAP/AD sync: config, trigger, status (3 endpoints)
+│   │   └── jit.py            # Just-in-time provisioning config and policies (3 endpoints)
 │   ├── schemas/
-│   │   ├── auth.py        # Auth request/response models
-│   │   ├── session.py     # Session models
-│   │   ├── message.py     # Message models
-│   │   ├── memory.py      # Memory models
-│   │   ├── tool.py        # Tool models
-│   │   ├── config.py      # Config models
-│   │   ├── assistant.py   # Assistant models
-│   │   ├── rag.py         # RAG models
-│   │   ├── mcp.py         # MCP models
-│   │   ├── system.py      # System models
-│   │   ├── user.py        # User management models
-│   │   ├── workflow.py    # Workflow models
-│   │   └── common.py      # APIResponse[T] envelope, CursorPage[T], APIError
+│   │   ├── auth.py           # Auth request/response models
+│   │   ├── session.py        # Session models
+│   │   ├── message.py        # Message models
+│   │   ├── memory.py         # Memory models
+│   │   ├── tool.py           # Tool models
+│   │   ├── config.py         # Config models
+│   │   ├── assistant.py      # Assistant models
+│   │   ├── rag.py            # RAG models
+│   │   ├── mcp.py            # MCP models
+│   │   ├── system.py         # System models
+│   │   ├── user.py           # User management models
+│   │   ├── workflow.py       # Workflow models
+│   │   ├── organization.py   # Organization, multi-tenancy models
+│   │   ├── plans.py          # Plan, PlanLimits models
+│   │   ├── teams.py          # Team, TeamMembership models
+│   │   ├── workspaces.py     # Workspace, WorkspaceMembership models
+│   │   └── common.py         # APIResponse[T] envelope, CursorPage[T], APIError
 │   └── tasks/
 │       └── rag.py         # Background task helper for async document ingestion
 ├── cli/
@@ -1160,7 +1180,7 @@ Process shutdown                → save_all() flushes all live sessions
 
 **Tool confirmation (`confirmation.py`):** `ApiConfirmationUI` implements the `ConfirmationUI` Protocol from `safety.py` over WebSocket, replacing the CLI Rich panel. `read_choice()` polls at 0.5 s intervals with a 5-minute timeout (defaults to deny). `_POLL_INTERVAL` and `_TIMEOUT_SECONDS` are module-level constants so they are assigned once at import time rather than on every poll iteration (BUG-AUDIT-002).
 
-**Database layer (`db/`):** Async SQLAlchemy with `aiosqlite` by default; switch to `asyncpg` via `COGTRIX_DB_URL`. ORM models: `User`, `ApiSessionRecord`, `Message`, `RefreshToken`, `ApiKey`. All access goes through repository classes in `db/repositories/`. Schema migrations use Alembic in production; `Base.metadata.create_all` is available for development.
+**Database layer (`db/`):** Async SQLAlchemy with `aiosqlite` by default; switch to `asyncpg` via `COGTRIX_DB_URL`. ORM models: `User`, `Organization`, `Team`, `Workspace`, `WorkspaceMembership`, `Plan`, `UsageRecord`, `ApiSessionRecord`, `Message`, `RefreshToken`, `ApiKey`. All access goes through repository classes in `db/repositories/`. Schema migrations use Alembic (`alembic upgrade head`); 10 migrations ship with the project (0001–0010) covering the full schema including the enterprise multi-tenancy layer.
 
 **Key patterns:**
 

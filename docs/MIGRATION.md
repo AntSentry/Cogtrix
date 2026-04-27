@@ -90,6 +90,33 @@ alembic upgrade head
 The Docker entrypoint runs `alembic upgrade head` automatically when started
 in API mode (`docker run ... api`).
 
+### Enterprise Phase 1 migrations (0003–0010)
+
+The following migrations ship with the current codebase and are applied by
+`alembic upgrade head`. Each is safe to apply incrementally or all at once.
+
+| Migration | Table(s) created / changed | Notes |
+|-----------|---------------------------|-------|
+| `0003_organization` | `organizations` | Multi-tenancy root table |
+| `0004_user_org_fk` | `users.org_id` FK | Links every user to an org |
+| `0005_default_org_migration` | — | Data migration: seeds a default org and moves all existing users into it |
+| `0006_teams` | `teams`, `team_memberships` | Team management |
+| `0007_workspaces` | `workspaces`, `workspace_memberships`, `workspace_configs` | Workspace layer |
+| `0008_plans` | `plans` | Billing plan definitions; seeds free/pro/team/enterprise defaults |
+| `0009_usage_records` | `usage_records` | Per-event usage metering |
+| `0010_perf_indexes` | — | Composite and covering indexes for plan enforcement hot queries |
+
+**0005 note for existing deployments:** migration 0005 is a data migration that
+creates a `default` organization and reassigns all existing `users` rows to it.
+It is idempotent — if a `default` org already exists the migration skips the
+insert. No data is lost; `org_id` is added as a nullable FK and backfilled.
+
+After running migrations, verify the organization was seeded:
+
+```sql
+SELECT id, name, slug FROM organizations WHERE slug = 'default';
+```
+
 ---
 
 ## 3. Configuration Changes

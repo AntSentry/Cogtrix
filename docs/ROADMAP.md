@@ -1,7 +1,9 @@
 # Cogtrix Development Roadmap
 
-**Current version:** v0.1.38 (2026-03-26)
-**Scope:** Python backend (`src/`, `cogtrix.py`) + CogTrixGo port
+**Current version:** v0.2.4 (2026-04-27)
+**Scope:** Python backend (`src/`, `cogtrix.py`) + Enterprise Platform (see [ENTERPRISE_PLATFORM_ROADMAP.md](../docs/ENTERPRISE_PLATFORM_ROADMAP.md) once PR #63 merges)
+
+> For the enterprise SaaS trajectory (multi-tenancy, SAML/SCIM/LDAP, billing, Phase 2–3), see the Enterprise Platform Roadmap in PR #63.
 
 ---
 
@@ -9,7 +11,7 @@
 
 1. **Multi-agent orchestration platform** — named agents, background tasks, goal tracking, AGENTS.md, mirroring Claude Code's agent model
 2. Stabilize the core platform and reach a production-ready v1.0
-3. Expand tool coverage (target: 80+ tools) and add new messaging channels
+3. Expand tool coverage (currently 72 tools) and add new messaging channels
 4. Enable the self-improving loop to autonomously find and fix issues
 5. Bring CogTrixGo to feature parity with the Python backend
 6. Support enterprise deployment: multi-tenant, horizontal scale, audit logging

@@ -429,6 +429,100 @@ def _strip_failed_tool_messages(messages: list, tool_names: set[str]) -> list:
     return final
 
 
+def _repair_tool_message_pairs(messages: list) -> list:
+    """Remove ToolMessages whose tool_call_id has no matching AIMessage tool_call.
+
+    OpenAI (and compatible providers) reject requests where a ToolMessage is not
+    preceded by an AIMessage that contains a tool_call with a matching id.  This
+    situation arises when:
+    - An MCP/tool call raises an exception (e.g. ClosedResourceError) and the
+      ToolMessage error is stored in state, but the triggering AIMessage was empty
+      or had a malformed / truncated tool_calls list.
+    - Message compression strips tool_calls from an AIMessage while retaining the
+      paired ToolMessages.
+
+    The repair pass collects every tool_call id that appears in an AIMessage
+    (checking .tool_calls, additional_kwargs["tool_calls"], and Anthropic/Bedrock
+    content blocks), then drops any ToolMessage whose tool_call_id is absent from
+    that set.  Truly empty AIMessages (no content, no tool_calls of any kind) that
+    no longer serve as a pair anchor are also dropped.
+    """
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    def _collect_tool_call_ids(msg: AIMessage) -> set[str]:
+        """Return all tool_call ids declared by an AIMessage across all encoding styles."""
+        ids: set[str] = set()
+        # Standard LangChain attribute (OpenAI, Anthropic modern, etc.)
+        for tc in getattr(msg, "tool_calls", None) or []:
+            tcid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
+            if tcid:
+                ids.add(tcid)
+        # OpenAI additional_kwargs encoding (some providers / older LangChain)
+        for tc in (getattr(msg, "additional_kwargs", None) or {}).get("tool_calls") or []:
+            tcid = tc.get("id") if isinstance(tc, dict) else None
+            if tcid:
+                ids.add(tcid)
+        # Anthropic/Bedrock content-block encoding: content=[{type:tool_use, id:...}]
+        content = getattr(msg, "content", None)
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tcid = block.get("id")
+                    if tcid:
+                        ids.add(tcid)
+        return ids
+
+    def _msg_has_content(msg: AIMessage) -> bool:
+        """True when the message carries text, tool-calls, or content blocks."""
+        if _collect_tool_call_ids(msg):
+            return True
+        content = getattr(msg, "content", None)
+        if isinstance(content, str):
+            return bool(content.strip())
+        if isinstance(content, list):
+            return bool(content)  # any content blocks (including tool_use) count
+        return bool(content)
+
+    # Pass 1 — collect all declared tool_call ids from every AIMessage
+    declared_ids: set[str] = set()
+    for msg in messages:
+        if isinstance(msg, AIMessage):
+            declared_ids |= _collect_tool_call_ids(msg)
+
+    # Pass 2 — identify orphaned ToolMessage tool_call_ids
+    orphaned_ids: set[str] = set()
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            tcid = getattr(msg, "tool_call_id", None)
+            if tcid and tcid not in declared_ids:
+                orphaned_ids.add(tcid)
+
+    if not orphaned_ids:
+        return messages
+
+    import logging as _logging
+
+    _logging.getLogger("cogtrix.orchestration.graph").warning(
+        "Repairing %d orphaned ToolMessage(s) (ids: %s) — "
+        "likely caused by ClosedResourceError or malformed tool_calls in history",
+        len(orphaned_ids),
+        ", ".join(sorted(orphaned_ids)),
+    )
+
+    repaired: list = []
+    for msg in messages:
+        if isinstance(msg, ToolMessage):
+            tcid = getattr(msg, "tool_call_id", None)
+            if tcid in orphaned_ids:
+                continue  # drop orphaned ToolMessage
+        elif isinstance(msg, AIMessage):
+            # Drop truly empty AIMessages: no text, no tool_calls, no content blocks
+            if not _msg_has_content(msg):
+                continue
+        repaired.append(msg)
+    return repaired
+
+
 _FUZZY_ARG_BLOCKLIST: frozenset[str] = frozenset(
     {
         "data",
@@ -1195,6 +1289,7 @@ def build_agent_graph(
                     )
                 )
 
+        msgs = _repair_tool_message_pairs(msgs)
         full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
         _cm_t1 = time.monotonic()
 
@@ -1221,6 +1316,7 @@ def build_agent_graph(
                 emergency_threshold=0.0,
                 actual_input_tokens=_last_input_tokens[0],
             )
+            msgs = _repair_tool_message_pairs(msgs)
             full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
             try:
                 response = _invoke_with_timeout(model, full_messages, config, _LLM_RETRY_TIMEOUT)

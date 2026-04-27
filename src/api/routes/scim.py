@@ -32,7 +32,7 @@ from src.api.auth import TokenData, require_admin
 from src.api.db.engine import get_db
 from src.api.db.models import User
 from src.api.db.repositories.users import UserRepository
-from src.api.org_context import OrgContext, get_org_context
+from src.api.org_context import OrgContext, require_org_context
 from src.api.scim.mapping import parse_scim_filter, user_to_scim
 from src.api.scim.schemas import (
     SCIMError,
@@ -97,16 +97,14 @@ async def scim_list_users(
     filter: str | None = Query(default=None, description="SCIM filter expression."),
     startIndex: int = Query(default=1, ge=1),
     count: int = Query(default=100, ge=1, le=200),
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
     """Return a paginated, optionally filtered list of users in the caller's org."""
     base = _base_url(request)
 
-    stmt = select(User)
-    if ctx.org_id is not None:
-        stmt = stmt.where(User.org_id == ctx.org_id)
+    stmt = select(User).where(User.org_id == ctx.org_id)
 
     flt = parse_scim_filter(filter)
     if flt:
@@ -140,7 +138,7 @@ async def scim_list_users(
 async def scim_create_user(
     request: Request,
     body: SCIMUserCreate,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
@@ -199,7 +197,7 @@ async def _get_user_or_404(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "User not found."},
         )
-    if ctx.org_id is not None and user.org_id != ctx.org_id:
+    if user.org_id != ctx.org_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "User not found."},
@@ -211,7 +209,7 @@ async def _get_user_or_404(
 async def scim_get_user(
     request: Request,
     user_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
@@ -225,7 +223,7 @@ async def scim_replace_user(
     request: Request,
     user_id: str,
     body: SCIMUserReplace,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
@@ -258,7 +256,7 @@ async def scim_patch_user(
     request: Request,
     user_id: str,
     body: SCIMPatch,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
@@ -298,7 +296,7 @@ def _apply_patch_op(user: User, op: Any) -> None:
 @router.delete("/Users/{user_id}", summary="Delete SCIM user", status_code=204)
 async def scim_delete_user(
     user_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> Response:
