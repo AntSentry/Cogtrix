@@ -235,6 +235,31 @@ def _tool_expansion_ui(added: list[str], released: list[str], total: int) -> Non
     _spinner.resume()
 
 
+def _load_cli_system_prompt(args: Any) -> str | None:
+    """Return a CLI system prompt override from ``args`` if one was supplied.
+
+    ``--system-prompt`` wins over ``--system-prompt-file`` because the parser
+    already enforces mutual exclusion, and inline text avoids a file read.
+    """
+    inline_prompt = getattr(args, "system_prompt", None)
+    if inline_prompt:
+        return inline_prompt
+
+    prompt_file = getattr(args, "system_prompt_file", None)
+    if not prompt_file:
+        return None
+
+    path = Path(prompt_file)
+    if not path.exists():
+        raise FileNotFoundError(prompt_file)
+
+    prompt_text = path.read_text(encoding="utf-8").strip()
+    if not prompt_text:
+        raise ValueError(prompt_file)
+
+    return prompt_text
+
+
 # ── Tool display categories ──────────────────────────────────────────
 # Maps tool names to display categories for /tools output.
 # Tools not listed here fall into "Other".
@@ -5662,6 +5687,19 @@ def main():
         log.debug("Mode additions: %s", mode_adds if mode_adds else "None")
         log.debug("=== System prompt ===\n%s\n=== End system prompt ===", system_prompt)
 
+        _cli_system_prompt: str | None = None
+        try:
+            _cli_system_prompt = _load_cli_system_prompt(args)
+        except FileNotFoundError:
+            print(f"\n⚠️  System prompt file not found: {args.system_prompt_file}")
+            sys.exit(1)
+        except ValueError:
+            print(f"\n⚠️  System prompt file is empty: {args.system_prompt_file}")
+            sys.exit(1)
+
+        if _cli_system_prompt:
+            system_prompt = _cli_system_prompt
+
         # Create LLM from provider and model configs.
         # Apply a default max_tokens cap for the main agent to prevent
         # runaway generations (e.g. 12K+ token phantom tool calls).
@@ -5844,19 +5882,6 @@ def main():
         if config.context_compression_model:
             _asst_compression_llm = create_compression_llm(config.context_compression_model, config)
 
-        _asst_system_prompt: str | None = None
-        if getattr(args, "system_prompt", None):
-            _asst_system_prompt = args.system_prompt
-        elif getattr(args, "system_prompt_file", None):
-            _sp_path = Path(args.system_prompt_file)
-            if not _sp_path.exists():
-                print(f"\n⚠️  System prompt file not found: {args.system_prompt_file}")
-                sys.exit(1)
-            _asst_system_prompt = _sp_path.read_text(encoding="utf-8").strip()
-            if not _asst_system_prompt:
-                print(f"\n⚠️  System prompt file is empty: {args.system_prompt_file}")
-                sys.exit(1)
-
         service = AssistantService(
             config=config,
             llm=llm,
@@ -5866,7 +5891,7 @@ def main():
             active_tools=tools,
             max_context_tokens=max_context_tokens,
             compression_llm=_asst_compression_llm,
-            cli_system_prompt=_asst_system_prompt,
+            cli_system_prompt=_cli_system_prompt,
             agent_runner=run_agent,
         )
         service.run()
