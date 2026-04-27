@@ -119,6 +119,7 @@ api = [
     "pyjwt[crypto]~=2.12.0",
     "bcrypt~=5.0.0",
     "email-validator~=2.3.0",
+    "stripe>=12.0.0",
 ]
 
 [tool.hatch.build.targets.wheel]
