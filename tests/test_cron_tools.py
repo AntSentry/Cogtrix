@@ -402,7 +402,7 @@ class TestCronToolFunctions:
         from src.tools.cron_tools import cron_remove
 
         result = cron_remove("nonexistent")
-        assert result.startswith("Error:")
+        assert "No cron job found" in result
 
     def test_cron_list_truncates_long_prompt(self):
         from src.tools.cron_tools import cron_add, cron_list

@@ -421,12 +421,44 @@ def cron_list() -> str:
 
 
 def cron_remove(job_id: str) -> str:
-    """Remove a scheduled cron job by ID."""
-    try:
-        _get_scheduler().remove(job_id)
-    except KeyError as exc:
-        return f"Error: {exc}"
-    return f"Cron job {job_id!r} removed."
+    """Remove a scheduled cron job by ID, name, or schedule expression.
+
+    Accepts:
+    - The 8-char job ID returned by cron_add.
+    - The job name (case-insensitive substring match).
+    - The cron schedule expression (exact match).
+
+    If multiple jobs share the same name, all matching jobs are removed.
+    """
+    scheduler = _get_scheduler()
+    jobs = scheduler.list_jobs()
+
+    # Exact ID match first
+    if any(j["id"] == job_id for j in jobs):
+        try:
+            scheduler.remove(job_id)
+        except KeyError as exc:
+            return f"Error: {exc}"
+        return f"Cron job {job_id!r} removed."
+
+    # Fallback: match by name (case-insensitive) or schedule
+    needle = job_id.lower()
+    matches = [
+        j for j in jobs if needle in j.get("name", "").lower() or j.get("schedule") == job_id
+    ]
+    if not matches:
+        return (
+            f"No cron job found with ID, name, or schedule {job_id!r}. "
+            "Use cron_list to see all active jobs and their IDs."
+        )
+    removed = []
+    for j in matches:
+        try:
+            scheduler.remove(j["id"])
+            removed.append(f"{j['id']} ({j.get('name', j.get('schedule'))})")
+        except KeyError:
+            pass
+    return f"Removed {len(removed)} cron job(s): {', '.join(removed)}."
 
 
 # ── Tool registry entries ─────────────────────────────────────────────────────
@@ -459,7 +491,11 @@ TOOL_CONFIGS = [
     },
     {
         "name": "cron_remove",
-        "description": "Remove a scheduled cron job by its ID. Use cron_list to find the ID.",
+        "description": (
+            "Remove a scheduled cron job. Accepts the job ID (from cron_list or cron_add), "
+            "the job name (case-insensitive substring), or the cron schedule expression. "
+            "If you do not remember the ID, use cron_list first or pass the name you gave it."
+        ),
         "input_schema": CronRemoveInput,
         "requires_confirmation": True,
         "function": cron_remove,
