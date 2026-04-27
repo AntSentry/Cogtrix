@@ -316,9 +316,9 @@ class TestOrganizationMigration:
         )
         assert result.returncode == 0, f"alembic upgrade failed:\n{result.stderr}"
 
-        # Downgrade one step (removes organizations table)
+        # Downgrade to 0002 (removes organizations table added by 0003)
         result = subprocess.run(
-            ["uv", "run", "alembic", "downgrade", "-1"],
+            ["uv", "run", "alembic", "downgrade", "0002"],
             capture_output=True,
             text=True,
             env=env,

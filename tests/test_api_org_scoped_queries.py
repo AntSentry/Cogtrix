@@ -405,8 +405,9 @@ class TestMigration0004:
         )
         assert result.returncode == 0, f"upgrade failed:\n{result.stderr}"
 
+        # Downgrade to 0003 (removes user org_id FK added by 0004)
         result = subprocess.run(
-            ["uv", "run", "alembic", "downgrade", "-1"],
+            ["uv", "run", "alembic", "downgrade", "0003"],
             capture_output=True,
             text=True,
             env=env,

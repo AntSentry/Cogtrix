@@ -282,9 +282,11 @@ class TestMigration0005RoundTrip:
         assert len(rows) == 1, "Default org not created by migration 0005"
         conn.close()
 
-        # Downgrade one step
+        # Downgrade to revision 0004 (one step before 0005) — removes the default org.
+        # Using "0004" instead of "-1" so this test stays correct regardless of HEAD
+        # as new migrations are added.
         result = subprocess.run(
-            ["uv", "run", "alembic", "downgrade", "-1"],
+            ["uv", "run", "alembic", "downgrade", "0004"],
             capture_output=True,
             text=True,
             env=env,
@@ -292,7 +294,7 @@ class TestMigration0005RoundTrip:
         )
         assert result.returncode == 0, f"downgrade failed:\n{result.stderr}"
 
-        # Verify default org was removed
+        # Verify default org was removed by the 0005 downgrade
         conn = sqlite3.connect(str(db_path))
         rows = conn.execute("SELECT id FROM organizations WHERE slug = 'default'").fetchall()
         assert len(rows) == 0, "Default org not removed by downgrade"
