@@ -246,7 +246,7 @@ xxhash==3.6.0
     # via
     #   langgraph
     #   langsmith
-yarl==1.22.0
+yarl==1.23.0
     # via aiohttp
 zstandard==0.25.0
     # via langsmith
