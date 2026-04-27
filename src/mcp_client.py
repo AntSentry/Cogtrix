@@ -345,6 +345,48 @@ def _create_mcp_tool_wrapper(
         return None
 
 
+# ── Connection error classifier ──────────────────────────────────────────────
+
+_CONNECTION_ERROR_TYPES: frozenset[str] = frozenset(
+    {
+        # asyncio / anyio
+        "CancelledError",
+        "TimeoutError",
+        # httpx / httpcore
+        "ReadTimeout",
+        "WriteTimeout",
+        "ConnectTimeout",
+        "PoolTimeout",
+        "ReadError",
+        "WriteError",
+        "RemoteProtocolError",
+        "LocalProtocolError",
+        # stdlib / OS
+        "ConnectionResetError",
+        "ConnectionRefusedError",
+        "BrokenPipeError",
+        "ConnectionAbortedError",
+    }
+)
+
+
+def _is_connection_error(exc: Exception) -> bool:
+    """Return True when *exc* indicates a broken or half-open SSE connection.
+
+    Checks both the direct exception type and the entire ``__cause__`` /
+    ``__context__`` chain so that wrapped exceptions are caught too.
+    """
+    current: BaseException | None = exc
+    while current is not None:
+        if type(current).__name__ in _CONNECTION_ERROR_TYPES:
+            return True
+        # Walk the chain: explicit cause first, then implicit context.
+        current = current.__cause__ or (
+            current.__context__ if not current.__suppress_context__ else None
+        )
+    return False
+
+
 # ── Manager class ─────────────────────────────────────────────────────────────
 
 
@@ -564,6 +606,30 @@ class MCPManager:
 
         return all_tools
 
+    def _reconnect_server(self, server_name: str) -> None:
+        """Force-reconnect a single server without rebuilding LangChain tools.
+
+        Called automatically on connection errors.  Replaces the dead
+        ``MCPConnection`` entry; the next ``call_tool`` call will use it.
+        """
+        log = get_logger()
+        cfg = self._configs.get(server_name)
+        if cfg is None:
+            raise RuntimeError(f"Unknown server '{server_name}'")
+
+        # Tear down the old connection (best-effort).
+        old_conn = self._connections.pop(server_name, None)
+        if old_conn is not None:
+            try:
+                self._run(old_conn.close(), timeout=5)
+            except Exception as exc:
+                log.debug("MCP: error closing stale connection for '%s': %s", server_name, exc)
+
+        new_conn = MCPConnection(cfg)
+        self._run(new_conn.connect(), timeout=cfg.timeout)
+        self._connections[server_name] = new_conn
+        log.info("MCP: auto-reconnected server '%s' (%d tools)", server_name, len(new_conn.tools))
+
     def call_tool(self, server_name: str, mcp_tool_name: str, arguments: dict[str, Any]) -> str:
         """
         Call an MCP tool synchronously.
@@ -594,10 +660,37 @@ class MCPManager:
         except TimeoutError:
             return f"Error: MCP tool '{mcp_tool_name}' timed out after {timeout}s"
         except Exception as exc:
+            exc_type = type(exc).__name__
+            exc_msg = str(exc) or "(no details)"
             log.error(
-                "MCP tool call '%s' on server '%s' failed: %s", mcp_tool_name, server_name, exc
+                "MCP tool call '%s' on server '%s' failed: %s: %s",
+                mcp_tool_name,
+                server_name,
+                exc_type,
+                exc_msg,
+                exc_info=True,
             )
-            return f"Error: {exc}"
+            # Auto-reconnect on connection-layer failures and retry once.
+            if _is_connection_error(exc):
+                log.info(
+                    "MCP: connection error on server '%s' — attempting auto-reconnect",
+                    server_name,
+                )
+                try:
+                    self._reconnect_server(server_name)
+                    # Refresh conn reference after reconnect.
+                    new_conn = self._connections.get(server_name)
+                    if new_conn is not None:
+                        return self._run(
+                            new_conn.call_tool(mcp_tool_name, arguments), timeout=timeout
+                        )
+                except Exception as reconnect_exc:
+                    log.error(
+                        "MCP: auto-reconnect for server '%s' failed: %s",
+                        server_name,
+                        reconnect_exc,
+                    )
+            return f"Error: {exc_type}: {exc_msg}"
 
     def close_all(self) -> None:
         """Close all MCP connections and stop the background event loop."""

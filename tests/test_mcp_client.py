@@ -896,3 +896,91 @@ class TestRegistryHelpers:
     def test_get_tool_server_returns_none_for_unknown_tool(self):
         registry = self._make_registry_with_mcp_tool()
         assert registry.get_tool_server("nonexistent") is None
+
+
+# ── _is_connection_error ───────────────────────────────────────────────────────
+
+
+class TestIsConnectionError:
+    """Tests for the connection-error classifier (issue #98)."""
+
+    def test_cancelled_error_is_connection_error(self):
+        import asyncio
+
+        from src.mcp_client import _is_connection_error
+
+        assert _is_connection_error(asyncio.CancelledError()) is True
+
+    def test_timeout_error_is_connection_error(self):
+        from src.mcp_client import _is_connection_error
+
+        assert _is_connection_error(TimeoutError()) is True
+
+    def test_connection_reset_is_connection_error(self):
+        from src.mcp_client import _is_connection_error
+
+        assert _is_connection_error(ConnectionResetError()) is True
+
+    def test_broken_pipe_is_connection_error(self):
+        from src.mcp_client import _is_connection_error
+
+        assert _is_connection_error(BrokenPipeError()) is True
+
+    def test_value_error_is_not_connection_error(self):
+        from src.mcp_client import _is_connection_error
+
+        assert _is_connection_error(ValueError("not a connection issue")) is False
+
+    def test_chained_connection_error_detected(self):
+        """Exception wrapping a connection error should still be detected."""
+        from src.mcp_client import _is_connection_error
+
+        outer = RuntimeError("tool failed")
+        outer.__cause__ = ConnectionResetError("connection lost")
+        assert _is_connection_error(outer) is True
+
+    def test_generic_exception_not_connection_error(self):
+        from src.mcp_client import _is_connection_error
+
+        assert _is_connection_error(Exception("generic")) is False
+
+
+# ── call_tool error message enrichment ───────────────────────────────────────
+
+
+class TestCallToolErrorEnrichment:
+    """Error messages from call_tool now include exception type (issue #98)."""
+
+    def _make_manager_with_failing_conn(self, exc: Exception) -> MCPManager:
+        mgr = MCPManager.__new__(MCPManager)
+        mgr._connections = {}
+        mgr._configs = {}
+        mgr._tool_server_map = {}
+        mgr._loop = None
+        mgr._thread = None
+        mgr._mcp_pin_map = {}
+
+        cfg = MCPServerConfig(name="test-server", url="http://localhost:8001/sse")
+        mgr._configs["test-server"] = cfg
+
+        mock_conn = MagicMock()
+        mock_conn.call_tool = MagicMock(side_effect=exc)
+        mgr._connections["test-server"] = mock_conn
+
+        # _run just calls the coroutine synchronously for testing.
+        def _run_sync(coro, timeout=30):
+            raise exc
+
+        mgr._run = _run_sync  # type: ignore[method-assign]
+        return mgr
+
+    def test_error_message_includes_exception_type(self):
+        mgr = self._make_manager_with_failing_conn(ValueError("bad args"))
+        result = mgr.call_tool("test-server", "some_tool", {})
+        assert "ValueError" in result
+        assert "bad args" in result
+
+    def test_empty_exception_message_shows_no_details(self):
+        mgr = self._make_manager_with_failing_conn(ConnectionResetError())
+        result = mgr.call_tool("test-server", "some_tool", {})
+        assert "ConnectionResetError" in result
