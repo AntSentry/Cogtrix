@@ -1,0 +1,199 @@
+"""LDAP/AD user sync logic (Enterprise Phase 1 — task 1.2.3).
+
+Connects to the configured LDAP server, searches for user entries, and
+provisions them in Cogtrix via the UserRepository.
+
+All heavy I/O runs in a thread-pool via ``asyncio.to_thread`` so the event
+loop is never blocked.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass, field
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.api.ldap.config import LDAPConfig
+
+log = logging.getLogger("cogtrix.api.ldap")
+
+
+@dataclass
+class LDAPSyncResult:
+    """Summary of a completed LDAP sync run."""
+
+    added: int = 0
+    updated: int = 0
+    skipped: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def total_processed(self) -> int:
+        return self.added + self.updated + self.skipped
+
+    @property
+    def success(self) -> bool:
+        return len(self.errors) == 0
+
+
+def _require_ldap3() -> tuple:
+    """Import ldap3 classes, raising ImportError with actionable message if absent."""
+    try:
+        from ldap3 import (  # type: ignore[import]
+            ALL_ATTRIBUTES,
+            SUBTREE,  # type: ignore[import]
+            Connection,
+            Server,
+            Tls,
+        )
+
+        return Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE
+    except ImportError as exc:
+        raise ImportError(
+            "The [ldap] optional extra is required for LDAP/AD sync. "
+            "Install with: pip install cogtrix[ldap]"
+        ) from exc
+
+
+def _fetch_ldap_users(config: LDAPConfig) -> list[dict[str, str]]:
+    """Connect to LDAP and return a list of user attribute dicts.
+
+    This is a synchronous function — call it via ``asyncio.to_thread``.
+
+    Returns:
+        List of dicts with keys from ``config.attribute_map`` values.
+        Each dict is guaranteed to have at least ``username`` and ``email``.
+
+    Raises:
+        ImportError: when ldap3 is not installed.
+        RuntimeError: when the LDAP bind or search fails.
+    """
+    Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE = _require_ldap3()
+
+    attr_map = config.attribute_map
+    ldap_attrs = list(attr_map.values())
+
+    server = Server(config.server_url, use_ssl=config.use_ssl, get_info=None)
+    conn = Connection(server, user=config.bind_dn, password=config.bind_password, auto_bind=True)
+
+    if not conn.bind():
+        raise RuntimeError(f"LDAP bind failed: {conn.result}")
+
+    results: list[dict[str, str]] = []
+    page_cookie: bytes | None = None
+
+    while True:
+        conn.search(
+            search_base=config.search_base,
+            search_filter=config.search_filter,
+            search_scope=SUBTREE,
+            attributes=ldap_attrs,
+            paged_size=config.page_size,
+            paged_cookie=page_cookie,
+        )
+
+        for entry in conn.entries:
+            user_data: dict[str, str] = {}
+            for cogtrix_field, ldap_attr in attr_map.items():
+                raw = entry[ldap_attr].value if ldap_attr in entry else None
+                user_data[cogtrix_field] = str(raw) if raw else ""
+            if user_data.get("username") and user_data.get("email"):
+                results.append(user_data)
+
+        # Follow paged results cookie.
+        cookie = (
+            conn.result.get("controls", {})
+            .get("1.2.840.113556.1.4.319", {})
+            .get("value", {})
+            .get("cookie")
+        )
+        if not cookie:
+            break
+        page_cookie = cookie
+
+    conn.unbind()
+    log.info("LDAP: fetched %d users from %s", len(results), config.server_url)
+    return results
+
+
+async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
+    """Synchronise LDAP users into Cogtrix.
+
+    Fetches user entries from the LDAP server, then for each entry:
+    - Creates a new Cogtrix user if one with that username does not exist.
+    - Updates the email if the user exists but the email differs.
+    - Assigns all provisioned users to ``config.org_id`` (or default org).
+
+    Args:
+        config: Active LDAP configuration.
+        db:     Async SQLAlchemy session.
+
+    Returns:
+        ``LDAPSyncResult`` with counts and any per-entry errors.
+    """
+    import asyncio
+
+    from src.api.auth import hash_password
+    from src.api.db.repositories.organization import OrganizationRepository
+    from src.api.db.repositories.users import UserRepository
+
+    result = LDAPSyncResult()
+
+    # Resolve org.
+    org_repo = OrganizationRepository(db)
+    if config.org_id:
+        org_id: str | None = config.org_id
+    else:
+        default_org = await org_repo.ensure_default_org()
+        await db.commit()
+        org_id = default_org.id
+
+    # Fetch LDAP entries in a thread to avoid blocking the event loop.
+    try:
+        entries = await asyncio.to_thread(_fetch_ldap_users, config)
+    except ImportError:
+        raise
+    except Exception as exc:
+        result.errors.append(f"LDAP fetch error: {exc}")
+        log.error("LDAP sync fetch failed: %s", exc)
+        return result
+
+    user_repo = UserRepository(db)
+
+    for entry in entries:
+        username = entry["username"]
+        email = entry["email"]
+        try:
+            existing = await user_repo.get_by_username(username)
+            if existing is None:
+                await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username=username,
+                    email=email,
+                    password_hash=hash_password(str(uuid.uuid4())),
+                    role=config.default_role,
+                    org_id=org_id,
+                )
+                result.added += 1
+            else:
+                if existing.email.lower() != email.lower():
+                    existing.email = email.lower()
+                if existing.org_id != org_id:
+                    await user_repo.assign_org(existing.id, org_id)
+                result.updated += 1
+        except Exception as exc:
+            result.errors.append(f"Failed to provision {username}: {exc}")
+            result.skipped += 1
+            log.warning("LDAP sync: skipping %s — %s", username, exc)
+
+    await db.commit()
+    log.info(
+        "LDAP sync complete: added=%d updated=%d skipped=%d errors=%d",
+        result.added,
+        result.updated,
+        result.skipped,
+        len(result.errors),
+    )
+    return result

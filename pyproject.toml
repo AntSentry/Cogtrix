@@ -65,6 +65,10 @@ saml = [
     # Install with: pip install cogtrix[saml]
     "python3-saml~=1.16.0",
 ]
+ldap = [
+    # Pure-Python LDAP client — no system packages required
+    "ldap3~=2.9.1",
+]
 dev = [
     "pytest~=9.0.2",
     "pytest-structlog~=1.2",
