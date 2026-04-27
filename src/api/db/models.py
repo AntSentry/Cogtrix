@@ -187,6 +187,41 @@ class Message(Base):
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Plan
+# ---------------------------------------------------------------------------
+
+
+class Plan(Base):
+    """Subscription plan definition (Enterprise Phase 1 — task 1.4.1).
+
+    Plans define the feature limits and pricing for an organization tier.
+    """
+
+    __tablename__ = "plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    slug: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    price_monthly_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    price_annual_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    limits: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc, onupdate=_now_utc
+    )
+
+
+# ---------------------------------------------------------------------------
+# Organization
+# ---------------------------------------------------------------------------
+
+
 class Organization(Base):
     """Top-level tenant entity for multi-tenancy (Enterprise Phase 1)."""
 
@@ -196,6 +231,12 @@ class Organization(Base):
     name: Mapped[str] = mapped_column(String(256), unique=True, nullable=False, index=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     plan: Mapped[str] = mapped_column(String(16), nullable=False, default="free")
+    plan_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("plans.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     settings: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
@@ -204,6 +245,8 @@ class Organization(Base):
         DateTime(timezone=True), nullable=False, default=_now_utc, onupdate=_now_utc
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    subscription: Mapped[Plan | None] = relationship("Plan")
 
 
 # ---------------------------------------------------------------------------
