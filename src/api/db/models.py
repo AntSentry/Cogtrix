@@ -250,6 +250,39 @@ class Organization(Base):
 
 
 # ---------------------------------------------------------------------------
+# UsageRecord
+# ---------------------------------------------------------------------------
+
+
+class UsageRecord(Base):
+    """Per-org usage event for metering and plan enforcement (Enterprise Phase 1 — task 1.4.2).
+
+    Each row records a discrete usage increment.  The ``period_year`` /
+    ``period_month`` columns allow efficient aggregation without full table
+    scans.
+    """
+
+    __tablename__ = "usage_records"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    org_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    workspace_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    period_year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    period_month: Mapped[int] = mapped_column(Integer, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc, index=True
+    )
+
+
+# ---------------------------------------------------------------------------
 # Team and TeamMembership
 # ---------------------------------------------------------------------------
 

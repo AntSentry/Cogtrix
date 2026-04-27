@@ -57,6 +57,7 @@ from src.api.routes import (
     tasks,
     teams,
     tools,
+    usage,
     users,
     workflows,
     workspaces,
@@ -551,6 +552,7 @@ def create_app() -> FastAPI:
     app.include_router(cross_workspace.router, prefix=api_prefix)
     app.include_router(plans.router, prefix=api_prefix)
     app.include_router(plans.org_plan_router, prefix=api_prefix)
+    app.include_router(usage.router, prefix=api_prefix)
     # SCIM is mounted at /scim/v2/ (no api_prefix — standard SCIM path)
     app.include_router(scim.router)
 
