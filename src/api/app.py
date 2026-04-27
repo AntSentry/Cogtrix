@@ -46,6 +46,7 @@ from src.api.routes import (
     memory,
     messages,
     rag,
+    saml,
     sessions,
     system,
     tasks,
@@ -535,6 +536,7 @@ def create_app() -> FastAPI:
     app.include_router(system.router, prefix=api_prefix)
     app.include_router(users.router, prefix=api_prefix)
     app.include_router(workflows.router, prefix=api_prefix)
+    app.include_router(saml.router, prefix=api_prefix)
 
     # WebSocket routers — prefixed /ws/v1 (embedded in route modules)
     app.include_router(messages.ws_router)

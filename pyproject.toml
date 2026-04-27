@@ -60,6 +60,11 @@ search = [
     "google-search-results~=2.4.2",
 ]
 postgresql = ["asyncpg>=0.29.0"]
+saml = [
+    # Requires system packages: libxmlsec1-dev libxml2-dev pkg-config
+    # Install with: pip install cogtrix[saml]
+    "python3-saml~=1.16.0",
+]
 dev = [
     "pytest~=9.0.2",
     "pytest-structlog~=1.2",
