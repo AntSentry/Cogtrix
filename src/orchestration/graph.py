@@ -910,12 +910,14 @@ def build_agent_graph(
             tool_context_limit_pct = config.tool_context_limit_pct
         if hasattr(config, "checkpoint_store"):
             checkpoint_store = config.checkpoint_store
+        tools_ready = getattr(config, "tools_ready", None)
         _tier_cache_enabled = getattr(config, "tier_cache_enabled", True)
         _da_enabled = getattr(config, "decision_accountability_enabled", False)
         _da_report_uncertainty = getattr(config, "decision_accountability_report_uncertainty", True)
         _da_min_confidence = getattr(config, "decision_accountability_min_confidence", 7.0)
     else:
         _context_max_messages = context_max_messages or 0
+        tools_ready = None
         _tier_cache_enabled = False
         _da_enabled = False
         _da_report_uncertainty = True
@@ -1179,6 +1181,21 @@ def build_agent_graph(
             raise RuntimeError(
                 "LLM not configured — check provider settings, API keys, and config file"
             )
+        if tools_ready is not None and not tools_ready.is_set():
+            _graph_log.warning(
+                "MCP tools are still reconnecting; waiting briefly before binding the model"
+            )
+            if not tools_ready.wait(timeout=5.0):
+                return {
+                    "messages": [
+                        AIMessage(
+                            content=(
+                                "MCP tools are reconnecting and are not ready yet. "
+                                "Please retry this turn in a moment."
+                            )
+                        )
+                    ]
+                }
         _cm_t0 = time.monotonic()
         call_count[0] += 1
         if _tool_version[0] != _last_tool_version[0]:

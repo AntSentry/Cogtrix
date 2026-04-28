@@ -714,6 +714,7 @@ def run_agent(
     git_native: bool = False,
     tool_context_limit_pct: float = 0.80,
     tier_cache_enabled: bool = True,
+    tools_ready: Any | None = None,
     checkpoint_store: Any | None = None,
     decision_accountability_enabled: bool = False,
     decision_accountability_report_uncertainty: bool = True,
@@ -771,6 +772,7 @@ def run_agent(
             git_native=git_native,
             tool_context_limit_pct=tool_context_limit_pct,
             tier_cache_enabled=tier_cache_enabled,
+            tools_ready=tools_ready,
             checkpoint_store=checkpoint_store,
             decision_accountability_enabled=decision_accountability_enabled,
             decision_accountability_report_uncertainty=decision_accountability_report_uncertainty,
@@ -779,6 +781,8 @@ def run_agent(
             task_ownership_classifier_llm_fallback=task_ownership_classifier_llm_fallback,
             task_ownership_ambiguous_action=task_ownership_ambiguous_action,
         )
+    elif tools_ready is not None and getattr(config, "tools_ready", None) is None:
+        config.tools_ready = tools_ready
 
     _compression_min_age = config.compression_min_age
     _compression_min_chars = config.compression_min_chars

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from collections import OrderedDict
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -146,6 +148,51 @@ class TestEnsureLoopNoTOCTOU:
         assert (
             lock_pos < guard_pos
         ), "Lock acquisition must appear before the guard check (guard must be inside the lock)"
+
+
+class TestMCPToolsReadyGate:
+    """MCP reconnects must clear and restore the readiness gate."""
+
+    def test_reconnect_clears_tools_ready_before_connecting_and_sets_after(self):
+        from src.mcp_client import MCPManager
+
+        manager = MCPManager()
+
+        class FakeConnection:
+            def __init__(self, cfg):
+                self.cfg = cfg
+                self.tools = [SimpleNamespace(name="alpha")]
+
+            async def connect(self):
+                assert (
+                    not manager.tools_ready.is_set()
+                ), "tools_ready must be cleared before reconnect"
+
+            async def close(self):
+                return None
+
+        manager._configs["srv"] = SimpleNamespace(name="srv", timeout=1)
+        manager._connections["srv"] = FakeConnection(SimpleNamespace(name="srv", timeout=1))
+
+        def fake_run(coro, timeout=30):
+            return asyncio.run(coro)
+
+        with (
+            patch("src.mcp_client.MCPConnection", FakeConnection),
+            patch.object(manager, "_run", side_effect=fake_run),
+        ):
+            manager._reconnect_server("srv")
+
+        assert manager.tools_ready.is_set() is True
+        assert isinstance(manager._connections["srv"], FakeConnection)
+
+    def test_close_all_clears_tools_ready(self):
+        from src.mcp_client import MCPManager
+
+        manager = MCPManager()
+        manager.tools_ready.set()
+        manager.close_all()
+        assert manager.tools_ready.is_set() is False
 
 
 class TestLRUCacheMerge:

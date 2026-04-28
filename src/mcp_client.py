@@ -427,6 +427,11 @@ class MCPManager:
         # that list_tools() and reconnect close/connect calls share the same task
         # context, avoiding anyio cancel-scope task-locality violations.
         self._heartbeat_task: asyncio.Task[None] | None = None
+        # Signals when the manager has finished rediscovering tools after a
+        # connect/reconnect cycle.  Callers may wait on this to avoid binding
+        # the model against stale tool state during MCP churn.
+        self.tools_ready = threading.Event()
+        self.tools_ready.set()
 
     # ── Internal event loop management ───────────────────────────────────────
 
@@ -613,19 +618,24 @@ class MCPManager:
         if not MCP_AVAILABLE:
             log = get_logger()
             log.warning("MCP SDK not installed; no MCP servers will be connected")
+            self.tools_ready.set()
             return {}
 
         log = get_logger()
         self._ensure_loop()
+        self.tools_ready.clear()
 
         for cfg in configs:
             self._configs[cfg.name] = cfg
 
         max_timeout = max((cfg.timeout for cfg in configs), default=30) if configs else 30
-        results: list[tuple[str, MCPConnection | None]] = self._run(
-            self._connect_all_async(configs),
-            timeout=max_timeout + 5,
-        )
+        try:
+            results: list[tuple[str, MCPConnection | None]] = self._run(
+                self._connect_all_async(configs),
+                timeout=max_timeout + 5,
+            )
+        finally:
+            self.tools_ready.set()
 
         for server_name, conn in results:
             if conn is not None:
@@ -705,6 +715,7 @@ class MCPManager:
         if cfg is None:
             raise RuntimeError(f"Unknown server '{server_name}'")
 
+        self.tools_ready.clear()
         # Tear down the old connection (best-effort).
         old_conn = self._connections.pop(server_name, None)
         if old_conn is not None:
@@ -714,9 +725,14 @@ class MCPManager:
                 log.debug("MCP: error closing stale connection for '%s': %s", server_name, exc)
 
         new_conn = MCPConnection(cfg)
-        self._run(new_conn.connect(), timeout=cfg.timeout)
-        self._connections[server_name] = new_conn
-        log.info("MCP: auto-reconnected server '%s' (%d tools)", server_name, len(new_conn.tools))
+        try:
+            self._run(new_conn.connect(), timeout=cfg.timeout)
+            self._connections[server_name] = new_conn
+            log.info(
+                "MCP: auto-reconnected server '%s' (%d tools)", server_name, len(new_conn.tools)
+            )
+        finally:
+            self.tools_ready.set()
 
     def call_tool(self, server_name: str, mcp_tool_name: str, arguments: dict[str, Any]) -> str:
         """
@@ -785,6 +801,7 @@ class MCPManager:
         log = get_logger()
         # Cancel the heartbeat task before closing connections so it doesn't
         # attempt reconnects on connections we are intentionally closing.
+        self.tools_ready.clear()
         task = self._heartbeat_task
         if task is not None and not task.done() and self._loop is not None:
 
@@ -871,6 +888,7 @@ class MCPManager:
         else:
             targets = list(self._configs.keys())
 
+        self.tools_ready.clear()
         for name in targets:
             # Purge stale tool-server mappings for this server
             for key in [k for k, v in self._tool_server_map.items() if v == name]:
@@ -907,6 +925,7 @@ class MCPManager:
                 )
                 known_tool_names |= set(server_tools)
                 new_tools.update(server_tools)
+        self.tools_ready.set()
         return new_tools
 
     def get_langchain_tools(

@@ -4630,6 +4630,7 @@ def create_safe_tool_wrapper(
 # Backward-compat aliases: graph builder and constants moved to src/orchestration/graph.py
 _build_agent_graph = build_agent_graph
 _EMPTY_RESPONSE_MSG = EMPTY_RESPONSE_MSG
+_MCP_TOOLS_READY_EVENT: Any | None = None
 
 
 def run_single_prompt(
@@ -4800,6 +4801,7 @@ def run_single_prompt(
                     parallel_tool_execution=config.parallel_tool_execution if config else True,
                     git_native=config.git_native if config else False,
                     tool_context_limit_pct=config.tool_context_limit_pct if config else 0.80,
+                    tools_ready=_MCP_TOOLS_READY_EVENT,
                     decision_accountability_enabled=(
                         config.decision_accountability_enabled if config else False
                     ),
@@ -5393,6 +5395,8 @@ def main():
 
     # ── Connect to MCP servers ───────────────────────────────────────────────
     _mcp_manager: MCPManager | None = None  # type: ignore[assignment]
+    global _MCP_TOOLS_READY_EVENT
+    _MCP_TOOLS_READY_EVENT = None
     if MCP_AVAILABLE and config.mcp_servers and tool_filter != "none":
         _mcp_manager = MCPManager()
         _KNOWN_MCP_FIELDS = {
@@ -5434,6 +5438,7 @@ def main():
             log.info(
                 "Loaded %d MCP tool(s) from %d server(s)", len(mcp_tools), len(config.mcp_servers)
             )
+        _MCP_TOOLS_READY_EVENT = _mcp_manager.tools_ready
         atexit.register(lambda: _mcp_manager.close_all() if _mcp_manager else None)
     elif not MCP_AVAILABLE and config.mcp_servers:
         log.warning(
@@ -5801,6 +5806,7 @@ def main():
                                 _tq_config.parallel_tool_execution if _tq_config else True
                             ),
                             checkpoint_store=_session.checkpoint_store,
+                            tools_ready=_MCP_TOOLS_READY_EVENT,
                             decision_accountability_enabled=(
                                 config.decision_accountability_enabled if config else False
                             ),
@@ -6620,6 +6626,7 @@ def main():
                                     on_tool_expansion=_tool_expansion_ui,
                                     parallel_tool_execution=config.parallel_tool_execution,
                                     git_native=_git_native,
+                                    tools_ready=_MCP_TOOLS_READY_EVENT,
                                     checkpoint_store=_session.checkpoint_store,
                                 )
                             finally:
@@ -7146,6 +7153,7 @@ def main():
                         git_native=_git_native,
                         tool_context_limit_pct=config.tool_context_limit_pct,
                         tier_cache_enabled=config.tier_cache_enabled,
+                        tools_ready=_MCP_TOOLS_READY_EVENT,
                         checkpoint_store=_session.checkpoint_store,
                         decision_accountability_enabled=config.decision_accountability_enabled,
                         decision_accountability_report_uncertainty=config.decision_accountability_report_uncertainty,

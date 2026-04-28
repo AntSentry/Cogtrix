@@ -356,6 +356,11 @@ def _build_run_config(
         parallel_tool_execution=bool(parallel),
         tier_cache_enabled=bool(tier_cache_enabled),
         session_state=session_state,
+        tools_ready=(
+            getattr(getattr(app_state, "mcp_manager", None), "tools_ready", None)
+            if app_state
+            else None
+        ),
         bound_cache=OrderedDict(),
         compression_cache=OrderedDict(),
         decision_accountability_enabled=(

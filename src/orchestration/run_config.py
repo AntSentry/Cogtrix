@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,7 @@ class AgentRunConfig:
     tool_context_limit_pct: float = 0.80
     tier_cache_enabled: bool = True
     llm_timeout: int = 180  # per-call LLM request timeout (seconds)
+    tools_ready: threading.Event | None = field(default=None, compare=False, repr=False)
     bound_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
     compression_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
     checkpoint_store: Any | None = None  # CheckpointStore for checkpoint tool
