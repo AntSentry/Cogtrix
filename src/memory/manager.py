@@ -1129,7 +1129,12 @@ class BaseMemoryManager(ABC):
             # caller immediately after, so the state will not be lost beyond
             # the current in-flight background job.
             return
-        self.save()
+        try:
+            self.save()
+        except (KeyboardInterrupt, SystemExit):
+            # Ctrl-C during shutdown — save was interrupted; suppress the
+            # traceback because os._exit() follows immediately anyway.
+            pass
 
     def clear(self) -> None:  # noqa: B027
         """

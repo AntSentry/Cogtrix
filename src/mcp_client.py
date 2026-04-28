@@ -762,6 +762,22 @@ class MCPManager:
         self._tool_server_map.clear()
 
         if self._loop is not None and not self._loop.is_closed():
+            # Cancel all pending tasks before stopping so that background
+            # coroutines like the MCP SSE post_writer do not attempt network
+            # I/O after the loop is stopped (→ RuntimeError: cannot schedule
+            # new futures after shutdown).
+            async def _cancel_all() -> None:
+                tasks = [t for t in asyncio.all_tasks() if not t.done()]
+                for t in tasks:
+                    t.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+
+            try:
+                future = asyncio.run_coroutine_threadsafe(_cancel_all(), self._loop)
+                future.result(timeout=5)
+            except Exception as exc:
+                log.debug("MCP: error cancelling pending tasks during shutdown: %s", exc)
             self._loop.call_soon_threadsafe(self._loop.stop)
 
         if self._thread is not None:
