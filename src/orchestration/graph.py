@@ -449,40 +449,6 @@ def _repair_tool_message_pairs(messages: list) -> list:
     """
     from langchain_core.messages import AIMessage, ToolMessage
 
-    def _collect_tool_call_ids(msg: AIMessage) -> set[str]:
-        """Return all tool_call ids declared by an AIMessage across all encoding styles."""
-        ids: set[str] = set()
-        # Standard LangChain attribute (OpenAI, Anthropic modern, etc.)
-        for tc in getattr(msg, "tool_calls", None) or []:
-            tcid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
-            if tcid:
-                ids.add(tcid)
-        # OpenAI additional_kwargs encoding (some providers / older LangChain)
-        for tc in (getattr(msg, "additional_kwargs", None) or {}).get("tool_calls") or []:
-            tcid = tc.get("id") if isinstance(tc, dict) else None
-            if tcid:
-                ids.add(tcid)
-        # Anthropic/Bedrock content-block encoding: content=[{type:tool_use, id:...}]
-        content = getattr(msg, "content", None)
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_use":
-                    tcid = block.get("id")
-                    if tcid:
-                        ids.add(tcid)
-        return ids
-
-    def _msg_has_content(msg: AIMessage) -> bool:
-        """True when the message carries text, tool-calls, or content blocks."""
-        if _collect_tool_call_ids(msg):
-            return True
-        content = getattr(msg, "content", None)
-        if isinstance(content, str):
-            return bool(content.strip())
-        if isinstance(content, list):
-            return bool(content)  # any content blocks (including tool_use) count
-        return bool(content)
-
     # Pass 1 — collect all declared tool_call ids from every AIMessage
     declared_ids: set[str] = set()
     for msg in messages:
@@ -517,10 +483,95 @@ def _repair_tool_message_pairs(messages: list) -> list:
                 continue  # drop orphaned ToolMessage
         elif isinstance(msg, AIMessage):
             # Drop truly empty AIMessages: no text, no tool_calls, no content blocks
-            if not _msg_has_content(msg):
+            if not _ai_message_has_content(msg):
                 continue
         repaired.append(msg)
     return repaired
+
+
+def _collect_tool_call_ids(msg: Any) -> set[str]:
+    """Return all tool_call ids declared by an AIMessage across encoding styles."""
+    ids: set[str] = set()
+    for tc in getattr(msg, "tool_calls", None) or []:
+        tcid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
+        if tcid:
+            ids.add(tcid)
+    for tc in (getattr(msg, "additional_kwargs", None) or {}).get("tool_calls") or []:
+        tcid = tc.get("id") if isinstance(tc, dict) else None
+        if tcid:
+            ids.add(tcid)
+    content = getattr(msg, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                tcid = block.get("id")
+                if tcid:
+                    ids.add(tcid)
+    return ids
+
+
+def _ai_message_has_content(msg: Any) -> bool:
+    """True when the message carries text, tool-calls, or content blocks."""
+    if _collect_tool_call_ids(msg):
+        return True
+    content = getattr(msg, "content", None)
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return bool(content)
+    return bool(content)
+
+
+def _apply_context_message_cap(messages: list, max_messages: int | None) -> list:
+    """Trim the oldest messages while keeping AI/tool pairs intact."""
+    if not max_messages or max_messages <= 0 or len(messages) <= max_messages:
+        return messages
+
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    chunks: list[list] = []
+    i = 0
+    while i < len(messages):
+        msg = messages[i]
+        if isinstance(msg, AIMessage):
+            tool_call_ids = _collect_tool_call_ids(msg)
+            if tool_call_ids:
+                chunk = [msg]
+                j = i + 1
+                while j < len(messages):
+                    next_msg = messages[j]
+                    if not isinstance(next_msg, ToolMessage):
+                        break
+                    if getattr(next_msg, "tool_call_id", None) not in tool_call_ids:
+                        break
+                    chunk.append(next_msg)
+                    j += 1
+                chunks.append(chunk)
+                i = j
+                continue
+        chunks.append([msg])
+        i += 1
+
+    kept_chunks: list[list] = []
+    kept_count = 0
+    for chunk in reversed(chunks):
+        if kept_chunks and kept_count + len(chunk) > max_messages:
+            break
+        kept_chunks.append(chunk)
+        kept_count += len(chunk)
+
+    if not kept_chunks:
+        return messages
+
+    kept_chunks.reverse()
+    truncated = [msg for chunk in kept_chunks for msg in chunk]
+    if len(truncated) != len(messages):
+        get_logger().warning(
+            "Truncating %d oldest message(s) to enforce context_max_messages=%d",
+            len(messages) - len(truncated),
+            max_messages,
+        )
+    return truncated
 
 
 _FUZZY_ARG_BLOCKLIST: frozenset[str] = frozenset(
@@ -722,6 +773,7 @@ def build_agent_graph(
     compression_min_age: int = COMPRESSION_MIN_AGE_CYCLES,
     compression_min_chars: int = COMPRESSION_MIN_CHARS,
     compression_llm: Any = None,
+    context_max_messages: int = 200,
     tool_call_guard: Any | None = None,
     session_state: SessionState | None = None,
     confirmation_ui: Any | None = None,
@@ -767,6 +819,7 @@ def build_agent_graph(
             available_tools = config.available_tools
         if config.max_context_tokens is not None:
             max_context_tokens = config.max_context_tokens
+        context_max_messages = config.context_max_messages
         if config.preset_tools is not None:
             preset_tools = config.preset_tools
         if config.tool_call_guard is not None:
@@ -1290,6 +1343,8 @@ def build_agent_graph(
                 )
 
         msgs = _repair_tool_message_pairs(msgs)
+        msgs = _apply_context_message_cap(msgs, context_max_messages)
+        msgs = _repair_tool_message_pairs(msgs)
         full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
         _cm_t1 = time.monotonic()
 
@@ -1316,6 +1371,8 @@ def build_agent_graph(
                 emergency_threshold=0.0,
                 actual_input_tokens=_last_input_tokens[0],
             )
+            msgs = _repair_tool_message_pairs(msgs)
+            msgs = _apply_context_message_cap(msgs, context_max_messages)
             msgs = _repair_tool_message_pairs(msgs)
             full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
             try:
