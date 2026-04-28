@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.auth import TokenData, require_admin
@@ -68,6 +69,20 @@ def _scim_error(status_code: int, detail: str, scim_type: str | None = None) -> 
     )
 
 
+def _scim_uniqueness_error() -> JSONResponse:
+    return _scim_error(409, "User already exists.", scim_type="uniqueness")
+
+
+def _parse_scim_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "false"):
+            return lowered == "true"
+    return None
+
+
 def _base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
@@ -107,6 +122,8 @@ async def scim_list_users(
     stmt = select(User).where(User.org_id == ctx.org_id)
 
     flt = parse_scim_filter(filter)
+    if filter and flt is None:
+        return _scim_error(400, "Invalid SCIM filter.", scim_type="invalidFilter")
     if flt:
         attr, op, value = flt["attr"], flt["op"], flt["value"]
         if attr in ("username",) and op == "eq":
@@ -114,7 +131,12 @@ async def scim_list_users(
         elif attr in ("emails.value", "emails") and op == "eq":
             stmt = stmt.where(func.lower(User.email) == value.lower())
         elif attr == "active" and op == "eq":
-            pass  # all users are active; filter is a no-op here
+            active = _parse_scim_bool(value)
+            if active is None:
+                return _scim_error(400, "Invalid SCIM filter.", scim_type="invalidFilter")
+            stmt = stmt.where(User.is_active.is_(active))
+        else:
+            return _scim_error(400, "Invalid SCIM filter.", scim_type="invalidFilter")
 
     # Count total before pagination.
     count_stmt = select(func.count()).select_from(stmt.subquery())
@@ -146,20 +168,14 @@ async def scim_create_user(
     base = _base_url(request)
     repo = UserRepository(db)
 
-    existing = await repo.get_by_username(body.userName)
+    existing = await repo.get_by_username(body.userName, org_id=ctx.org_id)
     if existing is not None:
-        return _scim_error(
-            409,
-            f"User with userName '{body.userName}' already exists.",
-            scim_type="uniqueness",
-        )
+        return _scim_uniqueness_error()
 
     email = body.emails[0].value if body.emails else f"{body.userName}@scim.local"
-    existing_email = await repo.get_by_email(email)
+    existing_email = await repo.get_by_email(email, org_id=ctx.org_id)
     if existing_email is not None:
-        return _scim_error(
-            409, f"User with email '{email}' already exists.", scim_type="uniqueness"
-        )
+        return _scim_uniqueness_error()
 
     from src.api.auth import hash_password
 
@@ -171,7 +187,12 @@ async def scim_create_user(
         role="user",
         org_id=ctx.org_id,
     )
-    await db.commit()
+    new_user.is_active = body.active
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return _scim_uniqueness_error()
     log.info("SCIM: provisioned user %s (org=%s)", new_user.id, ctx.org_id)
     scim_user = user_to_scim(new_user, base)
     resp = _scim_response(scim_user, 201)
@@ -234,18 +255,25 @@ async def scim_replace_user(
 
     # Check userName uniqueness if it changed.
     if body.userName != user.username:
-        conflict = await repo.get_by_username(body.userName)
+        conflict = await repo.get_by_username(body.userName, org_id=ctx.org_id)
         if conflict is not None:
-            return _scim_error(
-                409, f"userName '{body.userName}' is already taken.", scim_type="uniqueness"
-            )
+            return _scim_uniqueness_error()
 
     email = body.emails[0].value if body.emails else user.email
+    if email.lower() != user.email.lower():
+        conflict = await repo.get_by_email(email, org_id=ctx.org_id)
+        if conflict is not None:
+            return _scim_uniqueness_error()
 
     # Apply updates via direct ORM mutation (no dedicated replace method needed).
     user.username = body.userName
     user.email = email.lower()
-    await db.commit()
+    user.is_active = body.active
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return _scim_uniqueness_error()
     await db.refresh(user)
     log.info("SCIM: replaced user %s", user_id)
     return _scim_response(user_to_scim(user, base))
@@ -263,11 +291,28 @@ async def scim_patch_user(
     """Partial update via SCIM PATCH operations (RFC 7644 §3.5.2)."""
     base = _base_url(request)
     user = await _get_user_or_404(user_id, ctx, db)
+    repo = UserRepository(db)
+
+    original_username = user.username
+    original_email = user.email
 
     for op in body.Operations:
         _apply_patch_op(user, op)
 
-    await db.commit()
+    if user.username != original_username:
+        conflict = await repo.get_by_username(user.username, org_id=ctx.org_id)
+        if conflict is not None and conflict.id != user.id:
+            return _scim_uniqueness_error()
+    if user.email.lower() != original_email.lower():
+        conflict = await repo.get_by_email(user.email, org_id=ctx.org_id)
+        if conflict is not None and conflict.id != user.id:
+            return _scim_uniqueness_error()
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return _scim_uniqueness_error()
     await db.refresh(user)
     log.info("SCIM: patched user %s (%d ops)", user_id, len(body.Operations))
     return _scim_response(user_to_scim(user, base))
@@ -288,8 +333,11 @@ def _apply_patch_op(user: User, op: Any) -> None:
                 user.email = (
                     emails[0].get("value", user.email) if isinstance(emails[0], dict) else emails[0]
                 ).lower()
-        elif path == "active":
-            pass  # active is not currently tracked on User; no-op
+        elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
+            active_value = value if path == "active" else value.get("active")
+            parsed = _parse_scim_bool(active_value)
+            if parsed is not None:
+                user.is_active = parsed
     # "remove" ops are no-ops for the fields we support
 
 
@@ -300,10 +348,10 @@ async def scim_delete_user(
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> Response:
-    """Delete (permanently remove) a user via SCIM."""
+    """Delete a user via SCIM by deactivating the account."""
     user = await _get_user_or_404(user_id, ctx, db)
     repo = UserRepository(db)
-    await repo.delete(user.id)
+    await repo.set_active(user.id, False)
     await db.commit()
     log.info("SCIM: deleted user %s", user_id)
     return Response(status_code=204)

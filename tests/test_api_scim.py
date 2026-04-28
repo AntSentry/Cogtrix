@@ -240,8 +240,46 @@ class TestSCIMListUsers:
         assert r.status_code == 200
         assert r.json()["itemsPerPage"] == 1
 
+    def test_invalid_filter_returns_400(self, scim_setup):
+        client, _, admin_id = scim_setup
+        r = client.get(
+            '/scim/v2/Users?filter=userName eq "admin" and active eq true',
+            headers=_admin_header(admin_id),
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidFilter"
+
 
 class TestSCIMCreateUser:
+    def test_create_user_scopes_uniqueness_checks_to_org(self, scim_setup):
+        client, org_id, admin_id = scim_setup
+
+        seen = {"username_org_id": None, "email_org_id": None}
+
+        async def _username_lookup(self, username, org_id=None):
+            seen["username_org_id"] = org_id
+            return None
+
+        async def _email_lookup(self, email, org_id=None):
+            seen["email_org_id"] = org_id
+            return None
+
+        payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "orgscoped",
+            "emails": [{"value": "orgscoped@example.com", "primary": True}],
+        }
+
+        with (
+            patch.object(UserRepository, "get_by_username", _username_lookup),
+            patch.object(UserRepository, "get_by_email", _email_lookup),
+        ):
+            r = client.post("/scim/v2/Users", json=payload, headers=_admin_header(admin_id))
+
+        assert r.status_code == 201
+        assert seen["username_org_id"] == org_id
+        assert seen["email_org_id"] == org_id
+
     def test_create_user(self, scim_setup):
         client, _, admin_id = scim_setup
         payload = {
@@ -310,6 +348,29 @@ class TestSCIMPatchUser:
         assert r.status_code == 200
         assert r.json()["userName"] == "admin-patched"
 
+    def test_patch_active_false_deactivates_user(self, scim_setup):
+        client, _, admin_id = scim_setup
+        create_payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "patch-active",
+            "emails": [{"value": "patch-active@example.com", "primary": True}],
+        }
+        create_resp = client.post(
+            "/scim/v2/Users", json=create_payload, headers=_admin_header(admin_id)
+        )
+        assert create_resp.status_code == 201
+        user_id = create_resp.json()["id"]
+
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "active", "value": False}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{user_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 200
+        assert r.json()["active"] is False
+
 
 class TestSCIMDeleteUser:
     def test_delete_user(self, scim_setup):
@@ -325,6 +386,10 @@ class TestSCIMDeleteUser:
 
         r = client.delete(f"/scim/v2/Users/{new_id}", headers=_admin_header(admin_id))
         assert r.status_code == 204
+
+        get_resp = client.get(f"/scim/v2/Users/{new_id}", headers=_admin_header(admin_id))
+        assert get_resp.status_code == 200
+        assert get_resp.json()["active"] is False
 
     def test_delete_missing_user_returns_404(self, scim_setup):
         client, _, admin_id = scim_setup
