@@ -823,6 +823,7 @@ def build_agent_graph(
     compression_min_age: int = COMPRESSION_MIN_AGE_CYCLES,
     compression_min_chars: int = COMPRESSION_MIN_CHARS,
     compression_llm: Any = None,
+    context_max_messages: int = 200,
     tool_call_guard: Any | None = None,
     session_state: SessionState | None = None,
     confirmation_ui: Any | None = None,
@@ -881,7 +882,7 @@ def build_agent_graph(
         parallel_tool_execution = config.parallel_tool_execution
         git_native = config.git_native
         context_compression = config.context_compression
-        _context_max_messages: int = getattr(config, "context_max_messages", 200) or 0
+        _context_max_messages = getattr(config, "context_max_messages", context_max_messages) or 0
         _model_timeout = getattr(config, "llm_timeout", 180)
         if config.compression_llm is not None:
             compression_llm = config.compression_llm
@@ -898,6 +899,7 @@ def build_agent_graph(
         _da_report_uncertainty = getattr(config, "decision_accountability_report_uncertainty", True)
         _da_min_confidence = getattr(config, "decision_accountability_min_confidence", 7.0)
     else:
+        _context_max_messages = context_max_messages or 0
         _tier_cache_enabled = False
         _da_enabled = False
         _da_report_uncertainty = True
