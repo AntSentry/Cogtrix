@@ -127,12 +127,13 @@ services:
     container_name: mcp-filesystem
     restart: unless-stopped
     command: >
-      --stdio "npx -y @modelcontextprotocol/server-filesystem /data"
+      --stdio "npx -y @modelcontextprotocol/server-filesystem /data /workspace"
       --port 8001
     expose:
       - "8001"
     volumes:
       - mcp-workspace:/data
+      - ../:/workspace:ro
     networks:
       - cogtrix-net
 

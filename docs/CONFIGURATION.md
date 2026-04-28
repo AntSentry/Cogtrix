@@ -611,7 +611,8 @@ When running Cogtrix in Docker, stdio MCP servers can't be spawned directly beca
 ```yaml
 # Example: run supergateway as a separate container
 # docker run -d --name mcp-filesystem -v mcp-data:/data supercorp/supergateway \
-#   --stdio "npx -y @modelcontextprotocol/server-filesystem /data" --port 8000
+#   -v /home/user/project:/workspace:ro \
+#   --stdio "npx -y @modelcontextprotocol/server-filesystem /data /workspace" --port 8000
 ```
 
 Then configure Cogtrix to connect via SSE:
