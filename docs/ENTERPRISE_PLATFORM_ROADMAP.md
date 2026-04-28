@@ -172,14 +172,15 @@ Builds on the `data_region` primitive from 2.7 (compliance):
 - **Restore procedure** — documented + scripted disaster recovery runbook
 - **Cross-region failover** — active-passive with DNS failover (deferred to Phase 3)
 
-### 2.9 — Stripe Idempotency Guard (#125)
+### 2.9 — Stripe Idempotency Guard (#125) ✓ DONE
 
-**Priority:** HIGH — last remaining forge audit item
+**Priority:** HIGH — merged via PR #141
 
-- Add `processed_stripe_events(event_id PK, processed_at)` table
-- Skip webhook processing if `event.id` already seen
-- Migration script for the new table
-- Test: duplicate webhook delivery does not re-apply mutation
+- ✓ `processed_stripe_events(event_id PK, processed_at)` table added
+- ✓ Webhook idempotency: skip if `event.id` already seen
+- ✓ Migration script deployed
+- ✓ Test: duplicate webhook delivery does not re-apply mutation
+- **Forge audit cycle fully closed** — all items #118–#125 resolved
 
 ### 2.10 — Memory Recall Test Harness (#133)
 
@@ -216,7 +217,7 @@ recall accuracy vs. context depth, per memory mode. Approach: Fixed QA Curve.
 ## Execution Plan
 
 ### Immediate (this sprint)
-- [ ] #125 — Stripe idempotency guard (last forge audit item)
+- [x] #125 — Stripe idempotency guard (merged via PR #141)
 - [ ] Enterprise SSO design doc (SAML + LDAP architecture decision)
 - [ ] RBAC permission model design
 - [ ] #133 — Memory recall test harness: QA fixtures + harness core (Tasks 1–2)
@@ -253,5 +254,5 @@ recall accuracy vs. context depth, per memory mode. Approach: Fixed QA Curve.
 
 ---
 
-*Last updated: 2026-04-28 by Hermes Conrad — Phase 2 planning initiated post-forge-audit merge cascade; 2.10 Memory Recall Test Harness added per Slack discussion*
-*Revision 3: added 2.10 Memory Recall Test Harness (#133), updated execution plan and risk register*
+*Last updated: 2026-04-28 by Hermes Conrad — Phase 2 planning; forge audit fully closed (#141 merged)*
+*Revision 4: marked #125 Stripe idempotency as complete, noted forge audit cycle closed*
