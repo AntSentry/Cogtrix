@@ -401,8 +401,23 @@ class TestWebhookEndpoint:
         app.include_router(billing_module.router)
         return app
 
+    def test_webhook_secret_unset_returns_503_without_allow_unsigned(self, sf, monkeypatch):
+        """Issue #119: webhook must return 503 when STRIPE_WEBHOOK_SECRET is absent
+        and STRIPE_ALLOW_UNSIGNED is not explicitly set to '1'."""
+        monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+        monkeypatch.delenv("STRIPE_ALLOW_UNSIGNED", raising=False)
+        from fastapi.testclient import TestClient
+
+        app = self._make_webhook_app(sf)
+        client = TestClient(app)
+        payload = json.dumps({"type": "payment_intent.created", "data": {"object": {}}})
+        resp = client.post("/billing/webhook", content=payload.encode())
+        assert resp.status_code == 503
+        assert "STRIPE_WEBHOOK_SECRET" in resp.json()["error"]
+
     def test_unknown_event_returns_200_not_handled(self, sf, monkeypatch):
         monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+        monkeypatch.setenv("STRIPE_ALLOW_UNSIGNED", "1")
         from fastapi.testclient import TestClient
 
         app = self._make_webhook_app(sf)
@@ -416,6 +431,7 @@ class TestWebhookEndpoint:
 
     def test_valid_checkout_event_returns_200_handled(self, sf, monkeypatch):
         monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+        monkeypatch.setenv("STRIPE_ALLOW_UNSIGNED", "1")
         from fastapi.testclient import TestClient
 
         app = self._make_webhook_app(sf)
