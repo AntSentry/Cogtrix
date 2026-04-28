@@ -35,6 +35,7 @@ class AgentRunConfig:
     compression_min_age: int | None = None
     compression_min_chars: int | None = None
     compression_llm: Any = None
+    context_max_messages: int = 200
     tool_call_guard: Any | None = None
     session_state: SessionState | None = None
     confirmation_ui: ConfirmationUI | None = None
