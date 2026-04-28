@@ -2,7 +2,11 @@
 
 from types import SimpleNamespace
 
-from src.orchestration.graph import _detect_tool_request, _is_action_intent
+from src.orchestration.graph import (
+    _detect_tool_request,
+    _is_action_intent,
+    _looks_like_phantom_tool_markup,
+)
 
 
 class TestDetectToolRequest:
@@ -505,3 +509,31 @@ class TestIsActionIntent:
         """Verb and intent in different sentences must not trigger."""
         text = "The reading shows 24°C.\n" "I'll explain what this means for your trip."
         assert not _is_action_intent(self._ai(text))
+
+
+class TestPhantomToolMarkup:
+    """Unit tests for phantom tool-call markup detection."""
+
+    def _ai(self, content: str, tool_calls=None):
+        return SimpleNamespace(content=content, tool_calls=tool_calls or [])
+
+    def test_detects_function_calls_xml(self):
+        assert _looks_like_phantom_tool_markup(
+            self._ai('<function_calls><invoke name="list_issues"></invoke></function_calls>')
+        )
+
+    def test_detects_invoke_markup(self):
+        assert _looks_like_phantom_tool_markup(
+            self._ai('<invoke name="slack_get_channel_history" />')
+        )
+
+    def test_returns_false_for_regular_text(self):
+        assert not _looks_like_phantom_tool_markup(self._ai("I checked the repository."))
+
+    def test_returns_false_when_real_tool_calls_are_present(self):
+        assert not _looks_like_phantom_tool_markup(
+            self._ai(
+                '<function_calls><invoke name="list_issues"></invoke></function_calls>',
+                tool_calls=[{"name": "list_issues", "args": {}, "id": "tc1"}],
+            )
+        )

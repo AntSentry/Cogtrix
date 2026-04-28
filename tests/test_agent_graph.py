@@ -141,6 +141,30 @@ class TestBuildAgentGraph:
         assert any("Recovered response" in m.content for m in ai_messages)
         assert mock_llm.invoke.call_count == 2
 
+    def test_phantom_xml_markup_triggers_retry(self):
+        """Raw XML tool-call markup should follow the phantom recovery path."""
+        xml_response = AIMessage(
+            content='<function_calls><invoke name="list_issues"></invoke></function_calls>',
+            id="p1",
+        )
+        real_response = AIMessage(content="Recovered response", id="m2")
+        mock_llm = _make_mock_llm([xml_response, real_response])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="hi")]})
+
+        messages = result.get("messages", [])
+        ai_messages = [m for m in messages if isinstance(m, AIMessage) and m.content]
+        assert any("Recovered response" in m.content for m in ai_messages)
+        assert mock_llm.invoke.call_count == 2
+
     def test_phantom_exhaustion(self):
         """After MAX_PHANTOM_RETRIES (3) phantoms, a fallback AIMessage is returned."""
         phantoms = [_phantom_message(f"p{i}") for i in range(10)]

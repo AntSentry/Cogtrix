@@ -269,6 +269,25 @@ def _is_action_intent(message: Any) -> bool:
     return False
 
 
+_PHANTOM_TOOL_MARKUP_RE = re.compile(r"<\s*(?:function_calls|invoke)\b", re.IGNORECASE)
+
+
+def _looks_like_phantom_tool_markup(message: Any) -> bool:
+    """Return True when plain text resembles raw tool-call markup.
+
+    Some providers or failure paths can emit tool-call syntax as literal XML
+    instead of structured ``tool_calls``.  That should be treated like a
+    phantom tool-call response so the graph can recover instead of accepting
+    hallucinated markup as final prose.
+    """
+    if getattr(message, "tool_calls", None):
+        return False
+    content = getattr(message, "content", "")
+    if not isinstance(content, str):
+        return False
+    return bool(_PHANTOM_TOOL_MARKUP_RE.search(content))
+
+
 @dataclass
 class ToolManagementRequest:
     """Result of scanning agent messages for ``request_tools`` calls."""
@@ -430,7 +449,7 @@ def _strip_failed_tool_messages(messages: list, tool_names: set[str]) -> list:
 
 
 def _repair_tool_message_pairs(messages: list) -> list:
-    """Remove ToolMessages whose tool_call_id has no matching AIMessage tool_call.
+    """Remove ToolMessages whose tool_call_id has no valid preceding AIMessage.
 
     OpenAI (and compatible providers) reject requests where a ToolMessage is not
     preceded by an AIMessage that contains a tool_call with a matching id.  This
@@ -444,8 +463,9 @@ def _repair_tool_message_pairs(messages: list) -> list:
     The repair pass collects every tool_call id that appears in an AIMessage
     (checking .tool_calls, additional_kwargs["tool_calls"], and Anthropic/Bedrock
     content blocks), then drops any ToolMessage whose tool_call_id is absent from
-    that set.  Truly empty AIMessages (no content, no tool_calls of any kind) that
-    no longer serve as a pair anchor are also dropped.
+    that set or appears before the declaring AIMessage.  Truly empty AIMessages
+    (no content, no tool_calls of any kind) that no longer serve as a pair anchor
+    are also dropped.
     """
     from langchain_core.messages import AIMessage, ToolMessage
 
@@ -483,38 +503,50 @@ def _repair_tool_message_pairs(messages: list) -> list:
             return bool(content)  # any content blocks (including tool_use) count
         return bool(content)
 
-    # Pass 1 — collect all declared tool_call ids from every AIMessage
+    # Pass 1 — collect declared tool_call ids and their first declaring position.
     declared_ids: set[str] = set()
-    for msg in messages:
-        if isinstance(msg, AIMessage):
-            declared_ids |= _collect_tool_call_ids(msg)
+    declared_positions: dict[str, int] = {}
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, AIMessage):
+            continue
+        tool_call_ids = _collect_tool_call_ids(msg)
+        declared_ids |= tool_call_ids
+        for tcid in tool_call_ids:
+            declared_positions.setdefault(tcid, idx)
 
-    # Pass 2 — identify orphaned ToolMessage tool_call_ids
+    # Pass 2 — identify orphaned and misordered ToolMessage tool_call_ids.
     orphaned_ids: set[str] = set()
-    for msg in messages:
+    misordered_ids: set[str] = set()
+    for msg_idx, msg in enumerate(messages):
         if isinstance(msg, ToolMessage):
             tcid = getattr(msg, "tool_call_id", None)
             if tcid and tcid not in declared_ids:
                 orphaned_ids.add(tcid)
+                continue
+            if tcid and declared_positions.get(tcid) is not None:
+                if msg_idx < declared_positions[tcid]:
+                    misordered_ids.add(tcid)
 
-    if not orphaned_ids:
+    if not orphaned_ids and not misordered_ids:
         return messages
 
     import logging as _logging
 
     _logging.getLogger("cogtrix.orchestration.graph").warning(
-        "Repairing %d orphaned ToolMessage(s) (ids: %s) — "
-        "likely caused by ClosedResourceError or malformed tool_calls in history",
+        "Repairing %d orphaned and %d misordered ToolMessage(s) (orphans: %s; misordered: %s) — "
+        "likely caused by ClosedResourceError, malformed tool_calls, or compressed history",
         len(orphaned_ids),
-        ", ".join(sorted(orphaned_ids)),
+        len(misordered_ids),
+        ", ".join(sorted(orphaned_ids)) if orphaned_ids else "none",
+        ", ".join(sorted(misordered_ids)) if misordered_ids else "none",
     )
 
     repaired: list = []
     for msg in messages:
         if isinstance(msg, ToolMessage):
             tcid = getattr(msg, "tool_call_id", None)
-            if tcid in orphaned_ids:
-                continue  # drop orphaned ToolMessage
+            if tcid in orphaned_ids or tcid in misordered_ids:
+                continue  # drop orphaned or misordered ToolMessage
         elif isinstance(msg, AIMessage):
             # Drop truly empty AIMessages: no text, no tool_calls, no content blocks
             if not _msg_has_content(msg):
@@ -1444,9 +1476,8 @@ def build_agent_graph(
                 HumanMessage(
                     content=(
                         "Your last tool call could not be parsed by the server. "
-                        "The JSON was malformed. Please try your tool call again "
-                        "with carefully formatted JSON arguments, or if you have "
-                        "enough information, provide your answer directly."
+                        "Please retry with the normal structured tool-call format, "
+                        "or provide your answer directly if you do not need tools."
                     )
                 ),
             ]
@@ -2215,6 +2246,9 @@ def build_agent_graph(
 
             if tool_calls:
                 return "process_tools"
+
+            if _looks_like_phantom_tool_markup(last):
+                return "handle_phantom"
 
             # Has content but no tool calls — check for intention-without-action.
             if _is_action_intent(last):
