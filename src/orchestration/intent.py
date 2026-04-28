@@ -1441,7 +1441,7 @@ _INFORM_PATTERNS = re.compile(
       | explain\s+(?:how|what|why|the\s+process)
       | tell\s+me\s+(?:about|how|what)
       | show\s+me\s+(?:how|what)
-      | can\s+(?:I|you|we|one)\s+\w+
+      | can\s+I\s+\w+
       | is\s+it\s+possible\s+to
       | what\s+(?:would|does)\s+(?:happen|it\s+take)
     )\b
