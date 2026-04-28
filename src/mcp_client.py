@@ -398,6 +398,11 @@ class MCPManager:
     issued from the synchronous Cogtrix agent loop via run_coroutine_threadsafe.
     """
 
+    # Interval between heartbeat pings. Must be shorter than the SSE server's
+    # keepalive interval (30 s in docker-compose) so the connection is exercised
+    # before the server closes the idle SSE stream.
+    _HEARTBEAT_INTERVAL: int = 20  # seconds
+
     def __init__(self) -> None:
         self._connections: dict[str, MCPConnection] = {}
         self._configs: dict[str, MCPServerConfig] = {}
@@ -405,6 +410,8 @@ class MCPManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._loop_lock = threading.Lock()
+        self._heartbeat_stop = threading.Event()
+        self._heartbeat_thread: threading.Thread | None = None
 
     # ── Internal event loop management ───────────────────────────────────────
 
@@ -422,6 +429,50 @@ class MCPManager:
 
             self._thread = threading.Thread(target=_run_loop, daemon=True, name="mcp-event-loop")
             self._thread.start()
+            self._start_heartbeat()
+
+    def _start_heartbeat(self) -> None:
+        """Start a background thread that pings each MCP server every
+        _HEARTBEAT_INTERVAL seconds to keep SSE connections alive.
+
+        Without this, the supergateway containers close idle SSE connections
+        after ~30 s, which manifests as ``httpcore.ReadTimeout`` and forces
+        an expensive reconnect cycle that can race with LLM tool binding.
+        """
+        if self._heartbeat_thread is not None and self._heartbeat_thread.is_alive():
+            return
+        self._heartbeat_stop.clear()
+
+        def _heartbeat_loop() -> None:
+            log = get_logger()
+            while not self._heartbeat_stop.wait(self._HEARTBEAT_INTERVAL):
+                for name, conn in list(self._connections.items()):
+                    try:
+                        # list_tools() is a lightweight MCP round-trip that
+                        # exercises the SSE channel without side-effects.
+                        self._run(conn.session.list_tools(), timeout=10)
+                        log.debug("MCP: heartbeat ok for server '%s'", name)
+                    except Exception as exc:
+                        log.warning(
+                            "MCP: heartbeat failed for server '%s' (%s) — will reconnect",
+                            name,
+                            exc,
+                        )
+                        try:
+                            self._reconnect_server(name)
+                        except Exception as reconnect_exc:
+                            log.error(
+                                "MCP: heartbeat reconnect for '%s' failed: %s",
+                                name,
+                                reconnect_exc,
+                            )
+
+        self._heartbeat_thread = threading.Thread(
+            target=_heartbeat_loop,
+            daemon=True,
+            name="mcp-heartbeat",
+        )
+        self._heartbeat_thread.start()
 
     def _run(self, coro: Any, timeout: int = 30) -> Any:
         """
@@ -695,6 +746,13 @@ class MCPManager:
     def close_all(self) -> None:
         """Close all MCP connections and stop the background event loop."""
         log = get_logger()
+        # Stop the heartbeat before closing connections so it doesn't
+        # attempt reconnects on connections we are intentionally closing.
+        self._heartbeat_stop.set()
+        if self._heartbeat_thread is not None:
+            self._heartbeat_thread.join(timeout=3)
+            self._heartbeat_thread = None
+
         for name, conn in list(self._connections.items()):
             try:
                 self._run(conn.close(), timeout=10)
