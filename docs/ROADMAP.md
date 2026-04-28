@@ -11,7 +11,7 @@
 
 1. **Multi-agent orchestration platform** — named agents, background tasks, goal tracking, AGENTS.md, mirroring Claude Code's agent model
 2. Stabilize the core platform and reach a production-ready v1.0
-3. Expand tool coverage (currently 72 tools) and add new messaging channels
+3. Expand tool coverage (currently 88 tools) and add new messaging channels
 4. Enable the self-improving loop to autonomously find and fix issues
 5. Bring CogTrixGo to feature parity with the Python backend
 6. Support enterprise deployment: multi-tenant, horizontal scale, audit logging

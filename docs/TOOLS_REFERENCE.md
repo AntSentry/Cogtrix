@@ -1,6 +1,6 @@
 # Cogtrix Tools Reference
 
-Complete documentation of all 72 built-in tools. You don't need to memorize these — the agent picks the right tool automatically based on your request. This page is a reference for when you want to know exactly what's available, what parameters a tool accepts, or how to configure optional providers.
+Complete documentation of all 88 built-in tools. You don't need to memorize these — the agent picks the right tool automatically based on your request. This page is a reference for when you want to know exactly what's available, what parameters a tool accepts, or how to configure optional providers.
 
 **Quick orientation:**
 
@@ -1253,6 +1253,22 @@ Schedule a reply for delayed delivery instead of sending immediately.
 ---
 
 ## Knowledge Base
+
+### save_to_knowledge_base
+
+Persist a fact or note to the agent knowledge base for future retrieval. Writes to the agent-notes FAISS sub-index when FAISS is available, and falls back to a JSONL log when it is not.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `content` | string | Yes | — | The fact, finding, or note to persist |
+| `source` | string | No | `"agent"` | Origin label for the entry |
+| `tags` | array[string] | No | `[]` | Optional topic tags to attach to the entry |
+
+**Returns:** Confirmation string on success, or an error message
+
+---
 
 ### query_knowledge_base
 
