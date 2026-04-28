@@ -132,6 +132,7 @@ src/
 │   ├── pagination.py      # encode_cursor/decode_cursor/paginate_list, compound keyset cursors
 │   ├── validation.py      # Request validation helpers
 │   ├── assistant_lifecycle.py  # Assistant start/stop for API mode
+│   ├── stripe_client.py   # Lazy Stripe SDK wrapper: api_key init, client factory
 │   ├── __main__.py        # uvicorn entry point
 │   ├── db/
 │   │   ├── engine.py      # Async SQLAlchemy engine (aiosqlite/asyncpg), get_db() dependency
@@ -171,7 +172,8 @@ src/
 │   │   ├── saml.py           # SAML 2.0 SSO: metadata, login, ACS, SLO (4 endpoints)
 │   │   ├── scim.py           # SCIM 2.0 user provisioning — RFC 7643/7644 (7 endpoints)
 │   │   ├── ldap.py           # LDAP/AD sync: config, trigger, status (3 endpoints)
-│   │   └── jit.py            # Just-in-time provisioning config and policies (3 endpoints)
+│   │   ├── jit.py            # Just-in-time provisioning config and policies (3 endpoints)
+│   │   └── billing.py        # Stripe billing: Checkout, Customer Portal, subscription, webhook (4 endpoints)
 │   ├── schemas/
 │   │   ├── auth.py           # Auth request/response models
 │   │   ├── session.py        # Session models
@@ -198,7 +200,8 @@ src/
 │   ├── input.py           # read_multiline(), run_inline_shell(), readline history
 │   └── escape_monitor.py  # EscapeMonitor: daemon thread translating Escape to SIGINT
 ├── ui/
-│   └── spinner.py         # ActivityIndicator animated terminal spinner
+│   ├── spinner.py         # ActivityIndicator animated terminal spinner
+│   └── input_session.py   # PromptSession wrapper with CPR disabled (prevents PTY tight-loop)
 ├── prompt/
 │   └── optimizer.py       # optimize_prompt(): one-shot LLM prompt rewriter
 ├── memory/
@@ -1180,7 +1183,7 @@ Process shutdown                → save_all() flushes all live sessions
 
 **Tool confirmation (`confirmation.py`):** `ApiConfirmationUI` implements the `ConfirmationUI` Protocol from `safety.py` over WebSocket, replacing the CLI Rich panel. `read_choice()` polls at 0.5 s intervals with a 5-minute timeout (defaults to deny). `_POLL_INTERVAL` and `_TIMEOUT_SECONDS` are module-level constants so they are assigned once at import time rather than on every poll iteration (BUG-AUDIT-002).
 
-**Database layer (`db/`):** Async SQLAlchemy with `aiosqlite` by default; switch to `asyncpg` via `COGTRIX_DB_URL`. ORM models: `User`, `Organization`, `Team`, `Workspace`, `WorkspaceMembership`, `Plan`, `UsageRecord`, `ApiSessionRecord`, `Message`, `RefreshToken`, `ApiKey`. All access goes through repository classes in `db/repositories/`. Schema migrations use Alembic (`alembic upgrade head`); 10 migrations ship with the project (0001–0010) covering the full schema including the enterprise multi-tenancy layer.
+**Database layer (`db/`):** Async SQLAlchemy with `aiosqlite` by default; switch to `asyncpg` via `COGTRIX_DB_URL`. ORM models: `User`, `Organization`, `Team`, `Workspace`, `WorkspaceMembership`, `Plan`, `UsageRecord`, `ApiSessionRecord`, `Message`, `RefreshToken`, `ApiKey`. All access goes through repository classes in `db/repositories/`. Schema migrations use Alembic (`alembic upgrade head`); 11 migrations ship with the project (0001–0011) covering the full schema including the enterprise multi-tenancy layer and Stripe billing fields.
 
 **Key patterns:**
 

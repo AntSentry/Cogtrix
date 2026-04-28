@@ -1176,6 +1176,48 @@ Outbound messages are rate-limited to prevent abuse. Default: 30 messages/hour (
 
 ## Scheduling
 
+### cron_add
+
+Schedule a recurring prompt to run on a cron expression. The prompt is sent to the LLM in the background at each scheduled time and the response is printed to the console.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `schedule` | string | Yes | 5-field cron expression (e.g. `"*/15 * * * *"` for every 15 min, `"0 9 * * 1-5"` for weekdays at 09:00) |
+| `prompt` | string | Yes | Prompt to send to the LLM at each scheduled time |
+| `name` | string | No | Human-readable label used when listing or removing the job |
+
+**Returns:** Job summary including the assigned 8-character ID, schedule, and next run time.
+
+---
+
+### cron_list
+
+List all scheduled cron jobs.
+
+**Parameters:** None
+
+**Returns:** Table of job ID, name, schedule expression, run count, last run, and next run time.
+
+---
+
+### cron_remove
+
+Remove a scheduled cron job. Accepts the job ID, a name substring, or the schedule expression.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `job_id` | string | Yes | Job ID (8-char hex from `cron_add`), case-insensitive substring of the job name, or exact cron schedule expression |
+
+If multiple jobs match by name or schedule, all are removed. If the ID is not remembered, use `cron_list` first or pass the name given at creation time.
+
+**Returns:** Confirmation listing removed job IDs and names, or an error message if no match was found.
+
+---
+
 ### schedule_reply
 
 Schedule a reply for delayed delivery instead of sending immediately.
