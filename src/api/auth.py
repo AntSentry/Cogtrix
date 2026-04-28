@@ -37,6 +37,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.api.db import get_db
+
 log = logging.getLogger("cogtrix.api.auth")
 
 
@@ -181,6 +183,7 @@ async def get_current_user(
     token: str | None = Query(
         default=None, description="JWT for WebSocket connections that cannot set headers."
     ),
+    db: AsyncSession = Depends(get_db),
 ) -> TokenData:
     """FastAPI dependency: validate the bearer token and return decoded claims.
 
@@ -229,7 +232,9 @@ async def get_current_user(
         oidc_user_id = str(oidc_claims.get("sub", ""))
         if not oidc_user_id:
             raise local_exc from None
-        return TokenData(user_id=oidc_user_id, role=oidc_role, raw_claims=oidc_claims)
+        current = TokenData(user_id=oidc_user_id, role=oidc_role, raw_claims=oidc_claims)
+        await _reject_inactive_user(current.user_id, db)
+        return current
 
     user_id: str = claims.get("sub", "")
     role: str = claims.get("role", "user")
@@ -238,7 +243,9 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},
         )
-    return TokenData(user_id=user_id, role=role, raw_claims=claims)
+    current = TokenData(user_id=user_id, role=role, raw_claims=claims)
+    await _reject_inactive_user(current.user_id, db)
+    return current
 
 
 async def require_admin(current_user: TokenData = Depends(get_current_user)) -> TokenData:
@@ -262,6 +269,7 @@ async def get_current_user_optional(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     token: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
 ) -> TokenData | None:
     """FastAPI dependency: return decoded claims or None if no token is present.
 
@@ -282,7 +290,20 @@ async def get_current_user_optional(
 
     # A token was supplied — validate it strictly.  Do not silently degrade
     # an invalid/expired credential to anonymous access.
-    return await get_current_user(request, credentials, token)
+    return await get_current_user(request, credentials, token, db)
+
+
+async def _reject_inactive_user(user_id: str, db: AsyncSession) -> None:
+    """Reject authentication for a user record that has been deactivated."""
+    from src.api.db.repositories.users import UserRepository
+
+    repo = UserRepository(db)
+    user = await repo.get_by_id(user_id)
+    if user is not None and not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +352,7 @@ async def validate_api_key(api_key: str, db: AsyncSession) -> TokenData:
 
     user_repo = UserRepository(db)
     user = await user_repo.get_by_id(key_record.user_id)
-    if user is None:
+    if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},

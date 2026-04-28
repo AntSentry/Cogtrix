@@ -269,6 +269,25 @@ def _is_action_intent(message: Any) -> bool:
     return False
 
 
+_PHANTOM_TOOL_MARKUP_RE = re.compile(r"<\s*(?:function_calls|invoke)\b", re.IGNORECASE)
+
+
+def _looks_like_phantom_tool_markup(message: Any) -> bool:
+    """Return True when plain text resembles raw tool-call markup.
+
+    Some providers or failure paths can emit tool-call syntax as literal XML
+    instead of structured ``tool_calls``.  That should be treated like a
+    phantom tool-call response so the graph can recover instead of accepting
+    hallucinated markup as final prose.
+    """
+    if getattr(message, "tool_calls", None):
+        return False
+    content = getattr(message, "content", "")
+    if not isinstance(content, str):
+        return False
+    return bool(_PHANTOM_TOOL_MARKUP_RE.search(content))
+
+
 @dataclass
 class ToolManagementRequest:
     """Result of scanning agent messages for ``request_tools`` calls."""
@@ -430,7 +449,7 @@ def _strip_failed_tool_messages(messages: list, tool_names: set[str]) -> list:
 
 
 def _repair_tool_message_pairs(messages: list) -> list:
-    """Remove ToolMessages whose tool_call_id has no matching AIMessage tool_call.
+    """Remove ToolMessages whose tool_call_id has no valid preceding AIMessage.
 
     OpenAI (and compatible providers) reject requests where a ToolMessage is not
     preceded by an AIMessage that contains a tool_call with a matching id.  This
@@ -444,107 +463,135 @@ def _repair_tool_message_pairs(messages: list) -> list:
     The repair pass collects every tool_call id that appears in an AIMessage
     (checking .tool_calls, additional_kwargs["tool_calls"], and Anthropic/Bedrock
     content blocks), then drops any ToolMessage whose tool_call_id is absent from
-    that set.  Truly empty AIMessages (no content, no tool_calls of any kind) that
-    no longer serve as a pair anchor are also dropped.
+    that set or appears before the declaring AIMessage.  Truly empty AIMessages
+    (no content, no tool_calls of any kind) that no longer serve as a pair anchor
+    are also dropped.
     """
     from langchain_core.messages import AIMessage, ToolMessage
 
-    # Pass 1 — collect all declared tool_call ids from every AIMessage
-    declared_ids: set[str] = set()
-    for msg in messages:
-        if isinstance(msg, AIMessage):
-            declared_ids |= _collect_tool_call_ids(msg)
+    def _collect_tool_call_ids(msg: AIMessage) -> set[str]:
+        """Return all tool_call ids declared by an AIMessage across all encoding styles."""
+        ids: set[str] = set()
+        # Standard LangChain attribute (OpenAI, Anthropic modern, etc.)
+        for tc in getattr(msg, "tool_calls", None) or []:
+            tcid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
+            if tcid:
+                ids.add(tcid)
+        # OpenAI additional_kwargs encoding (some providers / older LangChain)
+        for tc in (getattr(msg, "additional_kwargs", None) or {}).get("tool_calls") or []:
+            tcid = tc.get("id") if isinstance(tc, dict) else None
+            if tcid:
+                ids.add(tcid)
+        # Anthropic/Bedrock content-block encoding: content=[{type:tool_use, id:...}]
+        content = getattr(msg, "content", None)
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    tcid = block.get("id")
+                    if tcid:
+                        ids.add(tcid)
+        return ids
 
-    # Pass 2 — identify orphaned ToolMessage tool_call_ids
+    def _msg_has_content(msg: AIMessage) -> bool:
+        """True when the message carries text, tool-calls, or content blocks."""
+        if _collect_tool_call_ids(msg):
+            return True
+        content = getattr(msg, "content", None)
+        if isinstance(content, str):
+            return bool(content.strip())
+        if isinstance(content, list):
+            return bool(content)  # any content blocks (including tool_use) count
+        return bool(content)
+
+    # Pass 1 — collect declared tool_call ids and their first declaring position.
+    declared_ids: set[str] = set()
+    declared_positions: dict[str, int] = {}
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, AIMessage):
+            continue
+        tool_call_ids = _collect_tool_call_ids(msg)
+        declared_ids |= tool_call_ids
+        for tcid in tool_call_ids:
+            declared_positions.setdefault(tcid, idx)
+
+    # Pass 2 — identify orphaned and misordered ToolMessage tool_call_ids.
     orphaned_ids: set[str] = set()
-    for msg in messages:
+    misordered_ids: set[str] = set()
+    for msg_idx, msg in enumerate(messages):
         if isinstance(msg, ToolMessage):
             tcid = getattr(msg, "tool_call_id", None)
             if tcid and tcid not in declared_ids:
                 orphaned_ids.add(tcid)
+                continue
+            if tcid and declared_positions.get(tcid) is not None:
+                if msg_idx < declared_positions[tcid]:
+                    misordered_ids.add(tcid)
 
-    if not orphaned_ids:
+    if not orphaned_ids and not misordered_ids:
         return messages
 
     import logging as _logging
 
     _logging.getLogger("cogtrix.orchestration.graph").warning(
-        "Repairing %d orphaned ToolMessage(s) (ids: %s) — "
-        "likely caused by ClosedResourceError or malformed tool_calls in history",
+        "Repairing %d orphaned and %d misordered ToolMessage(s) (orphans: %s; misordered: %s) — "
+        "likely caused by ClosedResourceError, malformed tool_calls, or compressed history",
         len(orphaned_ids),
-        ", ".join(sorted(orphaned_ids)),
+        len(misordered_ids),
+        ", ".join(sorted(orphaned_ids)) if orphaned_ids else "none",
+        ", ".join(sorted(misordered_ids)) if misordered_ids else "none",
     )
 
     repaired: list = []
     for msg in messages:
         if isinstance(msg, ToolMessage):
             tcid = getattr(msg, "tool_call_id", None)
-            if tcid in orphaned_ids:
-                continue  # drop orphaned ToolMessage
+            if tcid in orphaned_ids or tcid in misordered_ids:
+                continue  # drop orphaned or misordered ToolMessage
         elif isinstance(msg, AIMessage):
             # Drop truly empty AIMessages: no text, no tool_calls, no content blocks
-            if not _ai_message_has_content(msg):
+            if not _msg_has_content(msg):
                 continue
         repaired.append(msg)
     return repaired
 
 
-def _collect_tool_call_ids(msg: Any) -> set[str]:
-    """Return all tool_call ids declared by an AIMessage across encoding styles."""
-    ids: set[str] = set()
-    for tc in getattr(msg, "tool_calls", None) or []:
-        tcid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
-        if tcid:
-            ids.add(tcid)
-    for tc in (getattr(msg, "additional_kwargs", None) or {}).get("tool_calls") or []:
-        tcid = tc.get("id") if isinstance(tc, dict) else None
-        if tcid:
-            ids.add(tcid)
-    content = getattr(msg, "content", None)
-    if isinstance(content, list):
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                tcid = block.get("id")
-                if tcid:
-                    ids.add(tcid)
-    return ids
-
-
-def _ai_message_has_content(msg: Any) -> bool:
-    """True when the message carries text, tool-calls, or content blocks."""
-    if _collect_tool_call_ids(msg):
-        return True
-    content = getattr(msg, "content", None)
-    if isinstance(content, str):
-        return bool(content.strip())
-    if isinstance(content, list):
-        return bool(content)
-    return bool(content)
-
-
 def _apply_context_message_cap(messages: list, max_messages: int | None) -> list:
-    """Trim the oldest messages while keeping AI/tool pairs intact."""
+    """Trim oldest message pairs when history exceeds *max_messages*.
+
+    Groups consecutive AIMessage + its ToolMessages as a single logical unit
+    so pairs are never split.  Drops oldest units until the total count fits.
+    Returns the original list unchanged when max_messages is 0/None or
+    len(messages) is already within the cap.
+    """
     if not max_messages or max_messages <= 0 or len(messages) <= max_messages:
         return messages
 
     from langchain_core.messages import AIMessage, ToolMessage
+
+    def _tool_ids(msg: Any) -> set[str]:
+        ids: set[str] = set()
+        for tc in getattr(msg, "tool_calls", None) or []:
+            tcid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
+            if tcid:
+                ids.add(tcid)
+        return ids
 
     chunks: list[list] = []
     i = 0
     while i < len(messages):
         msg = messages[i]
         if isinstance(msg, AIMessage):
-            tool_call_ids = _collect_tool_call_ids(msg)
-            if tool_call_ids:
+            tc_ids = _tool_ids(msg)
+            if tc_ids:
                 chunk = [msg]
                 j = i + 1
                 while j < len(messages):
-                    next_msg = messages[j]
-                    if not isinstance(next_msg, ToolMessage):
+                    nxt = messages[j]
+                    if not isinstance(nxt, ToolMessage):
                         break
-                    if getattr(next_msg, "tool_call_id", None) not in tool_call_ids:
+                    if getattr(nxt, "tool_call_id", None) not in tc_ids:
                         break
-                    chunk.append(next_msg)
+                    chunk.append(nxt)
                     j += 1
                 chunks.append(chunk)
                 i = j
@@ -552,24 +599,27 @@ def _apply_context_message_cap(messages: list, max_messages: int | None) -> list
         chunks.append([msg])
         i += 1
 
-    kept_chunks: list[list] = []
+    kept: list[list] = []
     kept_count = 0
     for chunk in reversed(chunks):
-        if kept_chunks and kept_count + len(chunk) > max_messages:
+        if kept_count + len(chunk) > max_messages:
             break
-        kept_chunks.append(chunk)
+        kept.append(chunk)
         kept_count += len(chunk)
 
-    if not kept_chunks:
+    if not kept:
         return messages
 
-    kept_chunks.reverse()
-    truncated = [msg for chunk in kept_chunks for msg in chunk]
-    if len(truncated) != len(messages):
-        get_logger().warning(
-            "Truncating %d oldest message(s) to enforce context_max_messages=%d",
-            len(messages) - len(truncated),
+    kept.reverse()
+    truncated = [m for chunk in kept for m in chunk]
+    dropped = len(messages) - len(truncated)
+    if dropped > 0:
+        import logging as _log_mod
+
+        _log_mod.getLogger("cogtrix.orchestration.graph").warning(
+            "context_max_messages=%d: dropped %d oldest message(s)",
             max_messages,
+            dropped,
         )
     return truncated
 
@@ -773,7 +823,6 @@ def build_agent_graph(
     compression_min_age: int = COMPRESSION_MIN_AGE_CYCLES,
     compression_min_chars: int = COMPRESSION_MIN_CHARS,
     compression_llm: Any = None,
-    context_max_messages: int = 200,
     tool_call_guard: Any | None = None,
     session_state: SessionState | None = None,
     confirmation_ui: Any | None = None,
@@ -819,7 +868,6 @@ def build_agent_graph(
             available_tools = config.available_tools
         if config.max_context_tokens is not None:
             max_context_tokens = config.max_context_tokens
-        context_max_messages = config.context_max_messages
         if config.preset_tools is not None:
             preset_tools = config.preset_tools
         if config.tool_call_guard is not None:
@@ -833,6 +881,7 @@ def build_agent_graph(
         parallel_tool_execution = config.parallel_tool_execution
         git_native = config.git_native
         context_compression = config.context_compression
+        _context_max_messages: int = getattr(config, "context_max_messages", 200) or 0
         _model_timeout = getattr(config, "llm_timeout", 180)
         if config.compression_llm is not None:
             compression_llm = config.compression_llm
@@ -1171,6 +1220,10 @@ def build_agent_graph(
             _graph_log.debug("⏱ call_model bind_tools: %.0fms", (time.monotonic() - _cm_t0) * 1000)
         msgs = list(state["messages"])
         _comp_llm = compression_llm or llm
+        # Hard cap: drop oldest pairs before compression so the compressor
+        # never sees more than context_max_messages messages at once.
+        if _context_max_messages > 0:
+            msgs = _apply_context_message_cap(msgs, _context_max_messages)
         # Pre-invoke compression: char-based estimate fires at 60% threshold
         # before every model.invoke() — catches mid-turn context growth that
         # the previous token-based check (using stale _last_input_tokens) would miss.
@@ -1343,8 +1396,6 @@ def build_agent_graph(
                 )
 
         msgs = _repair_tool_message_pairs(msgs)
-        msgs = _apply_context_message_cap(msgs, context_max_messages)
-        msgs = _repair_tool_message_pairs(msgs)
         full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
         _cm_t1 = time.monotonic()
 
@@ -1371,8 +1422,6 @@ def build_agent_graph(
                 emergency_threshold=0.0,
                 actual_input_tokens=_last_input_tokens[0],
             )
-            msgs = _repair_tool_message_pairs(msgs)
-            msgs = _apply_context_message_cap(msgs, context_max_messages)
             msgs = _repair_tool_message_pairs(msgs)
             full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
             try:
@@ -1501,9 +1550,8 @@ def build_agent_graph(
                 HumanMessage(
                     content=(
                         "Your last tool call could not be parsed by the server. "
-                        "The JSON was malformed. Please try your tool call again "
-                        "with carefully formatted JSON arguments, or if you have "
-                        "enough information, provide your answer directly."
+                        "Please retry with the normal structured tool-call format, "
+                        "or provide your answer directly if you do not need tools."
                     )
                 ),
             ]
@@ -2272,6 +2320,9 @@ def build_agent_graph(
 
             if tool_calls:
                 return "process_tools"
+
+            if _looks_like_phantom_tool_markup(last):
+                return "handle_phantom"
 
             # Has content but no tool calls — check for intention-without-action.
             if _is_action_intent(last):

@@ -179,7 +179,12 @@ def delete_message(
     import os
 
     root = data_root or Path(os.environ.get("COGTRIX_DATA_DIR", "/data"))
-    msg_file = _inbox_dir(root, workspace_id) / f"{message_id}.json"
+    inbox = _inbox_dir(root, workspace_id)
+    msg_file = inbox / f"{message_id}.json"
+    try:
+        msg_file.resolve().relative_to(inbox.resolve())
+    except ValueError:
+        raise ValueError(f"Invalid message_id — path traversal detected: {message_id!r}") from None
     if msg_file.exists():
         msg_file.unlink()
         return True

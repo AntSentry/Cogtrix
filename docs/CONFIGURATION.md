@@ -1345,6 +1345,8 @@ python cogtrix.py --prompt "Generate JSON" --no-stream -o data.json
 |--------|-------|-------------|
 | `--prompt TEXT` | | Send a single prompt and exit |
 | `--prompt-file FILE` | | Read prompt from file and exit |
+| `--system-prompt FILE` | | Override the default system prompt with inline text |
+| `--system-prompt-file FILE` | | Override the default system prompt by loading text from FILE |
 | `--output FILE` | `-o` | Write response to file |
 | `--no-stream` | | Disable streaming output |
 

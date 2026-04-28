@@ -43,14 +43,26 @@ class UserRepository:
         result = await self._db.execute(select(User).where(User.id == user_id))
         return result.scalar_one_or_none()
 
-    async def get_by_username(self, username: str) -> User | None:
+    async def get_by_username(self, username: str, org_id: str | None = None) -> User | None:
         """Return the user with the given username (case-sensitive), or None."""
-        result = await self._db.execute(select(User).where(User.username == username))
+        stmt = select(User).where(User.username == username)
+        if org_id is not None:
+            stmt = stmt.where(User.org_id == org_id)
+        result = await self._db.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def get_by_email(self, email: str) -> User | None:
+    async def get_by_email(self, email: str, org_id: str | None = None) -> User | None:
         """Return the user with the given email (case-insensitive), or None."""
-        result = await self._db.execute(select(User).where(func.lower(User.email) == email.lower()))
+        stmt = select(User).where(func.lower(User.email) == email.lower())
+        if org_id is not None:
+            stmt = stmt.where(User.org_id == org_id)
+        result = await self._db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def set_active(self, user_id: str, is_active: bool) -> User | None:
+        """Set the active flag for a user and return the updated row."""
+        stmt = update(User).where(User.id == user_id).values(is_active=is_active).returning(User)
+        result = await self._db.execute(stmt)
         return result.scalar_one_or_none()
 
     async def create_with_role_election(
