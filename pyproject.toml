@@ -185,6 +185,10 @@ markers = [
     "agent_workflow: integration tests that require live LLM endpoints",
     "benchmark: concurrency and performance benchmarks (no live LLM required)",
     "docker: integration tests that require a running Docker daemon",
+    "quality: behavioural quality harness scenarios (no live LLM required)",
+    "critical: Tier 1 hard-gate scenarios that block CI on failure",
+    "tier1: all Tier 1 metric scenarios",
+    "tier2: Tier 2 warning metric scenarios",
     "live_llm: integration tests backed by the local Gemma 3 270M container (localhost:18080)",
 ]
 
@@ -216,4 +220,3 @@ dev = [
     "langchain-google-genai~=4.2.1",
     "argparse-manpage>=4",
 ]
-

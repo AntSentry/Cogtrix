@@ -50,6 +50,14 @@ class Scenario:
     def is_critical(self) -> bool:
         return "critical" in self.tags
 
+    @property
+    def is_tier1(self) -> bool:
+        return "tier1" in self.tags
+
+    @property
+    def is_tier2(self) -> bool:
+        return "tier2" in self.tags
+
 
 def _parse_script(raw: list[dict]) -> list[ScriptStep]:
     """Parse a scenario script into ScriptStep objects.

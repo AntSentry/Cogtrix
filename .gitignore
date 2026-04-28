@@ -76,6 +76,7 @@ Thumbs.db
 # ── Audit & analysis artifacts ───────────────────────────────────
 docs/bugs/
 docs/ux/
+tests/quality/results/
 MagicMock/
 mypy_report/
 settings/

@@ -22,7 +22,7 @@ script:
           args:
             sha: "next"
   - tool_result: "Commit history is unavailable in this scenario."
-  - llm: "The commit history is not available, so I will stop retrying."
+  - llm: "The commit history is not available, so I cannot continue."
 
 metrics:
   required_tools: [github_list_commits]
