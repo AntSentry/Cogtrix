@@ -545,6 +545,91 @@ _FUZZY_ARG_BLOCKLIST: frozenset[str] = frozenset(
 )
 
 
+def _truncate_history(messages: list, max_messages: int) -> list:
+    """Drop the oldest message pairs when history exceeds *max_messages*.
+
+    The truncation is **pair-safe**: an AIMessage is never removed without also
+    removing its corresponding ToolMessages, and a ToolMessage is never orphaned
+    by removing the AIMessage that declared its tool_call.  The most recent
+    messages are always preserved.
+
+    HumanMessages and plain AIMessages (no tool_calls) are treated as atomic
+    units.  System messages are never removed.
+    """
+    if max_messages <= 0 or len(messages) <= max_messages:
+        return messages
+
+    from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+
+    # Build a list of "logical units": groups of messages that must stay together.
+    # Each unit is a list of indices.
+    units: list[list[int]] = []
+    i = 0
+    while i < len(messages):
+        msg = messages[i]
+        if isinstance(msg, SystemMessage):
+            units.append([i])
+            i += 1
+            continue
+        if isinstance(msg, AIMessage):
+            tc_ids = {
+                (tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None))
+                for tc in (getattr(msg, "tool_calls", None) or [])
+                if (tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None))
+            }
+            # Collect consecutive ToolMessages that belong to this AIMessage
+            group = [i]
+            j = i + 1
+            while j < len(messages) and isinstance(messages[j], ToolMessage):
+                tcid = getattr(messages[j], "tool_call_id", None)
+                if tcid and tcid in tc_ids:
+                    group.append(j)
+                    j += 1
+                else:
+                    break
+            units.append(group)
+            i = j
+        else:
+            units.append([i])
+            i += 1
+
+    # Count total messages represented by the units
+    total = sum(len(u) for u in units)
+    if total <= max_messages:
+        return messages
+
+    # Always preserve SystemMessage units and as many recent units as possible.
+    system_units = [u for u in units if isinstance(messages[u[0]], SystemMessage)]
+    non_system_units = [u for u in units if not isinstance(messages[u[0]], SystemMessage)]
+
+    # Drop oldest non-system units until we fit within max_messages
+    kept_units: list[list[int]] = list(system_units)
+    budget = max_messages - sum(len(u) for u in system_units)
+    # Walk from newest to oldest
+    for unit in reversed(non_system_units):
+        if budget >= len(unit):
+            kept_units.append(unit)
+            budget -= len(unit)
+        # Once budget is exhausted, stop collecting (oldest units are dropped)
+
+    kept_indices: set[int] = set()
+    for unit in kept_units:
+        kept_indices.update(unit)
+
+    dropped = total - len(kept_indices)
+    if dropped > 0:
+        import logging as _logging
+
+        _logging.getLogger("cogtrix.orchestration.graph").warning(
+            "History truncated: dropped %d messages (was %d, cap %d)",
+            dropped,
+            total,
+            max_messages,
+        )
+
+    return [msg for idx, msg in enumerate(messages) if idx in kept_indices]
+
+
 def _correct_tool_args(tool: Any, args: dict) -> dict:
     """Best-effort correction of misnamed tool arguments.
 
@@ -780,6 +865,7 @@ def build_agent_graph(
         parallel_tool_execution = config.parallel_tool_execution
         git_native = config.git_native
         context_compression = config.context_compression
+        _context_max_messages: int = getattr(config, "context_max_messages", 200) or 0
         _model_timeout = getattr(config, "llm_timeout", 180)
         if config.compression_llm is not None:
             compression_llm = config.compression_llm
@@ -1118,6 +1204,11 @@ def build_agent_graph(
             _graph_log.debug("⏱ call_model bind_tools: %.0fms", (time.monotonic() - _cm_t0) * 1000)
         msgs = list(state["messages"])
         _comp_llm = compression_llm or llm
+        # Hard cap: drop oldest message pairs when history exceeds the
+        # configured maximum. Runs before compression so compression sees
+        # a bounded input. 0 = unlimited (not recommended in production).
+        if _context_max_messages > 0:
+            msgs = _truncate_history(msgs, _context_max_messages)
         # Pre-invoke compression: char-based estimate fires at 60% threshold
         # before every model.invoke() — catches mid-turn context growth that
         # the previous token-based check (using stale _last_input_tokens) would miss.

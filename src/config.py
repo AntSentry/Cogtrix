@@ -278,6 +278,10 @@ class Config:
 
     # Context compression — summarize old ToolMessages during agent loop
     context_compression: bool = True
+    context_max_messages: int = 200
+    """Hard cap on session history length. When exceeded, oldest message pairs are
+    dropped before the LLM is called. 0 = unlimited (not recommended for long-running
+    agents). Must be ≥ 10 when non-zero. Default: 200."""
     context_compression_min_age: int = 6
     context_compression_min_chars: int = 2000
     context_compression_emergency_threshold: float = 0.85
