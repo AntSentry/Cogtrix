@@ -269,6 +269,25 @@ def _is_action_intent(message: Any) -> bool:
     return False
 
 
+_PHANTOM_TOOL_MARKUP_RE = re.compile(r"<\s*(?:function_calls|invoke)\b", re.IGNORECASE)
+
+
+def _looks_like_phantom_tool_markup(message: Any) -> bool:
+    """Return True when plain text resembles raw tool-call markup.
+
+    Some providers or failure paths can emit tool-call syntax as literal XML
+    instead of structured ``tool_calls``.  That should be treated like a
+    phantom tool-call response so the graph can recover instead of accepting
+    hallucinated markup as final prose.
+    """
+    if getattr(message, "tool_calls", None):
+        return False
+    content = getattr(message, "content", "")
+    if not isinstance(content, str):
+        return False
+    return bool(_PHANTOM_TOOL_MARKUP_RE.search(content))
+
+
 @dataclass
 class ToolManagementRequest:
     """Result of scanning agent messages for ``request_tools`` calls."""
@@ -1444,9 +1463,8 @@ def build_agent_graph(
                 HumanMessage(
                     content=(
                         "Your last tool call could not be parsed by the server. "
-                        "The JSON was malformed. Please try your tool call again "
-                        "with carefully formatted JSON arguments, or if you have "
-                        "enough information, provide your answer directly."
+                        "Please retry with the normal structured tool-call format, "
+                        "or provide your answer directly if you do not need tools."
                     )
                 ),
             ]
@@ -2215,6 +2233,9 @@ def build_agent_graph(
 
             if tool_calls:
                 return "process_tools"
+
+            if _looks_like_phantom_tool_markup(last):
+                return "handle_phantom"
 
             # Has content but no tool calls — check for intention-without-action.
             if _is_action_intent(last):
