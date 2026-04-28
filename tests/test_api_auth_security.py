@@ -76,6 +76,7 @@ def test_app():
         from src.api.db.engine import get_db
 
         app = create_app()
+        app.state.test_session_factory = test_session_factory
 
         async def _override_get_db():
             async with test_session_factory() as session:
@@ -341,6 +342,76 @@ class TestApiKeyAuth:
             await engine.dispose()
 
         _asyncio.run(_run())
+
+    def test_validate_api_key_rejects_inactive_user(self, client: TestClient) -> None:
+        import asyncio as _asyncio
+
+        from fastapi import HTTPException
+
+        async def _run():
+            factory = client.app.state.test_session_factory
+            async with factory() as db:
+                user_repo = UserRepository(db)
+                user = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="ak_inactive",
+                    email="ak_inactive@test.com",
+                    password_hash="x",
+                    role="user",
+                )
+                await db.commit()
+
+                raw_key = "cgx_live_" + secrets.token_urlsafe(32)
+                from src.api.auth import _hash_api_key
+
+                key_hash = _hash_api_key(raw_key)
+                key_repo = ApiKeyRepository(db)
+                await key_repo.create(
+                    key_id=str(uuid.uuid4()),
+                    user_id=user.id,
+                    key_hash=key_hash,
+                    key_prefix=raw_key[:12],
+                    label="inactive",
+                )
+                await db.commit()
+
+                await user_repo.set_active(user.id, False)
+                await db.commit()
+
+                with pytest.raises(HTTPException) as exc_info:
+                    await validate_api_key(raw_key, db)
+                assert exc_info.value.status_code == 401
+
+        _asyncio.run(_run())
+
+    def test_inactive_user_jwt_is_rejected(self, client: TestClient) -> None:
+        import asyncio as _asyncio
+
+        async def _run() -> tuple[str, str]:
+            factory = client.app.state.test_session_factory
+            async with factory() as db:
+                user_repo = UserRepository(db)
+                user = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="jwt_inactive",
+                    email="jwt_inactive@test.com",
+                    password_hash="x",
+                    role="user",
+                )
+                await db.commit()
+                await user_repo.set_active(user.id, False)
+                await db.commit()
+                return user.id, user.role
+
+        user_id, role = _asyncio.run(_run())
+
+        from src.api.auth import create_access_token
+
+        with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": _TEST_JWT_SECRET}):
+            token = create_access_token(user_id, role)
+
+        resp = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 401
 
     def test_admin_can_revoke_any_users_key(self, client: TestClient) -> None:
         # Admin is the first registered user.

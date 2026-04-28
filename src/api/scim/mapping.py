@@ -18,6 +18,7 @@ def user_to_scim(user: User, base_url: str = "") -> SCIMUser:
     name_parts = user.username.split(".", 1)
     given = name_parts[0].capitalize() if name_parts else user.username
     family = name_parts[1].capitalize() if len(name_parts) > 1 else ""
+    active = user.is_active if getattr(user, "is_active", None) is not None else True
 
     return SCIMUser(
         id=user.id,
@@ -29,7 +30,7 @@ def user_to_scim(user: User, base_url: str = "") -> SCIMUser:
         ),
         displayName=user.username,
         emails=emails,
-        active=True,
+        active=active,
         meta=SCIMMeta(
             resourceType="User",
             created=user.created_at,
@@ -62,7 +63,7 @@ def parse_scim_filter(filter_str: str | None) -> dict[str, Any] | None:
     """
     if not filter_str:
         return None
-    m = _FILTER_RE.match(filter_str.strip())
+    m = _FILTER_RE.fullmatch(filter_str.strip())
     if m is None:
         return None
     return {
