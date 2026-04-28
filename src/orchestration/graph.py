@@ -274,21 +274,34 @@ _PHANTOM_TOOL_MARKUP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# JSON array of {"tool": "...", "arguments": {...}} objects emitted as literal text
+# instead of structured tool_calls (e.g. model hallucinates tool calls as JSON).
+_PHANTOM_JSON_TOOL_RE = re.compile(
+    r'"tool"\s*:\s*"[^"\n]{1,120}"',
+    re.IGNORECASE,
+)
+
 
 def _looks_like_phantom_tool_markup(message: Any) -> bool:
     """Return True when plain text resembles raw tool-call markup.
 
-    Some providers or failure paths can emit tool-call syntax as literal XML
-    instead of structured ``tool_calls``.  That should be treated like a
-    phantom tool-call response so the graph can recover instead of accepting
-    hallucinated markup as final prose.
+    Catches two families:
+    - XML-style:  ``<function_calls>``, ``<invoke>``, ``<Call>``, etc.
+    - JSON-style: ``[{"tool": "...", "arguments": {...}}]`` arrays in text
+
+    Both should be treated as phantom tool-call responses so the graph can
+    recover instead of accepting hallucinated markup as final prose.
     """
     if getattr(message, "tool_calls", None):
         return False
     content = getattr(message, "content", "")
     if not isinstance(content, str):
         return False
-    return bool(_PHANTOM_TOOL_MARKUP_RE.search(content))
+    if _PHANTOM_TOOL_MARKUP_RE.search(content):
+        return True
+    # JSON phantom: must have both "tool": "..." and "arguments": to be
+    # unambiguous (avoids false-positives on docs that mention "tool").
+    return bool(_PHANTOM_JSON_TOOL_RE.search(content) and '"arguments"' in content)
 
 
 @dataclass
