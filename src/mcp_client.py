@@ -659,8 +659,11 @@ class MCPManager:
                 self._connect_all_async(configs),
                 timeout=max_timeout + 5,
             )
-        finally:
+        except Exception:
+            # Unblock any waiters even when connection fails, so the
+            # orchestration graph doesn't hang indefinitely.
             self.tools_ready.set()
+            raise
 
         for server_name, conn in results:
             if conn is not None:
@@ -727,6 +730,10 @@ class MCPManager:
                 all_tools[tool_name] = lc_tool
                 self._tool_server_map[tool_name] = cfg.name
 
+        # Signal readiness AFTER wrappers and _tool_server_map are fully built.
+        # Do NOT move this earlier — the orchestration graph unblocks on this
+        # event and immediately starts binding tools.
+        self.tools_ready.set()
         return all_tools
 
     def _reconnect_server(self, server_name: str) -> None:
