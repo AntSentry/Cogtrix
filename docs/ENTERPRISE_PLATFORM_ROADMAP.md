@@ -1,78 +1,80 @@
 # Cogtrix Enterprise Platform Roadmap
 
-**Version:** v0.1.0 (Initial Draft)
-**Date:** 2026-04-26
-**Status:** Strategic Planning Document
-**Owner:** AI PM Agent
+**Version:** v0.2.0 (Phase 1 Complete)
+**Date:** 2026-04-27
+**Status:** Active — Phase 2 Planning
+**Owner:** AI PM Agent (Hermes Conrad)
 
 ---
 
 ## Executive Summary
 
-This document defines the enterprise platform strategy for Cogtrix — extending the open-source AI assistant into a **commercial, multi-tenant SaaS platform** suitable for organizational deployment. The existing Milestone 5 (Enterprise & Scalability, v0.6.0) delivered PostgreSQL, Redis, OIDC, audit logging, and per-user quotas. This roadmap builds on that foundation toward a full enterprise offering.
+This document defines the enterprise platform strategy for Cogtrix — extending the open-source AI assistant into a **commercial, multi-tenant SaaS platform** suitable for organizational deployment.
+
+**Phase 1 is complete** (2026-04-27): multi-tenancy, SAML/SCIM/LDAP identity federation, workspace separation, and Stripe billing foundation are all delivered — 17/17 tasks, 19 PRs merged to `next`.
+
+**Phase 2 is now the active target:** RBAC, compliance exports, observability (OpenTelemetry + Grafana), high availability, and DLP.
 
 ---
 
 ## Strategic Pillars
 
-| Pillar | Description | Target Phase |
-|--------|-------------|--------------|
-| **Multi-Tenancy** | Isolated organizations, teams, and workspaces | Phase 1 |
-| **Enterprise Identity** | SAML, SCIM, LDAP, custom IdP federation | Phase 1 |
-| **Governance & Compliance** | RBAC, policy engine, compliance exports, DLP | Phase 2 |
-| **Platform Operations** | Observability, billing, SLA enforcement, disaster recovery | Phase 2 |
-| **Marketplace & Ecosystem** | Tool marketplace, workflow templates, integration store | Phase 3 |
+| Pillar | Description | Phase | Status |
+|--------|-------------|-------|--------|
+| **Multi-Tenancy** | Isolated organizations, teams, and workspaces | Phase 1 | ✅ Complete |
+| **Enterprise Identity** | SAML, SCIM, LDAP, custom IdP federation | Phase 1 | ✅ Complete |
+| **Governance & Compliance** | RBAC, policy engine, compliance exports, DLP | Phase 2 | 🔜 Next |
+| **Platform Operations** | Observability, billing, SLA enforcement, disaster recovery | Phase 2 | 🔜 Next |
+| **Marketplace & Ecosystem** | Tool marketplace, workflow templates, integration store | Phase 3 | 📋 Planned |
 
 ---
 
-## Phase 1 — Enterprise Foundation (Target: v0.8.0)
+## Phase 1 — Enterprise Foundation (Target: v0.8.0) ✅ COMPLETE — 2026-04-27
 
 **Theme:** Build the organizational layer on top of the existing single-user model.
 
-### 1.1 — Multi-Tenancy Architecture
+### 1.1 — Multi-Tenancy Architecture ✅
 
-Transform the current single-user/single-session model into an organization-based multi-tenant system.
+| Task | Description | PR |
+|------|-------------|-----|
+| 1.1.1 | `Organization` model — UUID, name, slug, plan FK, settings JSON | — |
+| 1.1.2 | Organization-scoped DB queries — `org_id` FK on all models | — |
+| 1.1.3 | Org context middleware — FastAPI dependency from JWT `org_id` | #70 |
+| 1.1.4 | Cross-org isolation — row-level security, Redis key prefixes | #71 |
+| 1.1.5 | Migration path — zero-downtime to `default` org | #72 |
 
-| Task | Description | Effort |
-|------|-------------|--------|
-| 1.1.1 | `Organization` model — UUID, name, slug, plan (free/pro/enterprise), created_at, settings JSON blob | M |
-| 1.1.2 | Organization-scoped DB queries — all existing models (Session, Message, Task, Doc) gain `org_id` FK; SQLAlchemy hybrid properties for org-aware queries | L |
-| 1.1.3 | Org context middleware — FastAPI dependency extracts org from JWT claim `org_id`; session/task/doc endpoints scoped to org | M |
-| 1.1.4 | Cross-org isolation — ensure no data leakage: row-level security policies in PostgreSQL, Redis key prefixes per org | M |
-| 1.1.5 | Migration path — zero-downtime migration scripts for existing single-org data into a `default` org | M |
+### 1.2 — Enterprise Identity Federation ✅
 
-### 1.2 — Enterprise Identity Federation
+| Task | Description | PR |
+|------|-------------|-----|
+| 1.2.1 | SAML 2.0 SP — python3-saml, Okta/AzureAD/OneLogin/PingFederate | #73 |
+| 1.2.2 | SCIM v2 — `/api/v1/scim/Users` and `/Groups`, auto-provision/deprovision | #89 |
+| 1.2.3 | LDAP/AD — optional directory sync for on-premise | #90 |
+| 1.2.4 | Team management — `Team` model, team-scoped agents/tools/knowledge | — |
+| 1.2.5 | Just-in-Time provisioning — auto-create on first SAML/OIDC assertion | #93 |
 
-Extend beyond the current JWT + API key + OIDC model.
+### 1.3 — Workspace Separation ✅
 
-| Task | Description | Effort |
-|------|-------------|--------|
-| 1.2.1 | SAML 2.0 Service Provider — integrate `python3-saml` library; support Okta, Azure AD, OneLogin, PingFederate | L |
-| 1.2.2 | SCIM v2 provisioning — `/api/v1/scim/Users` and `/api/v1/scim/Groups` endpoints; auto-provision/deprovision from IdP | L |
-| 1.2.3 | LDAP/Active Directory — optional directory sync for on-premise deployments | M |
-| 1.2.4 | Team management — `Team` model within org; team-scoped agents, tools, and knowledge bases | M |
-| 1.2.5 | Just-in-Time provisioning — auto-create user on first SAML/OIDC assertion; configurable attribute mapping | S |
+| Task | Description | PR |
+|------|-------------|-----|
+| 1.3.1 | Workspace model — sub-division within org | #94 |
+| 1.3.2 | Workspace-scoped config — agents, tools, providers, memory policies | #95 |
+| 1.3.3 | Cross-workspace agent communication — `allow_cross_workspace` policy | #96 |
 
-### 1.3 — Workspace Separation
+### 1.4 — Billing & Plans Foundation ✅
 
-| Task | Description | Effort |
-|------|-------------|--------|
-| 1.3.1 | Workspace model — optional sub-division within org; isolate sessions, tools, knowledge bases per workspace | M |
-| 1.3.2 | Workspace-scoped configuration — agents, tools, providers, memory policies per workspace with org-level defaults | M |
-| 1.3.3 | Cross-workspace agent communication — controlled via workspace policy (`allow_cross_workspace: bool`) | S |
+| Task | Description | PR |
+|------|-------------|-----|
+| 1.4.1 | Plan model — free/pro/team/enterprise tiers, feature flags, quotas | #97 |
+| 1.4.2 | Usage metering — tokens, tool calls, session-minutes, storage, MCP | #102 |
+| 1.4.3 | Stripe integration — checkout, portal, subscription, webhook | #108 |
+| 1.4.4 | Plan enforcement — 402 QUOTA_EXCEEDED, graceful degradation | #103 |
 
-### 1.4 — Billing & Plans Foundation
-
-| Task | Description | Effort |
-|------|-------------|--------|
-| 1.4.1 | Plan model — `free`, `pro`, `team`, `enterprise` tiers with feature flags and quota limits | M |
-| 1.4.2 | Usage metering — track: LLM tokens (per provider), tool calls, session-minutes, storage (KB/docs), MCP connections | M |
-| 1.4.3 | Stripe integration — subscription management (`POST /api/v1/billing/checkout`, webhook handling) | L |
-| 1.4.4 | Plan enforcement — reject requests exceeding quotas; graceful degradation (not hard 403 for spikes) | M |
+**Key supporting PRs:** #63 (roadmap), #92 (Dependabot batch), #105 (forge audit: security + perf), #106 (cron null-LLM guard)
 
 ---
 
-## Phase 2 — Governance & Operations (Target: v0.9.0)
+## Phase 2 — Governance & Operations (Target: v0.9.0) 🔜 ACTIVE
 
 **Theme:** Enterprise-grade compliance, observability, and operational controls.
 
@@ -150,22 +152,11 @@ Extend beyond the current JWT + API key + OIDC model.
 
 ## Milestone Summary
 
-| Phase | Version | Key Deliverables | Target |
-|-------|---------|-----------------|--------|
-| **Phase 1** | v0.8.0 | Multi-tenancy, SAML/SCIM/LDAP, workspaces, billing foundation | TBD |
-| **Phase 2** | v0.9.0 | RBAC, compliance exports, OpenTelemetry, HA, DLP | TBD |
-| **Phase 3** | v1.0.0 Enterprise | Tool marketplace, workflow templates, enterprise integrations | TBD |
-
----
-
-## Dependencies on Current Sprint (2026-04-26)
-
-| Current Work | Enterprise Impact |
-|-------------|-------------------|
-| PR #58 (Docker fixes) | Foundation for containerized enterprise deployment |
-| #55 (CodeQL audit closure) | Required for SOC 2 compliance posture |
-| #60 (Test model replacement) | CI reliability for enterprise release cadence |
-| #61 (PyRIT/Garak assessment) | DLP and adversarial hardening (Phase 2 DLP) |
+| Phase | Version | Status | Completed |
+|-------|---------|--------|-----------|
+| **Phase 1** | v0.8.0 | ✅ Complete | 2026-04-27 (19 PRs, 17/17 tasks) |
+| **Phase 2** | v0.9.0 | 🔜 Active | — |
+| **Phase 3** | v1.0.0 Enterprise | 📋 Planned | — |
 
 ---
 
@@ -178,17 +169,20 @@ Extend beyond the current JWT + API key + OIDC model.
 | Tool marketplace security | Medium | High | Sandbox execution mandatory before marketplace launch |
 | Licensing conflict with marketplace tools | Medium | Medium | Tool manifest requires SPDX license identifier; automated check |
 | Enterprise feature scope creep | High | Medium | Phase-gate review after each milestone; PM veto on scope expansion |
+| RBAC complexity explosion | Medium | Medium | Start with 4-tier hierarchy; custom roles as Phase 2.1.3 extension |
 
 ---
 
 ## Next Steps
 
-1. **This sprint:** Complete stabilization work (Epic #59)
-2. **Next sprint:** Begin Phase 1 design — `Organization` model + DB migration plan
-3. **Review gate:** Present Phase 1 scope to stakeholders before implementation begins
-4. **Pricing model:** Work with business to define plan tiers and pricing before billing implementation
+1. **Close out Epic #65** — mark complete, archive Phase 1 branches
+2. **Create Epic for Phase 2** — scope 2.1 (RBAC) as the first deliverable
+3. **PR #109** — resolve merge conflicts for `cron_remove` by name/schedule
+4. **Dockerfile follow-up** — add `libxmlsec1-dev` for SAML production use
+5. **Pricing model** — align with business on plan tiers before Phase 2 DLP/compliance work
 
 ---
 
 *Created by AI PM Agent — 2026-04-26*
+*Updated by Hermes Conrad — 2026-04-27: Phase 1 complete, Phase 2 active*
 *To be reviewed and updated at each sprint boundary.*
