@@ -784,6 +784,81 @@ class TestCreateMcpToolWrapper:
         assert tool is not None
         assert "query" in tool.args_schema.model_fields
 
+    def test_direct_push_to_next_is_blocked(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string"},
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+            },
+            "required": ["branch", "path", "content"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="create_or_update_file",
+            description="Update a repository file",
+            schema=schema,
+            server_name="github",
+            requires_confirmation=True,
+        )
+        assert tool is not None
+
+        result = tool.invoke({"branch": "next", "path": "docs/file.md", "content": "x"})
+
+        assert "Direct push to protected branch 'next' is not allowed" in result
+        manager.call_tool.assert_not_called()
+
+    def test_push_files_to_main_is_blocked(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string"},
+                "files": {"type": "array"},
+            },
+            "required": ["branch", "files"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="push_files",
+            description="Push multiple files",
+            schema=schema,
+            server_name="github",
+            requires_confirmation=True,
+        )
+        assert tool is not None
+
+        result = tool.invoke({"branch": "main", "files": []})
+
+        assert "Direct push to protected branch 'main' is not allowed" in result
+        manager.call_tool.assert_not_called()
+
+    def test_feature_branch_still_passes_through(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string"},
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+            },
+            "required": ["branch", "path", "content"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="create_or_update_file",
+            description="Update a repository file",
+            schema=schema,
+            server_name="github",
+            requires_confirmation=True,
+        )
+        assert tool is not None
+
+        result = tool.invoke({"branch": "fix/159-guard", "path": "docs/file.md", "content": "x"})
+
+        manager.call_tool.assert_called_once_with(
+            "github",
+            "create_or_update_file",
+            {"branch": "fix/159-guard", "path": "docs/file.md", "content": "x"},
+        )
+        assert result == "search results"
+
 
 # ── Config integration ─────────────────────────────────────────────────────────
 

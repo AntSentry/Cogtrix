@@ -83,6 +83,9 @@ _JSON_SCHEMA_TYPE_MAP: dict[str, type] = {
     "null": type(None),
 }
 
+_PROTECTED_BRANCH_NAMES: frozenset[str] = frozenset({"next", "main"})
+_PROTECTED_BRANCH_TOOL_NAMES: frozenset[str] = frozenset({"create_or_update_file", "push_files"})
+
 
 def json_schema_to_pydantic(name: str, schema: dict[str, Any]) -> type:
     """
@@ -181,6 +184,25 @@ def _result_to_str(result: Any) -> str:
     if result.isError:
         text = f"Error: {text}"
     return text
+
+
+def _reject_protected_branch_write(tool_name: str, arguments: dict[str, Any]) -> str | None:
+    """Block direct writes to protected branches."""
+    if tool_name not in _PROTECTED_BRANCH_TOOL_NAMES:
+        return None
+
+    branch = arguments.get("branch")
+    if not isinstance(branch, str):
+        return None
+
+    branch_name = branch.strip().lower()
+    if branch_name not in _PROTECTED_BRANCH_NAMES:
+        return None
+
+    return (
+        f"Error: Direct push to protected branch '{branch_name}' is not allowed. "
+        "Create a feature branch and open a PR instead."
+    )
 
 
 # ── Connection class ──────────────────────────────────────────────────────────
@@ -334,6 +356,9 @@ def _create_mcp_tool_wrapper(
         # strict Zod schemas that reject null for optional parameters.  The LLM
         # may include optional params as None/null when it doesn't intend to set
         # them; omitting them entirely matches the MCP server's expectations.
+        guard_error = _reject_protected_branch_write(tool_name, kwargs)
+        if guard_error is not None:
+            return guard_error
         clean_kwargs = {k: v for k, v in kwargs.items() if v is not None}
         return manager.call_tool(server_name, tool_name, clean_kwargs)
 
