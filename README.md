@@ -38,7 +38,7 @@ Install optional provider and feature extras:
 ```bash
 uv pip install "cogtrix[anthropic]"    # Anthropic Claude
 uv pip install "cogtrix[google]"       # Google Gemini
-uv pip install "cogtrix[api]"          # REST API server
+uv pip install "cogtrix[api]"          # REST API server (includes Stripe billing)
 uv pip install "cogtrix[mcp]"          # MCP server support
 uv pip install "cogtrix[search]"       # Tavily, Exa, Brave, SerpAPI search
 uv pip install "cogtrix[rag]"          # RAG/knowledge-base support (requires C++ build tools)
@@ -135,6 +135,7 @@ python cogtrix.py --activate-tools web_search,shell  # Pin tools as active on st
 python cogtrix.py --debug                    # Full debug logging
 python cogtrix.py --assistant                  # Headless messaging daemon (WhatsApp/Telegram)
 python cogtrix.py --assistant --debug          # Assistant mode with debug logging
+python cogtrix.py --system-prompt-file prompts/analyst.txt  # Load system prompt from file
 ```
 
 ---
@@ -395,6 +396,7 @@ WebSocket connections that cannot set custom headers may pass the token as a `?t
 | `/api/v1/ldap/*` | 3 | LDAP/AD sync: config, trigger, status |
 | `/api/v1/jit/*` | 3 | Just-in-time provisioning config and policies |
 | `/api/v1/cross-workspace/*` | 5 | Cross-workspace message bus |
+| `/api/v1/billing/*` | 4 | Stripe Checkout, Customer Portal, subscription summary, webhook |
 | `ws://host/ws/v1/sessions/{id}` | WS | Streaming agent turns, tool confirmation, token events |
 | `ws://host/ws/v1/logs` | WS | Live log stream (admin only) |
 

@@ -105,6 +105,7 @@ The following migrations ship with the current codebase and are applied by
 | `0008_plans` | `plans` | Billing plan definitions; seeds free/pro/team/enterprise defaults |
 | `0009_usage_records` | `usage_records` | Per-event usage metering |
 | `0010_perf_indexes` | — | Composite and covering indexes for plan enforcement hot queries |
+| `0011_stripe_fields` | `organizations` | Adds `stripe_customer_id`, `stripe_subscription_id`, `stripe_subscription_status` for Stripe billing integration |
 
 **0005 note for existing deployments:** migration 0005 is a data migration that
 creates a `default` organization and reassigns all existing `users` rows to it.
