@@ -483,11 +483,17 @@ def _repair_tool_message_pairs(messages: list) -> list:
             return bool(content)  # any content blocks (including tool_use) count
         return bool(content)
 
-    # Pass 1 — collect all declared tool_call ids from every AIMessage
+    # Pass 1 — collect all declared tool_call ids from every AIMessage, recording
+    # the FIRST position each id appears at so ordering can be verified.
     declared_ids: set[str] = set()
-    for msg in messages:
+    # Maps tool_call_id → index of the AIMessage that first declares it.
+    declaring_position: dict[str, int] = {}
+    for idx, msg in enumerate(messages):
         if isinstance(msg, AIMessage):
-            declared_ids |= _collect_tool_call_ids(msg)
+            for tcid in _collect_tool_call_ids(msg):
+                declared_ids.add(tcid)
+                if tcid not in declaring_position:
+                    declaring_position[tcid] = idx
 
     # Pass 2 — identify orphaned ToolMessage tool_call_ids
     orphaned_ids: set[str] = set()
@@ -497,24 +503,46 @@ def _repair_tool_message_pairs(messages: list) -> list:
             if tcid and tcid not in declared_ids:
                 orphaned_ids.add(tcid)
 
-    if not orphaned_ids:
+    # Pass 3 — identify misordered ToolMessages: the ToolMessage appears BEFORE
+    # the AIMessage that declares its tool_call_id.  OpenAI rejects such sequences
+    # with HTTP 400 even though the id is technically "declared" somewhere.
+    misordered_ids: set[str] = set()
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, ToolMessage):
+            tcid = getattr(msg, "tool_call_id", None)
+            if tcid and tcid in declaring_position and idx < declaring_position[tcid]:
+                misordered_ids.add(tcid)
+
+    if not orphaned_ids and not misordered_ids:
         return messages
 
     import logging as _logging
 
-    _logging.getLogger("cogtrix.orchestration.graph").warning(
-        "Repairing %d orphaned ToolMessage(s) (ids: %s) — "
-        "likely caused by ClosedResourceError or malformed tool_calls in history",
-        len(orphaned_ids),
-        ", ".join(sorted(orphaned_ids)),
-    )
+    _repair_log = _logging.getLogger("cogtrix.orchestration.graph")
 
+    if orphaned_ids:
+        _repair_log.warning(
+            "Repairing %d orphaned ToolMessage(s) (ids: %s) — "
+            "likely caused by ClosedResourceError or malformed tool_calls in history",
+            len(orphaned_ids),
+            ", ".join(sorted(orphaned_ids)),
+        )
+
+    if misordered_ids:
+        _repair_log.warning(
+            "Repairing %d misordered ToolMessage(s) (ids: %s) — "
+            "ToolMessage precedes its declaring AIMessage; would be rejected by OpenAI",
+            len(misordered_ids),
+            ", ".join(sorted(misordered_ids)),
+        )
+
+    drop_ids = orphaned_ids | misordered_ids
     repaired: list = []
     for msg in messages:
         if isinstance(msg, ToolMessage):
             tcid = getattr(msg, "tool_call_id", None)
-            if tcid in orphaned_ids:
-                continue  # drop orphaned ToolMessage
+            if tcid in drop_ids:
+                continue  # drop orphaned or misordered ToolMessage
         elif isinstance(msg, AIMessage):
             # Drop truly empty AIMessages: no text, no tool_calls, no content blocks
             if not _msg_has_content(msg):

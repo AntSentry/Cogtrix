@@ -232,8 +232,21 @@ async def stripe_webhook(
     payload: bytes = await request.body()
     sig_header: str | None = request.headers.get("stripe-signature")
     webhook_secret: str | None = os.environ.get("STRIPE_WEBHOOK_SECRET")
+    allow_unsigned: bool = os.environ.get("STRIPE_ALLOW_UNSIGNED") == "1"
 
     # ---- signature verification ----
+    if not webhook_secret:
+        if not allow_unsigned:
+            from starlette.responses import JSONResponse
+
+            return JSONResponse(
+                {"error": "Webhook endpoint not configured — STRIPE_WEBHOOK_SECRET is not set"},
+                status_code=503,
+            )
+        log.warning(
+            "STRIPE_WEBHOOK_SECRET not set; accepting unsigned webhook (STRIPE_ALLOW_UNSIGNED=1)"
+        )
+
     try:
         if webhook_secret:
             if not sig_header:
@@ -247,10 +260,6 @@ async def stripe_webhook(
                 webhook_secret,
             )
         else:
-            log.warning(
-                "STRIPE_WEBHOOK_SECRET not set — skipping signature verification. "
-                "Set this variable in production."
-            )
             import json as _json
 
             event = _json.loads(payload)
