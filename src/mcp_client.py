@@ -199,6 +199,10 @@ class MCPConnection:
     def tools(self) -> list[Any]:
         return self._tools
 
+    @property
+    def session(self) -> Any:
+        return self._session
+
     async def connect(self) -> None:
         """
         Open transport, start ClientSession, initialize, and list tools.
@@ -273,6 +277,15 @@ class MCPConnection:
         if self._exit_stack is not None:
             try:
                 await self._exit_stack.__aexit__(None, None, None)
+            except RuntimeError as exc:
+                # anyio cancel scopes are task-local.  When close() runs in a
+                # different asyncio Task than connect() (e.g. run_coroutine_threadsafe
+                # creates a new task per call), anyio raises this RuntimeError.
+                # The connection is being replaced immediately, so log at DEBUG only.
+                if "cancel scope" in str(exc):
+                    get_logger().debug("MCP: connection cleanup (anyio task boundary): %s", exc)
+                else:
+                    get_logger().warning("MCP: error during connection cleanup: %s", exc)
             except Exception as exc:
                 get_logger().warning("MCP: error during connection cleanup: %s", exc)
             self._exit_stack = None
@@ -410,8 +423,10 @@ class MCPManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._loop_lock = threading.Lock()
-        self._heartbeat_stop = threading.Event()
-        self._heartbeat_thread: threading.Thread | None = None
+        # Heartbeat runs as a native asyncio Task inside the background loop so
+        # that list_tools() and reconnect close/connect calls share the same task
+        # context, avoiding anyio cancel-scope task-locality violations.
+        self._heartbeat_task: asyncio.Task[None] | None = None
 
     # ── Internal event loop management ───────────────────────────────────────
 
@@ -432,47 +447,69 @@ class MCPManager:
             self._start_heartbeat()
 
     def _start_heartbeat(self) -> None:
-        """Start a background thread that pings each MCP server every
-        _HEARTBEAT_INTERVAL seconds to keep SSE connections alive.
+        """Schedule the heartbeat coroutine on the background event loop.
 
-        Without this, the supergateway containers close idle SSE connections
-        after ~30 s, which manifests as ``httpcore.ReadTimeout`` and forces
-        an expensive reconnect cycle that can race with LLM tool binding.
+        Running as a native asyncio Task means list_tools() and reconnect
+        close/connect calls all execute inside the same task, avoiding anyio
+        cancel-scope task-locality violations that fire when the heartbeat ran
+        as a threading.Thread calling _run() (which creates a new Task per ping).
         """
-        if self._heartbeat_thread is not None and self._heartbeat_thread.is_alive():
+        if self._heartbeat_task is not None and not self._heartbeat_task.done():
             return
-        self._heartbeat_stop.clear()
 
-        def _heartbeat_loop() -> None:
-            log = get_logger()
-            while not self._heartbeat_stop.wait(self._HEARTBEAT_INTERVAL):
-                for name, conn in list(self._connections.items()):
+        async def _schedule() -> None:
+            self._heartbeat_task = asyncio.ensure_future(self._heartbeat_coro())
+
+        assert self._loop is not None
+        asyncio.run_coroutine_threadsafe(_schedule(), self._loop).result(timeout=5)
+
+    async def _reconnect_server_async(self, server_name: str) -> None:
+        """Async version of _reconnect_server — for use within the heartbeat coroutine."""
+        log = get_logger()
+        cfg = self._configs.get(server_name)
+        if cfg is None:
+            raise RuntimeError(f"Unknown server '{server_name}'")
+        old_conn = self._connections.pop(server_name, None)
+        if old_conn is not None:
+            try:
+                await old_conn.close()
+            except Exception as exc:
+                log.debug("MCP: error closing stale connection for '%s': %s", server_name, exc)
+        new_conn = MCPConnection(cfg)
+        await new_conn.connect()
+        self._connections[server_name] = new_conn
+        log.info("MCP: auto-reconnected server '%s' (%d tools)", server_name, len(new_conn.tools))
+
+    async def _heartbeat_coro(self) -> None:
+        """Ping each MCP server every _HEARTBEAT_INTERVAL seconds.
+
+        Runs as a long-lived asyncio Task so all connection operations share
+        the correct task context, preventing anyio cancel-scope violations.
+        """
+        log = get_logger()
+        while True:
+            try:
+                await asyncio.sleep(self._HEARTBEAT_INTERVAL)
+            except asyncio.CancelledError:
+                break
+            for name, conn in list(self._connections.items()):
+                try:
+                    await conn.session.list_tools()
+                    log.debug("MCP: heartbeat ok for server '%s'", name)
+                except Exception as exc:
+                    log.warning(
+                        "MCP: heartbeat failed for server '%s' (%s) — will reconnect",
+                        name,
+                        exc,
+                    )
                     try:
-                        # list_tools() is a lightweight MCP round-trip that
-                        # exercises the SSE channel without side-effects.
-                        self._run(conn.session.list_tools(), timeout=10)
-                        log.debug("MCP: heartbeat ok for server '%s'", name)
-                    except Exception as exc:
-                        log.warning(
-                            "MCP: heartbeat failed for server '%s' (%s) — will reconnect",
+                        await self._reconnect_server_async(name)
+                    except Exception as reconnect_exc:
+                        log.error(
+                            "MCP: heartbeat reconnect for '%s' failed: %s",
                             name,
-                            exc,
+                            reconnect_exc,
                         )
-                        try:
-                            self._reconnect_server(name)
-                        except Exception as reconnect_exc:
-                            log.error(
-                                "MCP: heartbeat reconnect for '%s' failed: %s",
-                                name,
-                                reconnect_exc,
-                            )
-
-        self._heartbeat_thread = threading.Thread(
-            target=_heartbeat_loop,
-            daemon=True,
-            name="mcp-heartbeat",
-        )
-        self._heartbeat_thread.start()
 
     def _run(self, coro: Any, timeout: int = 30) -> Any:
         """
@@ -746,12 +783,23 @@ class MCPManager:
     def close_all(self) -> None:
         """Close all MCP connections and stop the background event loop."""
         log = get_logger()
-        # Stop the heartbeat before closing connections so it doesn't
+        # Cancel the heartbeat task before closing connections so it doesn't
         # attempt reconnects on connections we are intentionally closing.
-        self._heartbeat_stop.set()
-        if self._heartbeat_thread is not None:
-            self._heartbeat_thread.join(timeout=3)
-            self._heartbeat_thread = None
+        task = self._heartbeat_task
+        if task is not None and not task.done() and self._loop is not None:
+
+            async def _cancel_heartbeat() -> None:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+            try:
+                asyncio.run_coroutine_threadsafe(_cancel_heartbeat(), self._loop).result(timeout=5)
+            except Exception as exc:
+                log.debug("MCP: error cancelling heartbeat task: %s", exc)
+        self._heartbeat_task = None
 
         for name, conn in list(self._connections.items()):
             try:
