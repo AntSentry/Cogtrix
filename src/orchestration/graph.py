@@ -378,6 +378,27 @@ def _detect_invalid_tool_calls(
     return found
 
 
+_XML_PHANTOM_RE = re.compile(
+    r"<(?:function_calls|invoke\s+name\s*=|antml:function_calls)",
+    re.IGNORECASE,
+)
+
+
+def _is_xml_phantom_tool_call(message: object) -> bool:
+    """Return True when an AIMessage contains Claude-style XML tool calls in its
+    text content instead of proper tool_calls entries.
+
+    This happens when MCP tools are not yet re-bound after a reconnect: the LLM
+    knows it should call tools but has no bound definitions, so it falls back to
+    outputting ``<function_calls><invoke name="...">`` markup in the response
+    body.  These calls are never executed and must be retried with proper tools.
+    """
+    content = getattr(message, "content", None)
+    if not isinstance(content, str):
+        return False
+    return bool(_XML_PHANTOM_RE.search(content))
+
+
 def _strip_failed_tool_messages(messages: list, tool_names: set[str]) -> list:
     """
     Return a copy of *messages* with ToolMessage errors (and their matching
@@ -1438,17 +1459,26 @@ def build_agent_graph(
                     ),
                 ]
             }
+        # Provide a context-aware hint: XML phantom vs malformed JSON
+        if _is_xml_phantom_tool_call(last):
+            hint = (
+                "Your tool calls were output as XML markup in the response text "
+                "rather than as actual tool invocations. This usually means the "
+                "tool list was not available when you responded (e.g. after an "
+                "MCP reconnect). The tools are now available — please repeat your "
+                "action using the proper tool calling mechanism, not XML."
+            )
+        else:
+            hint = (
+                "Your last tool call could not be parsed by the server. "
+                "The JSON was malformed. Please try your tool call again "
+                "with carefully formatted JSON arguments, or if you have "
+                "enough information, provide your answer directly."
+            )
         return {
             "messages": [
                 RemoveMessage(id=last.id),
-                HumanMessage(
-                    content=(
-                        "Your last tool call could not be parsed by the server. "
-                        "The JSON was malformed. Please try your tool call again "
-                        "with carefully formatted JSON arguments, or if you have "
-                        "enough information, provide your answer directly."
-                    )
-                ),
+                HumanMessage(content=hint),
             ]
         }
 
@@ -2215,6 +2245,12 @@ def build_agent_graph(
 
             if tool_calls:
                 return "process_tools"
+
+            # Detect XML-style phantom tool calls: the model wrote
+            # <function_calls><invoke name="..."> in the content because
+            # MCP tools were not yet re-bound after a reconnect.
+            if _is_xml_phantom_tool_call(last):
+                return "handle_phantom"
 
             # Has content but no tool calls — check for intention-without-action.
             if _is_action_intent(last):
