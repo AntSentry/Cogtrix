@@ -299,8 +299,11 @@ def _looks_like_phantom_tool_markup(message: Any) -> bool:
         return False
     if _PHANTOM_TOOL_MARKUP_RE.search(content):
         return True
-    # JSON phantom: must have both "tool": "..." and "arguments": to be
-    # unambiguous (avoids false-positives on docs that mention "tool").
+    # JSON phantom: require the message to look like raw JSON at the start so
+    # prose that merely mentions {"tool": ...} or "arguments" does not trip it.
+    stripped = content.lstrip()
+    if not stripped or stripped[0] not in "[{":
+        return False
     return bool(_PHANTOM_JSON_TOOL_RE.search(content) and '"arguments"' in content)
 
 
