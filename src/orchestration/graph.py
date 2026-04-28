@@ -269,7 +269,10 @@ def _is_action_intent(message: Any) -> bool:
     return False
 
 
-_PHANTOM_TOOL_MARKUP_RE = re.compile(r"<\s*(?:function_calls|invoke)\b", re.IGNORECASE)
+_PHANTOM_TOOL_MARKUP_RE = re.compile(
+    r"<\s*(?:function_calls|invoke|Call|antml:function_calls)\b",
+    re.IGNORECASE,
+)
 
 
 def _looks_like_phantom_tool_markup(message: Any) -> bool:
