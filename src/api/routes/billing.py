@@ -284,7 +284,22 @@ async def stripe_webhook(
 
 
 async def _dispatch_event(event: dict, event_type: str, db: AsyncSession) -> None:
-    """Route a verified Stripe event to the appropriate handler."""
+    """Route a verified Stripe event to the appropriate handler.
+
+    Idempotency guard: event_id is recorded as a PK in processed_stripe_events
+    before the handler runs and is committed atomically with the handler's DB
+    changes.  Duplicate deliveries (Stripe retries) are silently skipped.
+    """
+    from src.api.db.models import ProcessedStripeEvent
+
+    event_id: str = event.get("id", "")
+    if event_id:
+        existing = await db.get(ProcessedStripeEvent, event_id)
+        if existing is not None:
+            log.info("Stripe event %s already processed — skipping duplicate delivery", event_id)
+            return
+        db.add(ProcessedStripeEvent(event_id=event_id))
+
     if event_type == "checkout.session.completed":
         await _handle_checkout_completed(event["data"]["object"], db)
     elif event_type == "customer.subscription.updated":

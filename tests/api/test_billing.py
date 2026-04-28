@@ -35,10 +35,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from src.api.db.engine import Base  # noqa: E402
-from src.api.db.models import Organization  # noqa: E402
+from src.api.db.models import Organization, ProcessedStripeEvent  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.plans import PlanRepository  # noqa: E402
 from src.api.routes.billing import (  # noqa: E402
+    _dispatch_event,
     _handle_checkout_completed,
     _handle_subscription_deleted,
     _handle_subscription_updated,
@@ -509,4 +510,131 @@ class TestMigration0011:
             cwd=str(_PROJECT_ROOT),
         )
         assert result.returncode == 0, f"downgrade to 0010 failed:\n{result.stderr}"
+
+
+# ---------------------------------------------------------------------------
+# Stripe webhook idempotency guard
+# ---------------------------------------------------------------------------
+
+
+class TestStripeIdempotency:
+    """_dispatch_event records event IDs and skips duplicate deliveries."""
+
+    def _checkout_event(self, org_id: str, event_id: str = "evt_test_001") -> dict:
+        return {
+            "id": event_id,
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "metadata": {"org_id": org_id},
+                    "customer": "cus_idem",
+                    "subscription": "sub_idem",
+                }
+            },
+        }
+
+    def test_first_delivery_records_event_and_applies_mutation(self, sf):
+        async def _run():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                org_id = _uid()
+                await org_repo.create(org_id=org_id, name="Idem Org 1", slug="idem-org-1")
+                await session.commit()
+
+                event = self._checkout_event(org_id, "evt_idem_001")
+                await _dispatch_event(event, "checkout.session.completed", session)
+
+                # Event recorded
+                record = await session.get(ProcessedStripeEvent, "evt_idem_001")
+                assert record is not None
+
+                # Mutation applied
+                org = await org_repo.get_by_id(org_id)
+                assert org is not None
+                assert org.stripe_subscription_status == "active"
+
+        asyncio.run(_run())
+
+    def test_duplicate_delivery_is_skipped(self, sf):
+        async def _run():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                org_id = _uid()
+                await org_repo.create(org_id=org_id, name="Idem Org 2", slug="idem-org-2")
+                await session.commit()
+
+                event = self._checkout_event(org_id, "evt_idem_002")
+
+                # First delivery
+                await _dispatch_event(event, "checkout.session.completed", session)
+
+                # Reset status to confirm second delivery does not re-apply
+                org = await org_repo.get_by_id(org_id)
+                assert org is not None
+                org.stripe_subscription_status = "canceled"
+                await session.commit()
+
+                # Second delivery (duplicate)
+                await _dispatch_event(event, "checkout.session.completed", session)
+
+                # Status must remain "canceled" — duplicate was skipped
+                org = await org_repo.get_by_id(org_id)
+                assert org is not None
+                assert org.stripe_subscription_status == "canceled"
+
+        asyncio.run(_run())
+
+    def test_event_without_id_still_dispatches(self, sf):
+        async def _run():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                org_id = _uid()
+                await org_repo.create(org_id=org_id, name="Idem Org 3", slug="idem-org-3")
+                await session.commit()
+
+                # Event with no id field — guard skips recording but handler still runs
+                event = {
+                    "type": "checkout.session.completed",
+                    "data": {
+                        "object": {
+                            "metadata": {"org_id": org_id},
+                            "customer": "cus_noid",
+                            "subscription": "sub_noid",
+                        }
+                    },
+                }
+                await _dispatch_event(event, "checkout.session.completed", session)
+
+                org = await org_repo.get_by_id(org_id)
+                assert org is not None
+                assert org.stripe_subscription_status == "active"
+
+        asyncio.run(_run())
+
+    def test_processed_stripe_event_model_table_name(self):
+        assert ProcessedStripeEvent.__tablename__ == "processed_stripe_events"
+
+    def test_migration_0013_applies_and_rolls_back(self):
+        db_path = _PROJECT_ROOT / "data" / "api" / "cogtrix_migration_0013_test.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["COGTRIX_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+
+        result = subprocess.run(
+            ["uv", "run", "alembic", "upgrade", "head"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(_PROJECT_ROOT),
+        )
+        assert result.returncode == 0, f"upgrade failed:\n{result.stderr}"
+
+        result = subprocess.run(
+            ["uv", "run", "alembic", "downgrade", "0012"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(_PROJECT_ROOT),
+        )
+        assert result.returncode == 0, f"downgrade to 0012 failed:\n{result.stderr}"
         db_path.unlink(missing_ok=True)

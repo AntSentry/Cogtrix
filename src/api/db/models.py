@@ -4,12 +4,13 @@ All primary keys are UUID v4 strings (stored as VARCHAR(36)).
 All timestamps are UTC, stored as DATETIME (SQLite) / TIMESTAMP (PostgreSQL).
 
 Models:
-    User             — registered user accounts
-    RefreshToken     — long-lived refresh tokens (single-use rotation)
-    ApiKey           — programmatic access keys (SHA-256 hashed)
-    ApiSessionRecord — durable record of a web session
-    Message          — individual messages within a session
-    RagDocument      — RAG document ingestion status
+    User                  — registered user accounts
+    RefreshToken          — long-lived refresh tokens (single-use rotation)
+    ApiKey                — programmatic access keys (SHA-256 hashed)
+    ApiSessionRecord      — durable record of a web session
+    Message               — individual messages within a session
+    RagDocument           — RAG document ingestion status
+    ProcessedStripeEvent  — idempotency guard for Stripe webhook events
 """
 
 from __future__ import annotations
@@ -418,3 +419,24 @@ class RagDocument(Base):
     )
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# ProcessedStripeEvent
+# ---------------------------------------------------------------------------
+
+
+class ProcessedStripeEvent(Base):
+    """Idempotency guard for Stripe webhook events.
+
+    Stripe retries events aggressively on 5xx/timeouts.  Recording the Stripe
+    event id here — with event_id as PK — ensures duplicate deliveries are
+    detected and skipped before any mutations are applied.
+    """
+
+    __tablename__ = "processed_stripe_events"
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
