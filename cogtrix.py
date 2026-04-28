@@ -4793,6 +4793,7 @@ def run_single_prompt(
                         config.context_compression_min_chars if config else COMPRESSION_MIN_CHARS
                     ),
                     compression_llm=compression_llm,
+                    context_max_messages=config.context_max_messages if config else 200,
                     session_state=_session,
                     confirmation_ui=_rich_ui,
                     on_tool_expansion=_tool_expansion_ui,
@@ -5794,6 +5795,7 @@ def main():
                             ),
                             active_tools_list=list(_tq_tools) if _tq_tools else None,
                             max_context_tokens=_tq_max_context_tokens,
+                            context_max_messages=config.context_max_messages if config else 200,
                             session_state=SessionState(no_confirm=True),
                             parallel_tool_execution=(
                                 _tq_config.parallel_tool_execution if _tq_config else True
@@ -6612,6 +6614,7 @@ def main():
                                     compression_min_age=config.context_compression_min_age,
                                     compression_min_chars=config.context_compression_min_chars,
                                     compression_llm=_think_compression_llm,
+                                    context_max_messages=config.context_max_messages,
                                     session_state=_session,
                                     confirmation_ui=_rich_ui,
                                     on_tool_expansion=_tool_expansion_ui,
@@ -7135,6 +7138,7 @@ def main():
                         compression_min_age=config.context_compression_min_age,
                         compression_min_chars=config.context_compression_min_chars,
                         compression_llm=compression_llm,
+                        context_max_messages=config.context_max_messages,
                         session_state=_session,
                         confirmation_ui=_rich_ui,
                         on_tool_expansion=_tool_expansion_ui,

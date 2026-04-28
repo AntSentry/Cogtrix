@@ -900,6 +900,28 @@ class TestContextCompressionConfig:
         assert config.context_compression_min_age == 4
 
 
+class TestContextMessageCapConfig:
+    """Tests for context_max_messages config parsing."""
+
+    def test_context_max_messages_top_level_key(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from src.config import Config, _apply_config_file
+
+        data = {"context_max_messages": 144}
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+            config_path = f.name
+        try:
+            config = Config()
+            _apply_config_file(config, Path(config_path))
+            assert config.context_max_messages == 144
+        finally:
+            Path(config_path).unlink()
+
+
 class TestConfigureRagVectordbDir:
     """Tests for configure_rag() vectordb_dir support."""
 

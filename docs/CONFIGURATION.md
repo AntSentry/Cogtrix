@@ -454,6 +454,9 @@ context_compression:
   model: fast
   min_age: 8       # call_model cycles before eligible (default: 6)
   min_chars: 6000  # minimum content length to qualify (default: 2000)
+
+# Hard cap on retained history length
+context_max_messages: 200
 ```
 
 | Option | Type | Default | Description |
@@ -463,6 +466,7 @@ context_compression:
 | `model` | string | `null` | Model alias or `provider/model` string for a dedicated compression LLM. Uses the main agent LLM when not set. |
 | `min_age` | int | `6` | Number of `call_model` cycles a ToolMessage must survive before it becomes eligible for compression |
 | `min_chars` | int | `2000` | Minimum character length of a ToolMessage's content to qualify for compression |
+| `context_max_messages` | int | `200` | Maximum message count retained before the oldest messages are dropped with pair-safe truncation |
 
 **How it works:**
 
@@ -480,6 +484,7 @@ context_compression:
 - Set `model` to a fast/cheap model alias to avoid using the main agent model for compression. Without this, each compression call uses the same (potentially slow) model.
 - Increase `min_age` if you find recent tool outputs are being compressed too early.
 - Increase `min_chars` to only compress very large outputs (e.g., full file contents).
+- Lower `context_max_messages` if long-running sessions accumulate too much history; Cogtrix trims from the oldest end without splitting AI/tool pairs.
 
 ### Parallel Tool Execution
 

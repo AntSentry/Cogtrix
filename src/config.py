@@ -285,6 +285,8 @@ class Config:
     context_compression_human_msg_max_chars: int = 20_000
     """Maximum HumanMessage content length before middle-truncation. 0 = disabled."""
     context_compression_model: str | None = None  # model name or "provider/model"
+    context_max_messages: int = 200
+    """Maximum retained message count before oldest-end truncation. 0 = disabled."""
 
     # Tiered Context Cache (TCC) — pre-compressed tier snapshots for accurate
     # context size tracking and O(1) context assembly.
@@ -484,6 +486,7 @@ class Config:
             f"  context_compression:  {self.context_compression}",
             f"    min_age:            {self.context_compression_min_age}",
             f"    min_chars:          {self.context_compression_min_chars}",
+            f"    max_messages:       {self.context_max_messages}",
             f"    model:              {self.context_compression_model or '(default)'}",
             f"  delegate_enabled:     {self.delegate_enabled}",
             f"    timeout:            {self.delegate_default_timeout}",
@@ -1193,6 +1196,17 @@ def _apply_config_file(config: Config, path: Path) -> None:
                 )
         else:
             config.context_compression = bool(cc)
+
+    # ── Context message cap ──────────────────────────────────────
+    if "context_max_messages" in data:
+        val = _safe_int(data["context_max_messages"], "context_max_messages")
+        if val is not None and val >= 0:
+            config.context_max_messages = val
+        elif val is not None:
+            _log.warning(
+                "context_max_messages must be >= 0, using default %d",
+                config.context_max_messages,
+            )
 
     # ── MCP servers ──────────────────────────────────────────────
     if "mcp_servers" in data and isinstance(data["mcp_servers"], dict):
