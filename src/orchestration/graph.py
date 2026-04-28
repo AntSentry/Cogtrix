@@ -1201,6 +1201,14 @@ def build_agent_graph(
                 }
         _cm_t0 = time.monotonic()
         call_count[0] += 1
+        state_messages = list(state["messages"])
+        repaired_state_messages = _repair_tool_message_pairs(state_messages)
+        repaired_state_ids = {id(msg) for msg in repaired_state_messages}
+        repair_removals = []
+        for msg in state_messages:
+            msg_id = getattr(msg, "id", None)
+            if id(msg) not in repaired_state_ids and isinstance(msg_id, str) and msg_id:
+                repair_removals.append(RemoveMessage(id=msg_id))
         if _tool_version[0] != _last_tool_version[0]:
             _cached_fingerprint[0] = (
                 tuple(getattr(t, "name", "") for t in active_tools_list)
@@ -1256,7 +1264,7 @@ def build_agent_graph(
             model = _bound_cache[fingerprint]
         if is_trace():
             _graph_log.debug("⏱ call_model bind_tools: %.0fms", (time.monotonic() - _cm_t0) * 1000)
-        msgs = list(state["messages"])
+        msgs = list(repaired_state_messages)
         _comp_llm = compression_llm or llm
         # Hard cap: drop oldest pairs before compression so the compressor
         # never sees more than context_max_messages messages at once.
@@ -1557,7 +1565,7 @@ def build_agent_graph(
             except Exception as _da_exc:  # noqa: BLE001 — DA is non-critical; never crash a turn
                 _graph_log.warning("decision_accountability parsing failed: %s", _da_exc)
 
-        return {"messages": [response]}
+        return {"messages": [*repair_removals, response]}
 
     def handle_phantom(state: CogtrixState) -> dict:
         phantom_count[0] += 1
