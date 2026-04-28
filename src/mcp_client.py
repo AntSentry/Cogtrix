@@ -857,11 +857,23 @@ class MCPManager:
             # I/O after the loop is stopped (→ RuntimeError: cannot schedule
             # new futures after shutdown).
             async def _cancel_all() -> None:
-                tasks = [t for t in asyncio.all_tasks() if not t.done()]
+                # Exclude ourselves to avoid self-cancellation.
+                # Wrap task.cancel() in try/except RecursionError: Python 3.13
+                # changed Task.cancel() to recursively propagate into nested
+                # child tasks (_GatheringFuture), which causes RecursionError
+                # when the MCP httpx/httpcore/anyio stack is deeply nested.
+                current = asyncio.current_task()
+                tasks = [t for t in asyncio.all_tasks() if not t.done() and t is not current]
                 for t in tasks:
-                    t.cancel()
+                    try:
+                        t.cancel()
+                    except RecursionError:
+                        pass
                 if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                    try:
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                    except RecursionError:
+                        pass
 
             try:
                 future = asyncio.run_coroutine_threadsafe(_cancel_all(), self._loop)
