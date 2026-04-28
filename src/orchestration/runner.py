@@ -784,6 +784,9 @@ def run_agent(
     elif tools_ready is not None and getattr(config, "tools_ready", None) is None:
         config.tools_ready = tools_ready
 
+    _base_system_prompt = config.system_prompt
+    _run_system_prompt = _base_system_prompt
+
     _compression_min_age = config.compression_min_age
     _compression_min_chars = config.compression_min_chars
 
@@ -860,10 +863,10 @@ def run_agent(
                     "intent before doing anything. Do not execute, install, "
                     "delete, or modify anything until the intent is confirmed."
                 )
-                if config.system_prompt:
-                    config.system_prompt = config.system_prompt + _ambiguous_constraint
+                if _run_system_prompt:
+                    _run_system_prompt = _run_system_prompt + _ambiguous_constraint
                 else:
-                    config.system_prompt = _ambiguous_constraint
+                    _run_system_prompt = _ambiguous_constraint
             elif _toc_ambiguous_action == "inform":
                 _ownership = OwnershipResult(
                     mode=OwnershipMode.INFORM,
@@ -876,10 +879,12 @@ def run_agent(
 
         if _ownership.mode in (OwnershipMode.INFORM, OwnershipMode.ADVISE):
             _constraint = _build_ownership_constraint(_ownership.mode)
-            if config.system_prompt:
-                config.system_prompt = config.system_prompt + _constraint
+            if _run_system_prompt:
+                _run_system_prompt = _run_system_prompt + _constraint
             else:
-                config.system_prompt = _constraint
+                _run_system_prompt = _constraint
+
+        config.system_prompt = _run_system_prompt
 
     if _compression_min_age is None:
         _compression_min_age = COMPRESSION_MIN_AGE_CYCLES
@@ -1125,6 +1130,7 @@ def run_agent(
                             _persistent_compression_cache.move_to_end(key)
                         while len(_persistent_compression_cache) > _MAX_COMPRESSION_CACHE_SIZE:
                             _persistent_compression_cache.popitem(last=False)
+            config.system_prompt = _base_system_prompt
 
     except UserCancelledRun:
         raise

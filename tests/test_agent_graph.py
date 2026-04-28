@@ -29,6 +29,8 @@ from src.orchestration.compression import (
     compress_tool_message,
 )
 from src.orchestration.graph import _correct_tool_args
+from src.orchestration.intent import OwnershipMode, OwnershipResult
+from src.orchestration.run_config import AgentRunConfig
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -417,6 +419,51 @@ class TestRunAgent:
         assert not any(getattr(t, "name", None) == "new_tool" for t in active_tools_list)
         # sentinel must still be present (list not corrupted)
         assert any(getattr(t, "name", None) == "sentinel" for t in active_tools_list)
+
+    def test_ownership_constraint_does_not_accumulate_across_runs(self):
+        """run_agent() must not keep appending ownership constraints to config.system_prompt."""
+        mock_llm = _make_mock_llm(
+            [AIMessage(content="First turn", id="m1"), AIMessage(content="Second turn", id="m2")]
+        )
+        config = AgentRunConfig(
+            llm=mock_llm,
+            system_prompt="You are helpful.",
+            available_tools={},
+            active_tools_list=[],
+            context_compression=False,
+            max_context_tokens=4096,
+        )
+        ownership = OwnershipResult(
+            mode=OwnershipMode.INFORM,
+            confidence=0.9,
+            is_reversible=True,
+            raw_signal="test",
+            inferred_action="explain",
+        )
+
+        with (
+            patch("src.orchestration.runner.classify_task_ownership", return_value=ownership),
+            patch("cogtrix._spinner"),
+        ):
+            first = run_agent(
+                user_input="What is Docker?",
+                history_messages=[],
+                registry=_make_registry(),
+                approvals=set(),
+                config=config,
+            )
+            assert first == "First turn"
+            assert config.system_prompt == "You are helpful."
+
+            second = run_agent(
+                user_input="What is Kubernetes?",
+                history_messages=[],
+                registry=_make_registry(),
+                approvals=set(),
+                config=config,
+            )
+            assert second == "Second turn"
+            assert config.system_prompt == "You are helpful."
 
 
 # ---------------------------------------------------------------------------
