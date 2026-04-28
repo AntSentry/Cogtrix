@@ -2036,7 +2036,7 @@ class SlashCommandRegistry:
         _DEFAULT_WM: dict[str, int] = {
             "conversation": 25,
             "code": 30,
-            "reasoning": 40,
+            "reasoning": 30,
         }
 
         _VALID_MODES = {
@@ -3950,7 +3950,7 @@ def _build_slash_commands() -> SlashCommandRegistry:
                 "Modes:\n"
                 "  conversation  General chat, entity tracking    (25 msgs)\n"
                 "  code          Programming, file/error tracking (30 msgs)\n"
-                "  reasoning     Planning, decision tracking      (40 msgs)\n\n"
+                "  reasoning     Planning, decision tracking      (30 msgs)\n\n"
                 "Examples:\n"
                 "  /mode           Show all modes\n"
                 "  /mode code      Switch to code mode\n"
