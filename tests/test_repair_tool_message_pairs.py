@@ -122,6 +122,14 @@ class TestOrphanDropped:
         assert human in result
         assert orphan not in result
 
+    def test_tool_message_before_declaring_ai_dropped(self):
+        """A ToolMessage must appear after the AIMessage that declares it."""
+        ai = _ai(tool_calls=[{"id": "call_1", "name": "calc", "args": {}}])
+        tool_msg = _tool("call_1", "42")
+        result = _repair_tool_message_pairs([tool_msg, ai])
+        assert tool_msg not in result
+        assert ai in result
+
 
 # ---------------------------------------------------------------------------
 # AIMessage preservation edge cases
