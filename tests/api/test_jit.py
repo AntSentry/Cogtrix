@@ -184,14 +184,12 @@ class TestProvisionJITUserExisting:
 
         asyncio.run(_run())
 
-    def test_existing_user_different_org_triggers_reassignment(self, sf):
-        """Cross-org reassignment: existing user in org A is re-assigned to org B.
-
-        Documents the current contract.  If future hardening prevents silent
-        cross-org reassignment, this test must be updated accordingly.
-        """
+    def test_existing_user_different_org_raises_409(self, sf):
+        """Cross-org conflict: user in org A must not be re-assigned to org B via JIT."""
 
         async def _run():
+            from fastapi import HTTPException
+
             async with sf() as session:
                 org_repo = OrganizationRepository(session)
                 user_repo = UserRepository(session)
@@ -216,16 +214,21 @@ class TestProvisionJITUserExisting:
 
                 # Config points to org B — user is in org A.
                 config = JITConfig(enabled=True, org_id=org_b_id)
-                user, token = await provision_jit_user(
-                    email="jitcross@example.com",
-                    username="jitcrossorg",
-                    config=config,
-                    db=session,
-                )
 
-                # Contract: current code reassigns the user.
-                assert user.org_id == org_b_id
-                assert token != ""
+                with pytest.raises(HTTPException) as exc_info:
+                    await provision_jit_user(
+                        email="jitcross@example.com",
+                        username="jitcrossorg",
+                        config=config,
+                        db=session,
+                    )
+
+                assert exc_info.value.status_code == 409
+
+                # Verify the user was NOT moved to org B.
+                untouched = await user_repo.get_by_email("jitcross@example.com")
+                assert untouched is not None
+                assert untouched.org_id == org_a_id
 
         asyncio.run(_run())
 

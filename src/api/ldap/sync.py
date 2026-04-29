@@ -166,22 +166,30 @@ async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
         username = entry["username"]
         email = entry["email"]
         try:
-            existing = await user_repo.get_by_username(username)
+            existing = await user_repo.get_by_username(username, org_id=org_id)
             if existing is None:
-                await user_repo.create(
-                    user_id=str(uuid.uuid4()),
-                    username=username,
-                    email=email,
-                    password_hash=hash_password(str(uuid.uuid4())),
-                    role=config.default_role,
-                    org_id=org_id,
-                )
-                result.added += 1
+                conflict = await user_repo.get_by_username(username)
+                if conflict is not None and conflict.org_id is not None:
+                    # User belongs to a specific different org — skip.
+                    result.errors.append(f"Username {username!r} exists in another org — skipping")
+                    result.skipped += 1
+                elif conflict is not None and conflict.org_id is None:
+                    # User exists but unassigned — reassign to this org.
+                    await user_repo.assign_org(conflict.id, org_id)
+                    result.updated += 1
+                else:
+                    await user_repo.create(
+                        user_id=str(uuid.uuid4()),
+                        username=username,
+                        email=email,
+                        password_hash=hash_password(str(uuid.uuid4())),
+                        role=config.default_role,
+                        org_id=org_id,
+                    )
+                    result.added += 1
             else:
                 if existing.email.lower() != email.lower():
                     existing.email = email.lower()
-                if existing.org_id != org_id:
-                    await user_repo.assign_org(existing.id, org_id)
                 result.updated += 1
         except Exception as exc:
             result.errors.append(f"Failed to provision {username}: {exc}")

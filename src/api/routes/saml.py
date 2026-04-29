@@ -186,15 +186,25 @@ async def _provision_user(
         await db.commit()
         org_id = default_org.id
 
-    # Find existing user by email.
-    existing = await user_repo.get_by_email(assertion.email)
+    # Find existing user scoped to this org, or check for conflicts.
+    existing = await user_repo.get_by_email(assertion.email, org_id=org_id)
     if existing is not None:
-        # Update org assignment if needed.
-        if existing.org_id != org_id:
-            await user_repo.assign_org(existing.id, org_id)
-            await db.commit()
         token = create_access_token(user_id=existing.id, role=existing.role)
         return existing, token
+
+    conflict = await user_repo.get_by_email(assertion.email)
+    if conflict is not None:
+        if conflict.org_id is not None:
+            # User belongs to a specific different org — cross-org takeover attempt.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "USER_ACCOUNT_CONFLICT", "message": "User account conflict."},
+            )
+        # User exists but has no org — assign to this org.
+        await user_repo.assign_org(conflict.id, org_id)
+        await db.commit()
+        token = create_access_token(user_id=conflict.id, role=conflict.role)
+        return conflict, token
 
     # Provision a new user.
     import uuid

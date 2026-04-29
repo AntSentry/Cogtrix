@@ -291,12 +291,8 @@ class TestSyncUsersExisting:
 
         asyncio.run(_run())
 
-    def test_existing_user_different_org_triggers_reassignment(self, sf):
-        """Cross-org reassignment: existing user in org A is re-assigned to org B.
-
-        Documents the current contract.  If future hardening prevents silent
-        cross-org reassignment, this test must be updated accordingly.
-        """
+    def test_existing_user_different_org_is_skipped(self, sf):
+        """Cross-org conflict: LDAP entry whose username exists in another org is skipped."""
 
         async def _run():
             async with sf() as session:
@@ -327,14 +323,15 @@ class TestSyncUsersExisting:
                 with _patch_fetch(entries):
                     result = await sync_users(config, session)
 
-                # Entry is processed — counted as updated.
-                assert result.updated == 1
-                assert result.success is True
+                # Entry is skipped, not updated.
+                assert result.updated == 0
+                assert result.skipped == 1
+                assert any("another org" in e for e in result.errors)
 
-                user = await user_repo.get_by_username("ldapcrossorg")
-                assert user is not None
-                # Contract: current code reassigns the user to org B.
-                assert user.org_id == org_b_id
+                # Verify the user was NOT moved to org B.
+                untouched = await user_repo.get_by_username("ldapcrossorg")
+                assert untouched is not None
+                assert untouched.org_id == org_a_id
 
         asyncio.run(_run())
 

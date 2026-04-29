@@ -99,15 +99,27 @@ async def provision_jit_user(
                 },
             )
 
-    # Find existing user or create.
-    existing = await user_repo.get_by_email(email)
+    # Find existing user scoped to this org, or check for conflicts.
+    existing = await user_repo.get_by_email(email, org_id=org_id)
     if existing is not None:
-        if existing.org_id != org_id:
-            await user_repo.assign_org(existing.id, org_id)
-            await db.commit()
         token = create_access_token(user_id=existing.id, role=existing.role)
         log.info("JIT: existing user %s authenticated", existing.id)
         return existing, token
+
+    conflict = await user_repo.get_by_email(email)
+    if conflict is not None:
+        if conflict.org_id is not None:
+            # User belongs to a specific different org — cross-org takeover attempt.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "USER_ACCOUNT_CONFLICT", "message": "User account conflict."},
+            )
+        # User exists but has no org — assign to this org and authenticate.
+        await user_repo.assign_org(conflict.id, org_id)
+        await db.commit()
+        token = create_access_token(user_id=conflict.id, role=conflict.role)
+        log.info("JIT: unassigned user %s assigned to org %s", conflict.id, org_id)
+        return conflict, token
 
     # Sanitise username: strip @ domain, deduplicate if needed.
     safe_username = username.split("@")[0] if "@" in username else username

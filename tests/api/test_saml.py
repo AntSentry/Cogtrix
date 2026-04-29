@@ -200,15 +200,12 @@ class TestProvisionUserExistingUser:
 
         asyncio.run(_run())
 
-    def test_existing_user_different_org_triggers_reassignment(self, sf):
-        """Cross-org reassignment: existing user in org A is re-assigned to org B.
-
-        This test documents the current contract.  If future security hardening
-        blocks cross-org reassignment, this test must be updated to assert that
-        the user's org_id is *not* changed and that a 403 is raised instead.
-        """
+    def test_existing_user_different_org_raises_409(self, sf):
+        """Cross-org conflict: user in org A must not be re-assigned to org B."""
 
         async def _run():
+            from fastapi import HTTPException
+
             async with sf() as session:
                 org_repo = OrganizationRepository(session)
                 user_repo = UserRepository(session)
@@ -235,10 +232,14 @@ class TestProvisionUserExistingUser:
                 config = _make_config(org_id=org_b_id)
                 assertion = _make_assertion(email="crossorg@example.com", username="crossorguser")
 
-                user, token = await _provision_user(session, assertion, config)
+                with pytest.raises(HTTPException) as exc_info:
+                    await _provision_user(session, assertion, config)
 
-                # Contract: current code reassigns.  Token is still issued.
-                assert user.org_id == org_b_id
-                assert token != ""
+                assert exc_info.value.status_code == 409
+
+                # Verify the user was NOT moved to org B.
+                untouched = await user_repo.get_by_email("crossorg@example.com")
+                assert untouched is not None
+                assert untouched.org_id == org_a_id
 
         asyncio.run(_run())
