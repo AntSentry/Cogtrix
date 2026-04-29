@@ -339,10 +339,10 @@ def test_config_tool_dirs_default_empty() -> None:
 
 
 def test_config_tool_dirs_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """COGTRIX_TOOL_DIRS env var populates tool_dirs (colon-separated)."""
+    """COGTRIX_TOOL_DIRS env var populates tool_dirs (comma-separated)."""
     from src.config import Config, _apply_env_vars
 
-    monkeypatch.setenv("COGTRIX_TOOL_DIRS", "/a/b:/c/d")
+    monkeypatch.setenv("COGTRIX_TOOL_DIRS", "/a/b,/c/d")
     config = Config()
     _apply_env_vars(config)
     assert "/a/b" in config.tool_dirs
