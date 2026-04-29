@@ -6,6 +6,7 @@ from src.orchestration.graph import (
     _detect_tool_request,
     _is_action_intent,
     _looks_like_phantom_tool_markup,
+    _stuck_detection_headline,
 )
 
 
@@ -537,3 +538,18 @@ class TestPhantomToolMarkup:
                 tool_calls=[{"name": "list_issues", "args": {}, "id": "tc1"}],
             )
         )
+
+
+class TestStuckDetectionHeadline:
+    """Tests for the line used by stuck detection."""
+
+    def test_returns_first_non_empty_line(self):
+        content = "\n  Search results for HTTP 404 troubleshooting\nMore details here"
+        assert _stuck_detection_headline(content) == "Search results for HTTP 404 troubleshooting"
+
+    def test_empty_content_returns_empty_string(self):
+        assert _stuck_detection_headline(" \n\t\n") == ""
+
+    def test_prefers_error_prefix_on_first_line(self):
+        content = "Error: file not found\n404 page content below"
+        assert _stuck_detection_headline(content) == "Error: file not found"

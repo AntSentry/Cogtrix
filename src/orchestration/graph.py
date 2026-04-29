@@ -307,6 +307,15 @@ def _looks_like_phantom_tool_markup(message: Any) -> bool:
     return bool(_PHANTOM_JSON_TOOL_RE.search(content) and '"arguments"' in content)
 
 
+def _stuck_detection_headline(content: str) -> str:
+    """Return the first non-empty line used for stuck-detection heuristics."""
+    for line in content.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
 @dataclass
 class ToolManagementRequest:
     """Result of scanning agent messages for ``request_tools`` calls."""
@@ -2316,7 +2325,7 @@ def build_agent_graph(
         for msg in result_msgs:
             if isinstance(msg, ToolMessage):
                 content = msg.content if isinstance(msg.content, str) else ""
-                content_lower = content.lower()
+                content_lower = _stuck_detection_headline(content).lower()
                 if any(ind.lower() in content_lower for ind in _error_indicators):
                     _has_error = True
                 # Detect genuine progress: file creation, version output, etc.
