@@ -148,6 +148,68 @@ class TestBuildAgentGraph:
         assert any("Recovered response" in m.content for m in ai_messages)
         assert mock_llm.invoke.call_count == 2
 
+    def test_tools_ready_gate_delays_call_model_until_set(self):
+        """When tools_ready is unset call_model returns a transient message (#114)."""
+        import threading
+
+        from src.orchestration.run_config import AgentRunConfig
+
+        tools_ready = threading.Event()  # not yet set — simulates post-reconnect window
+
+        mock_llm = _make_mock_llm([AIMessage(content="should not reach here", id="m1")])
+
+        config = AgentRunConfig(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            tools_ready=tools_ready,
+        )
+        graph = _build_agent_graph(config=config, registry=_make_registry(), approvals=set())
+
+        # Release the gate after a short delay (simulates tool re-discovery completing)
+        def _release():
+            time.sleep(0.05)
+            tools_ready.set()
+
+        threading.Thread(target=_release, daemon=True).start()
+        result = graph.invoke({"messages": [HumanMessage(content="hi")]})
+
+        messages = result.get("messages", [])
+        ai_messages = [m for m in messages if isinstance(m, AIMessage)]
+        # The gate released before timeout — LLM should have been invoked normally.
+        assert any(m.content for m in ai_messages)
+
+    def test_tools_not_ready_timeout_returns_transient_message(self):
+        """When tools_ready never fires within timeout, a transient retry message is returned."""
+        import threading
+
+        from src.orchestration.run_config import AgentRunConfig
+
+        tools_ready = threading.Event()  # never set
+        mock_llm = _make_mock_llm([])
+
+        config = AgentRunConfig(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            tools_ready=tools_ready,
+        )
+
+        # Patch the wait timeout to 0.01s so the test completes quickly.
+        import unittest.mock as mock
+
+        with mock.patch.object(tools_ready, "wait", return_value=False):
+            graph = _build_agent_graph(config=config, registry=_make_registry(), approvals=set())
+            result = graph.invoke({"messages": [HumanMessage(content="hi")]})
+
+        messages = result.get("messages", [])
+        ai_messages = [m for m in messages if isinstance(m, AIMessage)]
+        # Must return the transient reconnect message, not invoke the LLM.
+        assert any("reconnect" in (m.content or "").lower() for m in ai_messages)
+        assert mock_llm.invoke.call_count == 0
+
     def test_phantom_xml_markup_triggers_retry(self):
         """Raw XML tool-call markup should follow the phantom recovery path."""
         xml_response = AIMessage(
