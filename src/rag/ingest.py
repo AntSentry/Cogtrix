@@ -314,25 +314,37 @@ def ingest_documents(config: IngestConfig) -> IngestResult:
     return result
 
 
-def _ingest_one_file(path: Path, config: IngestConfig) -> bool:
-    """Ingest a single file into the vector store.
-
-    Returns True on success, False on any error.
-    """
+def _prepare_ingest_file(path: Path, config: IngestConfig) -> tuple[str, list[Document]] | None:
+    """Load and split a single document file for a later combined ingest."""
     try:
         loader = _get_loader(path)
         if loader is None:
-            return False
+            return None
         docs = loader.load()
         if not docs:
-            return False
+            return None
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=config.chunk_size,
             chunk_overlap=config.chunk_overlap,
         )
         chunks = splitter.split_documents(docs)
         if not chunks:
+            return None
+        return str(path), chunks
+    except Exception:
+        return None
+
+
+def _ingest_one_file(path: Path, config: IngestConfig) -> bool:
+    """Ingest a single file into the vector store.
+
+    Returns True on success, False on any error.
+    """
+    try:
+        prepared = _prepare_ingest_file(path, config)
+        if prepared is None:
             return False
+        _, chunks = prepared
         embeddings = _create_embeddings(config)
         vector_store = FAISS.from_documents(chunks, embeddings)
         config.vectordb_dir.mkdir(parents=True, exist_ok=True)
@@ -363,14 +375,40 @@ def ingest_many(
 
     actual_workers = min(len(paths), workers, 8)
     results: dict[str, bool] = {}
+    prepared_chunks: list[Document] = []
+    successful_paths: list[str] = []
 
     with ThreadPoolExecutor(max_workers=actual_workers) as pool:
-        future_to_path = {pool.submit(_ingest_one_file, Path(p), config): str(p) for p in paths}
+        future_to_path = {pool.submit(_prepare_ingest_file, Path(p), config): str(p) for p in paths}
         for future, path_str in future_to_path.items():
             try:
-                results[path_str] = future.result()
+                prepared = future.result()
             except Exception:
                 results[path_str] = False
+                continue
+
+            if prepared is None:
+                results[path_str] = False
+                continue
+
+            _, chunks = prepared
+            results[path_str] = True
+            successful_paths.append(path_str)
+            prepared_chunks.extend(chunks)
+
+    if not prepared_chunks:
+        return results
+
+    try:
+        embeddings = _create_embeddings(config)
+        vector_store = FAISS.from_documents(prepared_chunks, embeddings)
+        config.vectordb_dir.mkdir(parents=True, exist_ok=True)
+        persist_path = config.vectordb_dir / "faiss_index"
+        vector_store.save_local(str(persist_path))
+    except Exception:
+        for path_str in successful_paths:
+            results[path_str] = False
+        return results
 
     return results
 
