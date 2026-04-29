@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from src.memory.manager import _sanitize_session_id
+from src.utils.atomic_write import atomic_write_json
 
 log = logging.getLogger("cogtrix")
 
@@ -139,7 +140,8 @@ class SessionVectorStore:
 
                 meta = {"embedding_model": self._embedding_model}
                 meta_path = self._index_dir / "meta.json"
-                meta_path.write_text(json.dumps(meta), encoding="utf-8")
+                with atomic_write_json(meta_path) as fh:
+                    json.dump(meta, fh)
             except Exception as exc:
                 log.warning("Vector recall: save failed: %s", exc)
 
@@ -147,6 +149,9 @@ class SessionVectorStore:
         """Load a persisted index if it exists and is compatible."""
         meta_path = self._index_dir / "meta.json"
         if not meta_path.exists():
+            if self._index_dir.exists() and any(self._index_dir.iterdir()):
+                self._load_index_without_meta()
+                return
             self._ready = True
             return
 
@@ -179,6 +184,22 @@ class SessionVectorStore:
             self._ready = True
         except Exception as exc:
             log.warning("Vector recall: failed to load index: %s", exc)
+            self._reset_index()
+            self._ready = True
+
+    def _load_index_without_meta(self) -> None:
+        """Attempt to load a persisted index even if meta.json is missing."""
+        try:
+            from langchain_community.vectorstores import FAISS
+
+            self._vectorstore = FAISS.load_local(
+                str(self._index_dir),
+                self._embedding_fn,
+                allow_dangerous_deserialization=True,
+            )
+            self._ready = True
+        except Exception as exc:
+            log.warning("Vector recall: failed to load index without meta: %s", exc)
             self._reset_index()
             self._ready = True
 
