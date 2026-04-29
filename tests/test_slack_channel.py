@@ -378,7 +378,9 @@ class TestSend:
 
         result = ch.send("C001", "Hello Slack")
 
-        ch._client.chat_postMessage.assert_called_once_with(channel="C001", text="Hello Slack")
+        ch._client.chat_postMessage.assert_called_once_with(
+            channel="C001", text="Hello Slack", mrkdwn=True
+        )
         assert result.ok is True
         assert result.message_id == send_ts
 

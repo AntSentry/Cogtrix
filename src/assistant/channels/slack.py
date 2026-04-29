@@ -246,7 +246,7 @@ class SlackChannel(Channel):
         if self._client is None:
             return SendResult(ok=False, error="Slack client not initialized")
         try:
-            resp = self._client.chat_postMessage(channel=chat_id, text=text)
+            resp = self._client.chat_postMessage(channel=chat_id, text=text, mrkdwn=True)
             message_id: str | None = resp.get("ts") or None
             return SendResult(ok=True, message_id=message_id)
         except Exception as exc:
