@@ -174,12 +174,12 @@ async def scim_create_user(
     base = _base_url(request)
     repo = UserRepository(db)
 
-    existing = await repo.get_by_username(body.userName, org_id=ctx.org_id)
+    existing = await repo.get_by_username(body.userName)
     if existing is not None:
         return _scim_uniqueness_error()
 
     email = body.emails[0].value if body.emails else f"{body.userName}@scim.local"
-    existing_email = await repo.get_by_email(email, org_id=ctx.org_id)
+    existing_email = await repo.get_by_email(email)
     if existing_email is not None:
         return _scim_uniqueness_error()
 
@@ -263,13 +263,13 @@ async def scim_replace_user(
 
     # Check userName uniqueness if it changed.
     if body.userName != user.username:
-        conflict = await repo.get_by_username(body.userName, org_id=ctx.org_id)
+        conflict = await repo.get_by_username(body.userName)
         if conflict is not None:
             return _scim_uniqueness_error()
 
     email = body.emails[0].value if body.emails else user.email
     if email.lower() != user.email.lower():
-        conflict = await repo.get_by_email(email, org_id=ctx.org_id)
+        conflict = await repo.get_by_email(email)
         if conflict is not None:
             return _scim_uniqueness_error()
 
@@ -308,11 +308,11 @@ async def scim_patch_user(
         _apply_patch_op(user, op)
 
     if user.username != original_username:
-        conflict = await repo.get_by_username(user.username, org_id=ctx.org_id)
+        conflict = await repo.get_by_username(user.username)
         if conflict is not None and conflict.id != user.id:
             return _scim_uniqueness_error()
     if user.email.lower() != original_email.lower():
-        conflict = await repo.get_by_email(user.email, org_id=ctx.org_id)
+        conflict = await repo.get_by_email(user.email)
         if conflict is not None and conflict.id != user.id:
             return _scim_uniqueness_error()
 

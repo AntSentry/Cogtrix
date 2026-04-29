@@ -251,8 +251,8 @@ class TestSCIMListUsers:
 
 
 class TestSCIMCreateUser:
-    def test_create_user_scopes_uniqueness_checks_to_org(self, scim_setup):
-        client, org_id, admin_id = scim_setup
+    def test_create_user_checks_uniqueness_globally(self, scim_setup):
+        client, _org_id, admin_id = scim_setup
 
         seen = {"username_org_id": None, "email_org_id": None}
 
@@ -277,8 +277,8 @@ class TestSCIMCreateUser:
             r = client.post("/scim/v2/Users", json=payload, headers=_admin_header(admin_id))
 
         assert r.status_code == 201
-        assert seen["username_org_id"] == org_id
-        assert seen["email_org_id"] == org_id
+        assert seen["username_org_id"] is None
+        assert seen["email_org_id"] is None
 
     def test_create_user(self, scim_setup):
         client, _, admin_id = scim_setup
@@ -334,6 +334,37 @@ class TestSCIMReplaceUser:
         assert r.status_code == 200
         assert r.json()["userName"] == "admin-renamed"
 
+    def test_replace_username_checks_uniqueness_globally(self, scim_setup):
+        client, _, admin_id = scim_setup
+
+        seen = {"username_org_id": None, "email_org_id": None}
+
+        async def _username_lookup(self, username, org_id=None):
+            seen["username_org_id"] = org_id
+            return None
+
+        async def _email_lookup(self, email, org_id=None):
+            seen["email_org_id"] = org_id
+            return None
+
+        payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "admin-renamed-global",
+            "emails": [{"value": "admin@example.com", "primary": True}],
+        }
+
+        with (
+            patch.object(UserRepository, "get_by_username", _username_lookup),
+            patch.object(UserRepository, "get_by_email", _email_lookup),
+        ):
+            r = client.put(
+                f"/scim/v2/Users/{admin_id}", json=payload, headers=_admin_header(admin_id)
+            )
+
+        assert r.status_code == 200
+        assert seen["username_org_id"] is None
+        assert seen["email_org_id"] is None
+
 
 class TestSCIMPatchUser:
     def test_patch_username(self, scim_setup):
@@ -347,6 +378,28 @@ class TestSCIMPatchUser:
         )
         assert r.status_code == 200
         assert r.json()["userName"] == "admin-patched"
+
+    def test_patch_username_checks_uniqueness_globally(self, scim_setup):
+        client, _, admin_id = scim_setup
+
+        seen = {"username_org_id": None}
+
+        async def _username_lookup(self, username, org_id=None):
+            seen["username_org_id"] = org_id
+            return None
+
+        payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "userName", "value": "admin-patched-global"}],
+        }
+
+        with patch.object(UserRepository, "get_by_username", _username_lookup):
+            r = client.patch(
+                f"/scim/v2/Users/{admin_id}", json=payload, headers=_admin_header(admin_id)
+            )
+
+        assert r.status_code == 200
+        assert seen["username_org_id"] is None
 
     def test_patch_active_false_deactivates_user(self, scim_setup):
         client, _, admin_id = scim_setup
