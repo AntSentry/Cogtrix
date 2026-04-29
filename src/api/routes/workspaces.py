@@ -20,6 +20,7 @@ from src.api.db.engine import get_db
 from src.api.db.repositories.users import UserRepository
 from src.api.db.repositories.workspaces import WorkspaceRepository
 from src.api.org_context import OrgContext, get_org_context, require_org_context
+from src.api.plan_enforcement import PlanLimitSnapshot, require_workspace_capacity
 from src.api.schemas.common import APIResponse
 from src.api.schemas.workspace import (
     AddWorkspaceMemberRequest,
@@ -80,7 +81,9 @@ async def create_workspace(
     ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
+    capacity: PlanLimitSnapshot = Depends(require_workspace_capacity),
 ) -> APIResponse[WorkspaceOut]:
+    del capacity  # noqa: F841 — plan enforcement side-effect only
     repo = WorkspaceRepository(db)
     if await repo.get_by_name_and_org(body.name, ctx.org_id) is not None:  # type: ignore[arg-type]
         raise HTTPException(

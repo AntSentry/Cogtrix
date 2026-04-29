@@ -34,6 +34,7 @@ from src.api.db.engine import get_db
 from src.api.db.models import User
 from src.api.db.repositories.users import UserRepository
 from src.api.org_context import OrgContext, require_org_context
+from src.api.plan_enforcement import PlanLimitSnapshot, require_user_capacity
 from src.api.scim.mapping import parse_scim_filter, user_to_scim
 from src.api.scim.schemas import (
     SCIMError,
@@ -94,7 +95,7 @@ def _base_url(request: Request) -> str:
 
 @router.get("/ServiceProviderConfig", summary="SCIM server capabilities")
 async def scim_service_provider_config(
-    request: Request,
+    _request: Request,
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
     cfg = SCIMServiceProviderConfig()
@@ -163,8 +164,13 @@ async def scim_create_user(
     ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
+    capacity: PlanLimitSnapshot = Depends(require_user_capacity),
 ) -> JSONResponse:
-    """Provision a new user from a SCIM request."""
+    """Provision a new user from a SCIM request.
+
+    ``capacity`` is injected by FastAPI for plan enforcement side-effects only.
+    """
+    del capacity  # noqa: F841 — plan enforcement side-effect only
     base = _base_url(request)
     repo = UserRepository(db)
 
@@ -196,7 +202,9 @@ async def scim_create_user(
     log.info("SCIM: provisioned user %s (org=%s)", new_user.id, ctx.org_id)
     scim_user = user_to_scim(new_user, base)
     resp = _scim_response(scim_user, 201)
-    resp.headers["Location"] = scim_user.meta.location or ""
+    resp.headers["Location"] = (
+        scim_user.meta.location if scim_user.meta is not None else None
+    ) or ""
     return resp
 
 
