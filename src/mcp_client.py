@@ -865,22 +865,37 @@ class MCPManager:
             # new futures after shutdown).
             async def _cancel_all() -> None:
                 # Exclude ourselves to avoid self-cancellation.
-                # Wrap task.cancel() in try/except RecursionError: Python 3.13
-                # changed Task.cancel() to recursively propagate into nested
-                # child tasks (_GatheringFuture), which causes RecursionError
-                # when the MCP httpx/httpcore/anyio stack is deeply nested.
+                #
+                # Python 3.13 changed Task.cancel() to propagate recursively
+                # into nested child tasks (_GatheringFuture).  With 3+ MCP SSE
+                # servers the anyio/httpx/sse_client task hierarchy easily
+                # exceeds 1000 frames.  The RecursionError fires in an asyncio
+                # event-loop callback (_asyncio.TaskStepMethWrapper), NOT in
+                # this coroutine, so try/except alone cannot catch it.
+                #
+                # Fix: (1) temporarily raise sys.setrecursionlimit so the chain
+                # completes; (2) pass msg=None to Task.cancel() which skips the
+                # recursive child-propagation path in Python 3.13.
+                import sys
+
                 current = asyncio.current_task()
                 tasks = [t for t in asyncio.all_tasks() if not t.done() and t is not current]
-                for t in tasks:
-                    try:
-                        t.cancel()
-                    except RecursionError:
-                        pass
-                if tasks:
+                if not tasks:
+                    return
+                old_limit = sys.getrecursionlimit()
+                sys.setrecursionlimit(max(old_limit, 10_000))
+                try:
+                    for t in tasks:
+                        try:
+                            t.cancel(msg=None)  # msg=None skips child propagation in 3.13
+                        except RecursionError:
+                            pass
                     try:
                         await asyncio.gather(*tasks, return_exceptions=True)
                     except RecursionError:
                         pass
+                finally:
+                    sys.setrecursionlimit(old_limit)
 
             try:
                 future = asyncio.run_coroutine_threadsafe(_cancel_all(), self._loop)
