@@ -1024,7 +1024,7 @@ def build_agent_graph(
     _tool_call_counts: dict[str, int] = {}
     _TOOL_BUDGET_SOFT = 5  # nudge: "please synthesize"
     _TOOL_BUDGET_HARD = 8  # stop: "budget exhausted"
-    _TOOL_BUDGET_EXEMPT = {
+    _TOOL_BUDGET_SOFT_EXEMPT = {
         "request_tools",
         "report_progress",
         "queue_reply",
@@ -1043,6 +1043,20 @@ def build_agent_graph(
         "patch_file",
         # Progress tracking — must always be callable.
         "checkpoint",
+    }
+    _TOOL_BUDGET_HARD_EXEMPT = _TOOL_BUDGET_SOFT_EXEMPT | {
+        # Search tools should not hard-stop at the fixed cutoff because
+        # legitimate research often requires many progressive searches.
+        "search_web",
+        "search_news",
+        "google_search",
+        "brave_search",
+        "exa_search",
+        "tavily_search",
+        "serpapi_search",
+        "searxng_search",
+        "search_email",
+        "calendar_search_events",
     }
     _DUPLICATE_EXEMPT = {
         "request_tools",
@@ -1777,7 +1791,7 @@ def build_agent_graph(
         # Prevents runaway search loops where the model calls the same tool
         # 10+ times with diminishing returns.  Exempt tools (request_tools,
         # report_progress, etc.) are not counted.
-        if tool_name not in _TOOL_BUDGET_EXEMPT:
+        if tool_name not in _TOOL_BUDGET_HARD_EXEMPT:
             count = _tool_call_counts.get(tool_name, 0) + 1
             _tool_call_counts[tool_name] = count
             if count > _TOOL_BUDGET_HARD:
@@ -1847,7 +1861,7 @@ def build_agent_graph(
             # Soft budget nudge: after N calls to the same tool, hint to synthesize.
             _cnt = _tool_call_counts.get(tool_name, 0)
             _nudge = ""
-            if _cnt >= _TOOL_BUDGET_SOFT and tool_name not in _TOOL_BUDGET_EXEMPT:
+            if _cnt >= _TOOL_BUDGET_SOFT and tool_name not in _TOOL_BUDGET_SOFT_EXEMPT:
                 _nudge = (
                     f"\n\n[Note: You have called {tool_name} {_cnt} times this turn. "
                     "You likely have enough data — please synthesize your findings "

@@ -173,3 +173,106 @@ def test_guard_warning_message_format():
     assert "85%" in content
     assert "10,000" in content
     assert "80%" in content
+
+
+def test_search_tools_are_not_hard_stopped_at_eight_calls():
+    """Search tools should keep working past the hard cutoff for research."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from src.orchestration.graph import build_agent_graph
+
+    mock_tool = MagicMock()
+    mock_tool.name = "search_web"
+    mock_tool.invoke.side_effect = lambda payload, _cfg=None: ToolMessage(
+        content=f"result-{payload['args']['query']}",
+        tool_call_id=payload["id"],
+        name="search_web",
+    )
+
+    responses = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "search_web",
+                    "args": {"query": f"q{i}"},
+                    "id": f"c{i}",
+                    "type": "tool_call",
+                }
+            ],
+            id=f"m{i}",
+        )
+        for i in range(1, 10)
+    ] + [AIMessage(content="Done", id="final")]
+    mock_llm = MagicMock()
+    mock_llm.bind_tools.return_value = mock_llm
+    mock_llm.invoke.side_effect = responses
+
+    graph = build_agent_graph(
+        llm=mock_llm,
+        max_context_tokens=10_000,
+        tool_context_limit_pct=0.80,
+        active_tools_list=[mock_tool],
+        available_tools={},
+        registry=MagicMock(),
+        approvals=set(),
+    )
+
+    result = graph.invoke({"messages": [HumanMessage(content="search the topic")]})
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+
+    assert mock_tool.invoke.call_count == 9
+    assert not any("budget exhausted" in (m.content or "").lower() for m in tool_messages)
+    assert any("result-q9" in (m.content or "") for m in tool_messages)
+
+
+def test_non_search_tools_still_hit_the_hard_cutoff():
+    """The hard budget should still disable ordinary tools after eight calls."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    from src.orchestration.graph import build_agent_graph
+
+    mock_tool = MagicMock()
+    mock_tool.name = "echo_tool"
+    mock_tool.invoke.side_effect = lambda payload, _cfg=None: ToolMessage(
+        content=f"result-{payload['args']['text']}",
+        tool_call_id=payload["id"],
+        name="echo_tool",
+    )
+
+    responses = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "echo_tool",
+                    "args": {"text": f"t{i}"},
+                    "id": f"e{i}",
+                    "type": "tool_call",
+                }
+            ],
+            id=f"m{i}",
+        )
+        for i in range(1, 10)
+    ] + [AIMessage(content="Done", id="final2")]
+    mock_llm = MagicMock()
+    mock_llm.bind_tools.return_value = mock_llm
+    mock_llm.invoke.side_effect = responses
+
+    graph = build_agent_graph(
+        llm=mock_llm,
+        max_context_tokens=10_000,
+        tool_context_limit_pct=0.80,
+        active_tools_list=[mock_tool],
+        available_tools={},
+        registry=MagicMock(),
+        approvals=set(),
+    )
+
+    result = graph.invoke({"messages": [HumanMessage(content="echo repeatedly")]})
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+
+    assert mock_tool.invoke.call_count == 8
+    assert any("disabled after 8 calls" in (m.content or "").lower() for m in tool_messages)
+    assert any("synthesize your findings" in (m.content or "").lower() for m in tool_messages)
+    assert any("result-t8" in (m.content or "") for m in tool_messages)
