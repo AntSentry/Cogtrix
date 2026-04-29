@@ -19,6 +19,7 @@ that have not yet gone through a Checkout flow will have NULL values.
 from __future__ import annotations
 
 import sqlalchemy as sa
+
 from alembic import op
 
 revision: str = "0011"
