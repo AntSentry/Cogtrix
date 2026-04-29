@@ -666,6 +666,12 @@ def _apply_context_message_cap(messages: list, max_messages: int | None) -> list
     return truncated
 
 
+# Cache for _correct_tool_args schema introspection results.
+# Keyed by id(tool.args_schema); value is (expected_fields, alias_map, well_known_remaps).
+# Schema objects are long-lived (module-level or class-level), so id() is stable for
+# the process lifetime and does not require a WeakRef.
+_tool_arg_schema_cache: dict[int, tuple[dict, dict[str, str], dict[str, str]]] = {}
+
 _FUZZY_ARG_BLOCKLIST: frozenset[str] = frozenset(
     {
         "data",
@@ -707,35 +713,43 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
     if schema is None:
         return args
 
-    try:
-        expected: dict[str, Any] = {}
-        if hasattr(schema, "model_fields"):
-            expected = schema.model_fields  # Pydantic v2
-        elif hasattr(schema, "__fields__"):
-            expected = schema.__fields__  # Pydantic v1
-        if not expected:
+    schema_id = id(schema)
+    _cached = _tool_arg_schema_cache.get(schema_id)
+    if _cached is not None:
+        expected, alias_map, _well_known_remaps_cached = _cached
+    else:
+        try:
+            expected: dict[str, Any] = {}
+            if hasattr(schema, "model_fields"):
+                expected = schema.model_fields  # Pydantic v2
+            elif hasattr(schema, "__fields__"):
+                expected = schema.__fields__  # Pydantic v1
+            if not expected:
+                return args
+        except Exception:
             return args
-    except Exception:
-        return args
+
+        # --- Alias resolution -------------------------------------------------
+        # Pydantic aliases (Field(alias=...)) are not visible as field names.
+        # Map known aliases to their canonical field name so LLMs that send the
+        # alias (e.g. "cmd" instead of "command") get corrected before fuzzy match.
+        alias_map: dict[str, str] = {}
+        for fname, finfo in expected.items():
+            _alias = getattr(finfo, "alias", None)
+            if _alias and _alias != fname:
+                alias_map[_alias] = fname
+            # Also check validation_alias (Pydantic v2)
+            _valias = getattr(finfo, "validation_alias", None)
+            if isinstance(_valias, str) and _valias != fname:
+                alias_map[_valias] = fname
+
+        _well_known_remaps_cached: dict[str, str] = {}
+        _tool_arg_schema_cache[schema_id] = (expected, alias_map, _well_known_remaps_cached)
 
     expected_names = set(expected.keys())
     provided_names = set(args.keys())
 
     corrected = dict(args)
-
-    # --- Alias resolution -------------------------------------------------
-    # Pydantic aliases (Field(alias=...)) are not visible as field names.
-    # Map known aliases to their canonical field name so LLMs that send the
-    # alias (e.g. "cmd" instead of "command") get corrected before fuzzy match.
-    alias_map: dict[str, str] = {}
-    for fname, finfo in expected.items():
-        _alias = getattr(finfo, "alias", None)
-        if _alias and _alias != fname:
-            alias_map[_alias] = fname
-        # Also check validation_alias (Pydantic v2)
-        _valias = getattr(finfo, "validation_alias", None)
-        if isinstance(_valias, str) and _valias != fname:
-            alias_map[_valias] = fname
 
     for alias_key, canonical in alias_map.items():
         if alias_key in corrected and canonical not in corrected:
@@ -1218,7 +1232,8 @@ def build_agent_graph(
                             content=(
                                 "MCP tools are reconnecting and are not ready yet. "
                                 "Please retry this turn in a moment."
-                            )
+                            ),
+                            response_metadata={"transient": True},
                         )
                     ]
                 }
@@ -1287,7 +1302,15 @@ def build_agent_graph(
             model = _bound_cache[fingerprint]
         if is_trace():
             _graph_log.debug("⏱ call_model bind_tools: %.0fms", (time.monotonic() - _cm_t0) * 1000)
-        msgs = list(repaired_state_messages)
+        msgs = [
+            m
+            for m in repaired_state_messages
+            if not (
+                hasattr(m, "response_metadata")
+                and isinstance(m.response_metadata, dict)
+                and m.response_metadata.get("transient")
+            )
+        ]
         _comp_llm = compression_llm or llm
         # Hard cap: drop oldest pairs before compression so the compressor
         # never sees more than context_max_messages messages at once.
@@ -1731,13 +1754,16 @@ def build_agent_graph(
                 _tool_lookup.pop(tool_name, None)
                 _active_names.discard(tool_name)
                 session_state.deny_tool(tool_name)
-                try:
-                    _disabled_obj = next(
-                        t for t in active_tools_list if getattr(t, "name", "") == tool_name
-                    )
-                    active_tools_list.remove(_disabled_obj)
-                except StopIteration:
-                    pass
+                _disabled_obj = next(
+                    (t for t in active_tools_list if getattr(t, "name", "") == tool_name),
+                    None,
+                )
+                if _disabled_obj is not None:
+                    with _bound_cache_lock:
+                        try:
+                            active_tools_list.remove(_disabled_obj)
+                        except ValueError:
+                            pass  # already removed by a concurrent invocation
                 _tool_version[0] += 1  # force bind_tools refresh
                 return ToolMessage(
                     content=(
