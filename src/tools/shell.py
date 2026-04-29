@@ -81,7 +81,10 @@ def execute_shell_command(
             )
         else:
             # Simple command — use shlex.split for cleaner execution
-            cmd_parts = shlex.split(command)
+            try:
+                cmd_parts = shlex.split(command)
+            except ValueError:
+                return "Error: Malformed command — unbalanced quotes or unsupported shell syntax."
             proc = subprocess.Popen(  # nosec B603
                 cmd_parts,
                 stdout=subprocess.PIPE,
