@@ -73,6 +73,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    TZ=UTC \
     COGTRIX_DATA_DIR="/data" \
     COGTRIX_ALLOWED_WRITE_PATHS="/tmp,/data/output,/data/log"
 

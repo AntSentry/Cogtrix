@@ -53,6 +53,7 @@ services:
       COGTRIX_DATA_DIR: /data
       COGTRIX_WHATSAPP_URL: "http://waha:3000"
       COGTRIX_ALLOWED_WRITE_PATHS: "/data/log,/data/output"
+      TZ: UTC
     user: "1000:1000"
     command: api
     expose:
