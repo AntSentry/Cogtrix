@@ -1249,8 +1249,8 @@ class TestScheduleTierRollForward:
 
 
 class TestPhase4PostTurnCompressionGate:
-    """Verify that the post-turn apply_message_compression pass is skipped when
-    tier_cache_enabled=True and runs when tier_cache_enabled=False."""
+    """Verify that the post-turn compression pass is skipped when TCC is on and
+    queued in the background when TCC is off."""
 
     def test_tier_cache_enabled_field_defaults_to_true(self):
         from src.orchestration.run_config import AgentRunConfig
@@ -1311,11 +1311,14 @@ class TestPhase4PostTurnCompressionGate:
         ), "Post-turn apply_message_compression was called despite tier_cache_enabled=True"
 
     def test_post_turn_compression_runs_when_tcc_disabled(self):
-        """apply_message_compression MUST be called post-turn when TCC is off."""
+        """run_agent() must queue post-turn compression without delaying return."""
+        import threading
+        import time
         from unittest.mock import MagicMock, patch
 
         from langchain_core.messages import AIMessage, HumanMessage
 
+        from src.orchestration import runner as runner_mod
         from src.orchestration.run_config import AgentRunConfig
         from src.orchestration.runner import run_agent
 
@@ -1332,30 +1335,47 @@ class TestPhase4PostTurnCompressionGate:
             system_prompt="test",
             available_tools={},
             active_tools_list=[],
+            max_context_tokens=20_000,
         )
 
-        with (
-            patch("src.orchestration.runner.build_agent_graph") as mock_build_graph,
-            patch(
-                "src.orchestration.runner.apply_message_compression",
-                return_value=msgs,
-            ) as mock_compress,
-        ):
-            mock_graph = MagicMock()
-            mock_graph.stream.return_value = [mock_graph_result]
-            mock_build_graph.return_value = mock_graph
+        started = threading.Event()
+        release = threading.Event()
 
-            run_agent("hello", [], MagicMock(), set(), config=config)
+        def _slow_compression(*args, **kwargs):
+            if kwargs.get("call_count") == 999:
+                started.set()
+                release.wait(timeout=1.0)
+            return args[0]
 
-        # With TCC disabled, the post-turn compression pass must have been called.
-        post_turn_calls = [
-            c
-            for c in mock_compress.call_args_list
-            if c.kwargs.get("call_count", c.args[1] if len(c.args) > 1 else None) == 999
-        ]
-        assert (
-            post_turn_calls
-        ), "Post-turn apply_message_compression was NOT called despite tier_cache_enabled=False"
+        try:
+            with (
+                patch("src.orchestration.runner.build_agent_graph") as mock_build_graph,
+                patch(
+                    "src.orchestration.runner.apply_message_compression",
+                    side_effect=_slow_compression,
+                ),
+                patch("cogtrix._spinner"),
+            ):
+                mock_graph = MagicMock()
+                mock_graph.stream.return_value = [mock_graph_result]
+                mock_build_graph.return_value = mock_graph
+
+                began = time.perf_counter()
+                result = run_agent("hello", [], MagicMock(), set(), config=config)
+                elapsed = time.perf_counter() - began
+
+                assert result == "world"
+                assert elapsed < 0.2, f"run_agent() delayed response delivery for {elapsed:.3f}s"
+                assert started.wait(timeout=1.0), "post-turn compression job did not start"
+        finally:
+            release.set()
+
+        for _ in range(50):
+            runner_mod._drain_background_compression_jobs()
+            with runner_mod._cache_lock:
+                if not runner_mod._pending_background_compression_jobs:
+                    break
+            time.sleep(0.01)
 
 
 class TestPhase4MaybeCompressThreshold:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import Future
 from typing import Any
 
 from src.agent.core import prepare_messages_with_context
@@ -18,6 +19,7 @@ from src.logging_config import get_logger, is_trace, is_verbose, log_tool_call
 from src.orchestration.compression import (
     COMPRESSION_MIN_AGE_CYCLES,
     COMPRESSION_MIN_CHARS,
+    _get_compression_pool,
     apply_message_compression,
 )
 from src.orchestration.graph import DEFAULT_RECURSION_LIMIT, build_agent_graph
@@ -43,6 +45,9 @@ _persistent_compression_cache: OrderedDict = OrderedDict()
 _cached_llm_id: tuple[int, int] | None = None
 _cache_lock = threading.Lock()
 _llm_generation: int = 0
+_pending_background_compression_jobs: list[
+    tuple[Future[OrderedDict[str, str]], OrderedDict[str, str]]
+] = []
 
 # Compiled graph cache — avoids the ~25ms StateGraph.compile() cost per turn.
 # Keyed by (llm_id, llm_generation, active_fingerprint, available_fingerprint,
@@ -59,6 +64,7 @@ def advance_llm_generation() -> None:
     global _llm_generation
     with _cache_lock:
         _llm_generation += 1
+        _pending_background_compression_jobs.clear()
 
 
 def invalidate_llm_caches() -> None:
@@ -74,6 +80,91 @@ def invalidate_llm_caches() -> None:
         _persistent_bound_cache.clear()
         _persistent_compression_cache.clear()
         _persistent_graph_cache.clear()
+        _pending_background_compression_jobs.clear()
+
+
+def _clear_pending_background_compression_jobs() -> None:
+    """Drop any queued background compression jobs after an LLM reset."""
+    _pending_background_compression_jobs.clear()
+
+
+def _merge_compression_cache(
+    target_cache: OrderedDict[str, str], source_cache: dict[str, str]
+) -> None:
+    """Merge compressed cache entries into an LRU cache with size bounds."""
+    for key, value in source_cache.items():
+        target_cache[key] = value
+        target_cache.move_to_end(key)
+    while len(target_cache) > _MAX_COMPRESSION_CACHE_SIZE:
+        target_cache.popitem(last=False)
+
+
+def _drain_background_compression_jobs() -> None:
+    """Merge any finished warm-up jobs into their target caches without waiting."""
+    log = get_logger()
+    finished: list[tuple[Future[OrderedDict[str, str]], OrderedDict[str, str]]] = []
+    with _cache_lock:
+        if not _pending_background_compression_jobs:
+            return
+        still_pending: list[tuple[Future[OrderedDict[str, str]], OrderedDict[str, str]]] = []
+        for future, target_cache in _pending_background_compression_jobs:
+            if future.done():
+                finished.append((future, target_cache))
+            else:
+                still_pending.append((future, target_cache))
+        _pending_background_compression_jobs[:] = still_pending
+
+    for future, target_cache in finished:
+        try:
+            snapshot = future.result()
+        except Exception as exc:  # pragma: no cover - defensive background logging
+            log.debug("Background compression warm-up failed: %s", exc, exc_info=True)
+            continue
+        if snapshot:
+            with _cache_lock:
+                _merge_compression_cache(target_cache, snapshot)
+
+
+def _queue_background_compression(
+    messages: list,
+    target_cache: OrderedDict[str, str],
+    *,
+    call_count: int,
+    llm: Any,
+    max_context_tokens: int | None,
+    min_age_cycles: int,
+    min_chars: int,
+    emergency_threshold: float,
+    human_msg_max_chars: int,
+    actual_input_tokens: int = 0,
+    min_age_override: int | None = None,
+) -> None:
+    """Warm the compression cache in the background without delaying the turn."""
+    if llm is None or max_context_tokens is None or max_context_tokens < 16_384:
+        return
+
+    messages_snapshot = list(messages)
+    cache_snapshot = OrderedDict(target_cache)
+
+    def _warm() -> OrderedDict[str, str]:
+        apply_message_compression(
+            messages_snapshot,
+            call_count=call_count,
+            compression_cache=cache_snapshot,
+            llm=llm,
+            max_context_tokens=max_context_tokens,
+            min_age_cycles=min_age_cycles,
+            min_chars=min_chars,
+            emergency_threshold=emergency_threshold,
+            human_msg_max_chars=human_msg_max_chars,
+            actual_input_tokens=actual_input_tokens,
+            min_age_override=min_age_override,
+        )
+        return cache_snapshot
+
+    future = _get_compression_pool().submit(_warm)
+    with _cache_lock:
+        _pending_background_compression_jobs.append((future, target_cache))
 
 
 class ToolCallLogger:
@@ -947,6 +1038,7 @@ def run_agent(
                 )
             local_bound_cache = OrderedDict(config.bound_cache)
             local_compression_cache = OrderedDict(config.compression_cache)
+            compression_cache_target = config.compression_cache
             current_llm_id = (id(config.llm), 0)
         else:
             global _persistent_bound_cache, _persistent_compression_cache, _cached_llm_id
@@ -958,11 +1050,17 @@ def run_agent(
                 if llm_changed:
                     _persistent_bound_cache.clear()
                     _persistent_compression_cache.clear()
+                    _clear_pending_background_compression_jobs()
                 _cached_llm_id = current_llm_id
                 local_bound_cache = OrderedDict(_persistent_bound_cache)
                 local_compression_cache = OrderedDict(_persistent_compression_cache)
+                compression_cache_target = _persistent_compression_cache
 
         _mark("cache_setup")
+
+        # Merge any finished background compression jobs from a prior turn
+        # before we snapshot the live cache for this run.
+        _drain_background_compression_jobs()
 
         # ── Compiled-graph cache (CLI mode only) ─────────────────────────────
         # Build a fingerprint from factors that determine whether an existing
@@ -1019,10 +1117,10 @@ def run_agent(
         _mark("build_graph")
 
         if config.context_compression:
-            input_messages = apply_message_compression(
+            _queue_background_compression(
                 input_messages,
+                compression_cache_target,
                 call_count=0,
-                compression_cache=local_compression_cache,
                 llm=config.compression_llm or config.llm,
                 max_context_tokens=config.max_context_tokens,
                 min_age_cycles=_compression_min_age,
@@ -1055,25 +1153,26 @@ def run_agent(
 
             log_tool_calls_from_result(result, prior_count=prior_msg_count)
 
-            # Post-turn compression: compress the final message list so the
-            # memory manager stores a compact context and the next turn starts
-            # within budget.  Without this, the context bar shows the raw
-            # uncompressed size and the next turn inherits inflated history.
-            # When TCC is active the background roll-forward handles compression
-            # incrementally, so this O(N) bulk pass is redundant.
+            # Post-turn compression: warm the next turn's cache without holding
+            # response delivery. The current turn already has its answer; the
+            # compressed copy is only needed for future turns.
             _tcc_active = getattr(config, "tier_cache_enabled", False)
             if config.context_compression and result.get("messages") and not _tcc_active:
-                _post_llm = config.compression_llm or config.llm
-                if _post_llm is not None:
-                    result["messages"] = apply_message_compression(
-                        result["messages"],
-                        call_count=999,  # high count ensures all messages are "old enough"
-                        compression_cache=local_compression_cache,
-                        llm=_post_llm,
-                        max_context_tokens=config.max_context_tokens,
-                        min_age_cycles=1,
-                        min_chars=_compression_min_chars,
-                    )
+                _queue_background_compression(
+                    result["messages"],
+                    compression_cache_target,
+                    call_count=999,  # ensures all messages are "old enough"
+                    llm=config.compression_llm or config.llm,
+                    max_context_tokens=config.max_context_tokens,
+                    min_age_cycles=1,
+                    min_chars=_compression_min_chars,
+                    emergency_threshold=getattr(
+                        config, "context_compression_emergency_threshold", 0.85
+                    ),
+                    human_msg_max_chars=getattr(
+                        config, "context_compression_human_msg_max_chars", 20_000
+                    ),
+                )
 
             if result_messages is not None:
                 result_messages.extend(result.get("messages", []))
@@ -1107,6 +1206,7 @@ def run_agent(
 
             return recover_from_step_limit(graph, result, input_messages, invoke_config, log)
         finally:
+            _drain_background_compression_jobs()
             if use_per_session_caches:
                 # Merge local snapshots back into the per-session caches.
                 if config.bound_cache is None or config.compression_cache is None:
@@ -1116,11 +1216,7 @@ def run_agent(
                     config.bound_cache.move_to_end(key)
                 while len(config.bound_cache) > _MAX_BOUND_CACHE_SIZE:
                     config.bound_cache.popitem(last=False)
-                for key, value in local_compression_cache.items():
-                    config.compression_cache[key] = value
-                    config.compression_cache.move_to_end(key)
-                while len(config.compression_cache) > _MAX_COMPRESSION_CACHE_SIZE:
-                    config.compression_cache.popitem(last=False)
+                _merge_compression_cache(config.compression_cache, local_compression_cache)
             else:
                 with _cache_lock:
                     if _cached_llm_id == current_llm_id:
@@ -1129,11 +1225,9 @@ def run_agent(
                             _persistent_bound_cache.move_to_end(key)
                         while len(_persistent_bound_cache) > _MAX_BOUND_CACHE_SIZE:
                             _persistent_bound_cache.popitem(last=False)
-                        for key, value in local_compression_cache.items():
-                            _persistent_compression_cache[key] = value
-                            _persistent_compression_cache.move_to_end(key)
-                        while len(_persistent_compression_cache) > _MAX_COMPRESSION_CACHE_SIZE:
-                            _persistent_compression_cache.popitem(last=False)
+                        _merge_compression_cache(
+                            _persistent_compression_cache, local_compression_cache
+                        )
             config.system_prompt = _base_system_prompt
 
     except UserCancelledRun:

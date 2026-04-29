@@ -15,6 +15,10 @@ Tests cover _build_agent_graph and run_agent, including:
 
 from __future__ import annotations
 
+import concurrent.futures
+import threading
+import time
+from collections import OrderedDict
 from unittest.mock import MagicMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -529,6 +533,133 @@ class TestRunAgent:
 
         assert result == "Override respected"
         classify_mock.assert_not_called()
+
+    def test_turn_start_compression_runs_in_background(self):
+        """run_agent() must not block the first token on turn-start compression."""
+        from src.orchestration import runner as runner_mod
+
+        mock_llm = _make_mock_llm([AIMessage(content="Fast response", id="m4")])
+        config = AgentRunConfig(
+            llm=mock_llm,
+            system_prompt="You are helpful.",
+            available_tools={},
+            active_tools_list=[],
+            context_compression=True,
+            tier_cache_enabled=True,
+            max_context_tokens=20_000,
+        )
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def _slow_compression(*args, **kwargs):
+            started.set()
+            release.wait(timeout=1.0)
+            return args[0]
+
+        try:
+            with (
+                patch(
+                    "src.orchestration.runner.apply_message_compression",
+                    side_effect=_slow_compression,
+                ),
+                patch("cogtrix._spinner"),
+            ):
+                began = time.perf_counter()
+                result = run_agent(
+                    user_input="Compress but do not block.",
+                    history_messages=[],
+                    registry=_make_registry(),
+                    approvals=set(),
+                    config=config,
+                )
+                elapsed = time.perf_counter() - began
+                assert result == "Fast response"
+                assert elapsed < 0.2, f"run_agent() blocked turn start for {elapsed:.3f}s"
+                assert started.wait(timeout=1.0), "background compression job did not start"
+        finally:
+            release.set()
+
+        # Drain any completed background jobs so the queue does not leak between tests.
+        for _ in range(50):
+            runner_mod._drain_background_compression_jobs()
+            with runner_mod._cache_lock:
+                if not runner_mod._pending_background_compression_jobs:
+                    break
+            time.sleep(0.01)
+
+    def test_post_turn_compression_runs_in_background(self):
+        """run_agent() must not block response delivery on post-turn compression."""
+        from src.orchestration import runner as runner_mod
+
+        mock_llm = _make_mock_llm([AIMessage(content="Fast response", id="m5")])
+        config = AgentRunConfig(
+            llm=mock_llm,
+            system_prompt="You are helpful.",
+            available_tools={},
+            active_tools_list=[],
+            context_compression=True,
+            tier_cache_enabled=False,
+            max_context_tokens=20_000,
+        )
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def _slow_compression(*args, **kwargs):
+            if kwargs.get("call_count") == 999:
+                started.set()
+                release.wait(timeout=1.0)
+            return args[0]
+
+        try:
+            with (
+                patch(
+                    "src.orchestration.runner.apply_message_compression",
+                    side_effect=_slow_compression,
+                ),
+                patch("cogtrix._spinner"),
+            ):
+                began = time.perf_counter()
+                result = run_agent(
+                    user_input="Compress after response, not before.",
+                    history_messages=[],
+                    registry=_make_registry(),
+                    approvals=set(),
+                    config=config,
+                )
+                elapsed = time.perf_counter() - began
+                assert result == "Fast response"
+                assert elapsed < 0.2, f"run_agent() delayed response delivery for {elapsed:.3f}s"
+                assert started.wait(timeout=1.0), "post-turn compression job did not start"
+        finally:
+            release.set()
+
+        # Drain any completed background jobs so the queue does not leak between tests.
+        for _ in range(50):
+            runner_mod._drain_background_compression_jobs()
+            with runner_mod._cache_lock:
+                if not runner_mod._pending_background_compression_jobs:
+                    break
+            time.sleep(0.01)
+
+    def test_completed_background_compression_job_merges_cache(self):
+        """Completed background jobs must merge their warmed cache into the target."""
+        from src.orchestration import runner as runner_mod
+
+        target_cache: OrderedDict[str, str] = OrderedDict()
+        snapshot: OrderedDict[str, str] = OrderedDict([("call_old", "Cached summary.")])
+        future: concurrent.futures.Future[OrderedDict[str, str]] = concurrent.futures.Future()
+        future.set_result(snapshot)
+
+        with runner_mod._cache_lock:
+            runner_mod._pending_background_compression_jobs.append((future, target_cache))
+
+        runner_mod._drain_background_compression_jobs()
+
+        assert target_cache["call_old"] == "Cached summary."
+        with runner_mod._cache_lock:
+            assert not runner_mod._pending_background_compression_jobs
 
 
 # ---------------------------------------------------------------------------
