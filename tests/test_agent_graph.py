@@ -1050,3 +1050,97 @@ class TestDuplicateToolCallDetection:
         # Neither should be flagged as duplicate
         for msg in tool_msgs:
             assert "Duplicate" not in msg.content
+
+
+# ── extend_run wiring ─────────────────────────────────────────────────────────
+
+
+class TestExtendRunWiring:
+    """extend_run tool is injected into the graph when extend_run_state is provided."""
+
+    def test_extend_run_tool_is_added_when_state_provided(self):
+        from src.tools.extend_run import ExtendRunState
+
+        state = ExtendRunState()
+        active: list = []
+        available: dict = {}
+        mock_llm = _make_mock_llm([AIMessage(content="done", id="m1")])
+
+        _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=active,
+            available_tools=available,
+            registry=_make_registry(),
+            approvals=set(),
+            extend_run_state=state,
+        )
+
+        assert "extend_run" in available
+        assert any(getattr(t, "name", "") == "extend_run" for t in active)
+
+    def test_extend_run_tool_absent_without_state(self):
+        active: list = []
+        available: dict = {}
+        mock_llm = _make_mock_llm([AIMessage(content="done", id="m1")])
+
+        _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=active,
+            available_tools=available,
+            registry=_make_registry(),
+            approvals=set(),
+        )
+
+        assert "extend_run" not in available
+        assert not any(getattr(t, "name", "") == "extend_run" for t in active)
+
+    def test_extend_run_sets_state_requested(self):
+        from src.tools.extend_run import ExtendRunState
+
+        state = ExtendRunState()
+        available: dict = {}
+        mock_llm = _make_mock_llm([AIMessage(content="done", id="m1")])
+
+        _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools=available,
+            registry=_make_registry(),
+            approvals=set(),
+            extend_run_state=state,
+        )
+
+        tool = available["extend_run"]
+        tool.invoke({"mode": "continue", "reason": "need more steps"})
+
+        assert state.requested is True
+        assert state.mode == "continue"
+
+    def test_reset_for_new_run_updates_extend_run_state(self):
+        from src.tools.extend_run import ExtendRunState
+
+        state1 = ExtendRunState()
+        available: dict = {}
+        mock_llm = _make_mock_llm([AIMessage(content="done", id="m1")])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools=available,
+            registry=_make_registry(),
+            approvals=set(),
+            extend_run_state=state1,
+        )
+
+        # Simulate a second run with a fresh state.
+        state2 = ExtendRunState()
+        graph._reset_for_new_run({}, {}, {}, extend_run_state=state2)
+
+        # The tool should now write into state2, not state1.
+        available["extend_run"].invoke({"mode": "continue"})
+        assert state2.requested is True
+        assert state1.requested is False

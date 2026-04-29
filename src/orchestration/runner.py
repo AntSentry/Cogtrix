@@ -921,8 +921,8 @@ def run_agent(
                     content = msg["content"]
                 log.debug("  [%d] %s: %s", i, msg_type, content)
 
-        # Mid-run self-extension is handled automatically by stuck detection
-        # and checkpoint-based detection in the graph (no agent-facing tool needed).
+        # extend_run tool is wired into the graph below so the agent can call it
+        # explicitly to request more steps or delegate subtasks mid-run.
         _extend_state = ExtendRunState()
 
         invoke_config: dict[str, Any] = {"recursion_limit": recursion_limit}
@@ -983,6 +983,7 @@ def run_agent(
                     config.available_tools or {},
                     local_bound_cache,
                     local_compression_cache,
+                    extend_run_state=_extend_state,
                 )
                 graph = _cached_graph
                 log.debug("Graph cache hit — reusing compiled graph")
@@ -996,6 +997,7 @@ def run_agent(
                     bound_cache=local_bound_cache,
                     compression_cache_in=local_compression_cache,
                     tool_context_limit_pct=getattr(config, "tool_context_limit_pct", 0.80),
+                    extend_run_state=_extend_state,
                 )
                 with _cache_lock:
                     _persistent_graph_cache[_graph_key] = graph
@@ -1012,6 +1014,7 @@ def run_agent(
                 bound_cache=local_bound_cache,
                 compression_cache_in=local_compression_cache,
                 tool_context_limit_pct=getattr(config, "tool_context_limit_pct", 0.80),
+                extend_run_state=_extend_state,
             )
         _mark("build_graph")
 

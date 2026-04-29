@@ -918,6 +918,7 @@ def build_agent_graph(
     parallel_tool_execution: bool = True,
     git_native: bool = False,
     tool_context_limit_pct: float = 0.80,
+    extend_run_state: Any = None,
     *,
     config: AgentRunConfig | None = None,
     bound_cache: OrderedDict | None = None,
@@ -1003,6 +1004,58 @@ def build_agent_graph(
 
     if session_state is None:
         session_state = SessionState()
+
+    # Mutable container so _reset_for_new_run can swap the state each run
+    # without rebuilding the compiled graph.
+    extend_run_state_ref: list[Any] = [extend_run_state]
+    if extend_run_state is not None:
+        try:
+            from langchain_core.tools import StructuredTool as _ST
+
+            from src.tools.extend_run import ExtendRunInput
+
+            def _extend_run_fn(
+                mode: str = "continue",
+                subtasks: list[str] | None = None,
+                reason: str = "",
+            ) -> str:
+                _state = extend_run_state_ref[0]
+                if _state is None:
+                    return "Error: extend_run is not available in this run context."
+                if mode == "delegate" and not subtasks:
+                    return (
+                        "Error: mode='delegate' requires a non-empty 'subtasks' list. "
+                        "Provide 2-5 independent subtask descriptions."
+                    )
+                _state.request_extension(mode=mode, subtasks=subtasks or [], reason=reason)
+                if mode == "delegate":
+                    count = len(subtasks or [])
+                    return (
+                        f"Extension registered: {count} subtask(s) queued for parallel "
+                        "delegation. Continue sequential work; delegation runs after this run."
+                    )
+                return (
+                    "Extension registered: the step budget will be increased when the "
+                    "current limit is reached. Continue working on the task."
+                )
+
+            _extend_tool = _ST.from_function(
+                func=_extend_run_fn,
+                name="extend_run",
+                description=(
+                    "Request more execution steps or delegate work to parallel sub-agents. "
+                    "Call when the task needs significantly more turns than available.\n\n"
+                    "Modes:\n"
+                    "- 'continue': Request more sequential steps.\n"
+                    "- 'delegate': Split into parallel sub-agents (requires 'subtasks' list).\n\n"
+                    "Call EARLY — don't wait until almost out of steps."
+                ),
+                args_schema=ExtendRunInput,
+            )
+            active_tools_list.append(_extend_tool)
+            available_tools["extend_run"] = _extend_tool
+        except ImportError:
+            pass
 
     phantom_count = [0]
     action_intent_count = [0]
@@ -2493,6 +2546,7 @@ def build_agent_graph(
         new_available_tools: dict,
         new_bound_cache: "OrderedDict",
         new_compression_cache: dict,
+        extend_run_state: Any = None,
     ) -> None:
         """Reset all per-run mutable state so the compiled graph can be reused.
 
@@ -2538,6 +2592,9 @@ def build_agent_graph(
         # Reset tool-version tracking so bind_tools() fingerprint is recomputed.
         _tool_version[0] += 1
         _last_tool_version[0] = -1
+        # Swap extend_run state so the new run's tool closure uses the fresh instance.
+        if extend_run_state is not None:
+            extend_run_state_ref[0] = extend_run_state
 
     graph: Any = StateGraph(CogtrixState)
     graph.add_node("call_model", call_model)
