@@ -73,6 +73,7 @@ class ReasoningMemoryManager(BaseMemoryManager):
 
     DEFAULT_CONFIG: dict[str, Any] = {
         "working_memory_size": 30,
+        "vector_recall_k": 2,
         "track_reasoning": True,
         "track_decisions": True,
         "track_goals": True,
@@ -87,8 +88,10 @@ class ReasoningMemoryManager(BaseMemoryManager):
         session_id: str,
         config: dict[str, Any] | None = None,
     ):
-        super().__init__(store, session_id, config)
-        self._mode_config = {**self.DEFAULT_CONFIG, **(config or {})}
+        # Merge defaults so BaseMemoryManager sees them (e.g. vector_recall_k)
+        merged = {**self.DEFAULT_CONFIG, **(config or {})}
+        super().__init__(store, session_id, merged)
+        self._mode_config = merged
 
         # Working memory
         self._messages: list[Any] = []

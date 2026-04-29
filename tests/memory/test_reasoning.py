@@ -50,6 +50,7 @@ class TestReasoningMemoryManager:
         """Test default configuration values."""
         manager = ReasoningMemoryManager(MockStore(), "test")
         assert manager._mode_config["working_memory_size"] == 30
+        assert manager._mode_config["vector_recall_k"] == 2
         assert manager._mode_config["track_reasoning"] is True
         assert manager._mode_config["track_decisions"] is True
         assert manager._mode_config["max_decisions"] == 20
