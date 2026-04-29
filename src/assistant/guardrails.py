@@ -768,6 +768,7 @@ class ToolCallGuard:
         symlink pointing into a sensitive directory does not bypass the prefix
         check.
         """
+        raw = os.path.expanduser(raw)
         try:
             resolved = os.path.realpath(raw)
         except (OSError, ValueError):

@@ -831,6 +831,35 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
                 log = get_logger()
                 log.info("Tool arg corrected: '%s' → '%s' (score=%.2f)", unk, best, best_ratio)
 
+    # --- Type coercion: schema expects list but got JSON-encoded string → decode.
+    import json as _json_mod
+
+    for key, value in list(corrected.items()):
+        if key not in expected:
+            continue
+        if not isinstance(value, str):
+            continue
+        field_info = expected[key]
+        annotation = getattr(field_info, "annotation", None) or getattr(
+            field_info, "outer_type_", None
+        )
+        origin = typing.get_origin(annotation)
+        if origin is typing.Union or isinstance(annotation, types.UnionType):
+            type_args = [a for a in typing.get_args(annotation) if a is not type(None)]
+            if len(type_args) == 1:
+                annotation = type_args[0]
+        if annotation is list or (typing.get_origin(annotation) is list):
+            stripped = value.strip()
+            if stripped.startswith("["):
+                try:
+                    parsed = _json_mod.loads(stripped)
+                    if isinstance(parsed, list):
+                        corrected[key] = parsed
+                        log = get_logger()
+                        log.debug("Tool arg '%s' coerced from JSON string to list", key)
+                except (ValueError, KeyError):
+                    pass
+
     # --- Type coercion: schema expects str but got list/dict → JSON-encode.
     for key, value in list(corrected.items()):
         if key not in expected:
