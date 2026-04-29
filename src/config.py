@@ -1739,16 +1739,16 @@ def _apply_env_vars(config: Config) -> None:
         tg = config.services.setdefault("telegram", {})
         tg["bot_token"] = tg_token
 
-    # Allowed write paths
+    # Allowed write paths — comma-separated to match file_ops.py runtime parser.
     if env_val := os.getenv("COGTRIX_ALLOWED_WRITE_PATHS"):
-        config.allowed_write_paths = [p.strip() for p in env_val.split(":") if p.strip()]
+        config.allowed_write_paths = [p.strip() for p in env_val.split(",") if p.strip()]
 
-    # Allowed read paths
+    # Allowed read paths — comma-separated.
     if env_val := os.getenv("COGTRIX_ALLOWED_READ_PATHS"):
-        config.allowed_read_paths = [p.strip() for p in env_val.split(":") if p.strip()]
-    # Plugin tool directories
+        config.allowed_read_paths = [p.strip() for p in env_val.split(",") if p.strip()]
+    # Plugin tool directories — comma-separated.
     if env_val := os.getenv("COGTRIX_TOOL_DIRS"):
-        config.tool_dirs = [p.strip() for p in env_val.split(":") if p.strip()]
+        config.tool_dirs = [p.strip() for p in env_val.split(",") if p.strip()]
 
 
 def _apply_cli_args(config: Config, args) -> None:
