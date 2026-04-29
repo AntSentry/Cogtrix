@@ -210,6 +210,16 @@ def _result_to_str(result: Any) -> str:
     text = "\n".join(parts)
     if result.isError:
         text = f"Error: {text}"
+        # Enrich filesystem access-denied errors with actionable guidance so the
+        # agent can self-correct instead of retrying with the same wrong path.
+        if "path outside allowed directories" in text or (
+            "Access denied" in text and "allowed directories" in text
+        ):
+            text += (
+                "\nHint: For Cogtrix workspace files prefix the path with /workspace/ "
+                "(e.g. /workspace/src/tools/foo.py, /workspace/.github/workflows/ci.yml). "
+                "For GitHub-hosted content use get_file_contents instead of read_text_file."
+            )
     return text
 
 

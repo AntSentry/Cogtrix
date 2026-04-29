@@ -451,6 +451,22 @@ class TestResultToStr:
         result.isError = False
         assert _result_to_str(result) == ""
 
+    def test_filesystem_access_denied_hint_appended(self):
+        """Access-denied errors include the /workspace/ prefix hint (#135)."""
+        msg = "Access denied - path outside allowed directories: /src/foo.py not in /data"
+        result = _make_result([_make_text(msg)], is_error=True)
+        output = _result_to_str(result)
+        assert "Error:" in output
+        assert "/workspace/" in output, "hint about /workspace/ prefix must be present"
+        assert "get_file_contents" in output, "hint about get_file_contents must be present"
+
+    def test_non_access_denied_error_no_hint(self):
+        """Unrelated errors are NOT enriched with the workspace hint."""
+        result = _make_result([_make_text("Connection refused")], is_error=True)
+        output = _result_to_str(result)
+        assert "Error: Connection refused" == output
+        assert "/workspace/" not in output
+
 
 # ── MCPManager helpers ────────────────────────────────────────────────────────
 
