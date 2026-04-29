@@ -2,7 +2,8 @@
 
 All endpoints (except /api/v1/health, /api/v1/health/ready, and the auth
 registration/login endpoints) require a valid bearer token in the
-``Authorization: Bearer <jwt>`` header.
+``Authorization`` header. Tokens may be either JWTs or ``cgx_live_``
+API keys.
 
 WebSocket endpoints accept the token either in the Authorization header or
 as the ``token`` query parameter (browsers cannot set custom WS headers).
@@ -54,6 +55,7 @@ def _hash_api_key(token: str) -> str:
 # ---------------------------------------------------------------------------
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+_API_KEY_PREFIX = "cgx_live_"
 
 # ---------------------------------------------------------------------------
 # bcrypt password hashing helpers
@@ -210,6 +212,11 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},
         )
+
+    if raw_token.startswith(_API_KEY_PREFIX):
+        current = await validate_api_key(raw_token, db)
+        await _reject_inactive_user(current.user_id, db)
+        return current
 
     try:
         claims = _decode_jwt(raw_token)

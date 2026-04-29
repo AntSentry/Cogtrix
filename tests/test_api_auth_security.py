@@ -244,8 +244,8 @@ class TestApiKeyAuth:
         assert data["key"].startswith("cgx_live_")
         assert data["key_prefix"] == data["key"][:12]
 
-    def test_api_key_used_as_bearer_jwt_returns_401(self, client: TestClient) -> None:
-        """An API key is not a valid JWT and must be rejected by get_current_user."""
+    def test_api_key_used_as_bearer_returns_profile(self, client: TestClient) -> None:
+        """An API key should authenticate the user profile endpoint directly."""
         access, _ = _register(client, "ak_bearer", "ak_bearer@test.com")
         create_resp = client.post(
             "/api/v1/auth/api-keys",
@@ -253,9 +253,12 @@ class TestApiKeyAuth:
             headers={"Authorization": f"Bearer {access}"},
         )
         raw_key = create_resp.json()["data"]["key"]
-        # Using the API key where a JWT is expected must fail.
         resp = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {raw_key}"})
-        assert resp.status_code == 401
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["username"] == "ak_bearer"
+        assert data["email"] == "ak_bearer@test.com"
+        assert data["role"] == "admin"
 
     def test_invalid_prefix_api_key_as_bearer_returns_401(self, client: TestClient) -> None:
         bad_key = "invalid_prefix_" + secrets.token_urlsafe(32)
