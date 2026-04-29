@@ -714,3 +714,19 @@ class TestCollectFaissDirsEdgeCases:
         dirs = _collect_faiss_dirs()
         assert len(dirs) == 1
         assert dirs[0] == global_idx
+
+
+class TestConfigureRagValidation:
+    """configure_rag() must reject api_uploads_dir traversal outside cwd."""
+
+    @pytest.mark.usefixtures("_restore_rag_config")
+    def test_rejects_api_uploads_dir_traversal(self, tmp_path: Path) -> None:
+        from src.tools.rag import configure_rag
+
+        with pytest.raises(ValueError, match="api_uploads_dir"):
+            configure_rag(
+                {
+                    "vectordb_dir": str(tmp_path / "faiss_index"),
+                    "api_uploads_dir": "../evil_uploads",
+                }
+            )

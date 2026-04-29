@@ -66,6 +66,15 @@ def configure_rag(config: dict) -> None:
                 raise ValueError(
                     f"Path traversal detected in vectordb_dir: {config['vectordb_dir']!r}"
                 )
+    if "api_uploads_dir" in config and config["api_uploads_dir"] is not None:
+        uploads = Path(str(config["api_uploads_dir"]))
+        if not uploads.is_absolute():
+            resolved = (Path.cwd() / uploads).resolve()
+            cwd_resolved = Path.cwd().resolve()
+            if not resolved.is_relative_to(cwd_resolved):
+                raise ValueError(
+                    f"Path traversal detected in api_uploads_dir: {config['api_uploads_dir']!r}"
+                )
     # Atomic reference swap — safe for concurrent readers without a lock
     global _rag_config
     _rag_config = {**_rag_config, **config}
