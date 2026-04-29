@@ -324,6 +324,7 @@ _TOOL_CATEGORIES: dict[str, list[str]] = {
     ],
     "Knowledge Base": [
         "query_knowledge_base",
+        "save_to_knowledge_base",
     ],
 }
 

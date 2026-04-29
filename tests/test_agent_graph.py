@@ -220,6 +220,43 @@ class TestBuildAgentGraph:
         ai_messages = [m for m in messages if isinstance(m, AIMessage) and m.content]
         assert any("All done" in m.content for m in ai_messages)
 
+    def test_tool_output_is_truncated_before_history_storage(self):
+        """Large ToolMessage outputs are capped before they enter history."""
+        tool_call = {"name": "echo_tool", "args": {"text": "ping"}, "id": "call_cap"}
+        ai_with_tools = AIMessage(content="", tool_calls=[tool_call], id="m_cap")
+        final_response = AIMessage(content="Done", id="m_done")
+
+        long_content = "Z" * 50_000
+        mock_tool = MagicMock()
+        mock_tool.name = "echo_tool"
+        mock_tool.invoke.return_value = ToolMessage(
+            content=long_content,
+            tool_call_id="call_cap",
+            name="echo_tool",
+        )
+
+        mock_llm = _make_mock_llm([ai_with_tools, final_response])
+        mock_llm.bind_tools.return_value = mock_llm
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[mock_tool],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="run tool")]})
+
+        messages = result.get("messages", [])
+        tool_messages = [m for m in messages if isinstance(m, ToolMessage)]
+        assert tool_messages, "expected a tool message in history"
+
+        tool_message = tool_messages[0]
+        assert len(tool_message.content) < len(long_content)
+        assert len(tool_message.content) <= 30_250
+        assert "truncated to fit context budget" in tool_message.content
+
     def test_fuzzy_matched_available_tool_returns_guidance(self):
         """Fuzzy-resolving a tool in available_tools also returns guidance, not auto-load.
 

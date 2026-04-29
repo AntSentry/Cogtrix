@@ -31,6 +31,7 @@ from src.orchestration.compression import (
     COMPRESSION_MIN_CHARS,
     _content_len,
     apply_message_compression,
+    truncate_tool_output,
 )
 from src.orchestration.run_config import AgentRunConfig
 from src.orchestration.session_state import SessionState
@@ -48,6 +49,7 @@ from src.tools.resolver import resolve_tool_name as _resolve_tool_name
 DEFAULT_RECURSION_LIMIT = 90
 EMPTY_RESPONSE_MSG = "**Error:** The model returned an empty response. Please try again."
 _PARALLEL_TOOL_WORKERS = 8
+_HISTORY_TOOL_MESSAGE_CAP_CHARS = 30_000
 
 _TOOL_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
 _TOOL_EXECUTOR_LOCK = threading.Lock()
@@ -1756,6 +1758,12 @@ def build_agent_graph(
             if len(_tool_call_history) > _MAX_TOOL_CALL_HISTORY:
                 _tool_call_history.popitem(last=False)
 
+    def _cap_history_tool_content(content: str) -> str:
+        """Cap tool output before it is stored in message history."""
+        if len(content) <= _HISTORY_TOOL_MESSAGE_CAP_CHARS:
+            return content
+        return truncate_tool_output(content, _HISTORY_TOOL_MESSAGE_CAP_CHARS)
+
     def _invoke_one(call: dict, run_config: Any) -> Any:
         """Execute a single tool call already in tool_lookup. Returns ToolMessage."""
         call_key = _tool_call_key(call)
@@ -1848,11 +1856,14 @@ def build_agent_graph(
 
             if isinstance(result, ToolMessage):
                 content = result.content if isinstance(result.content, str) else ""
-                _store_call_result(call, content, key=call_key)
                 if _nudge:
-                    result.content = content + _nudge
+                    content += _nudge
+                content = _cap_history_tool_content(content)
+                _store_call_result(call, content, key=call_key)
+                result.content = content
                 return result
             text = str(result) if result is not None else ""
+            text = _cap_history_tool_content(text)
             _store_call_result(call, text, key=call_key)
             return ToolMessage(
                 content=text,
@@ -1865,7 +1876,7 @@ def build_agent_graph(
             log = get_logger()
             log.warning("Tool %s raised: %s", tool_name, exc, exc_info=True)
             return ToolMessage(
-                content=f"Error executing {tool_name}: {exc}",
+                content=_cap_history_tool_content(f"Error executing {tool_name}: {exc}"),
                 tool_call_id=call["id"],
                 name=tool_name,
             )
