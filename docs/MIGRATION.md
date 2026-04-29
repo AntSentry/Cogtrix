@@ -226,8 +226,8 @@ COGTRIX_DB_URL=postgresql+asyncpg://cogtrix:secret@localhost:5432/cogtrix
 # Data directory (relocates SQLite file and audit log)
 COGTRIX_DATA_DIR=/var/cogtrix
 
-# Redis (optional; enables horizontal scaling)
-# COGTRIX_REDIS_URL=redis://localhost:6379/0
+# Redis is configured via the redis_url key in .cogtrix.yaml, not via an
+# environment variable. There is no COGTRIX_REDIS_URL environment variable.
 
 # Model selection
 COGTRIX_MODEL=openai/gpt-4.1-mini

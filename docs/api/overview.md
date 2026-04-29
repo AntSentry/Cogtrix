@@ -1,13 +1,13 @@
 # Cogtrix API — Overview
 
 API version: v1
-Last updated: 2026-03-27
+Last updated: 2026-04-29
 
 ---
 
 ## What the API is
 
-The Cogtrix API is a FastAPI application that exposes the full Cogtrix agent platform over HTTP and WebSocket. It is the backend for the React web frontend and supports programmatic access via API keys.
+The Cogtrix API is a FastAPI application that exposes the full Cogtrix agent platform over HTTP and WebSocket. It is the backend for the React web frontend and supports programmatic access via JWT bearer tokens.
 
 Two transport layers are used:
 

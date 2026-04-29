@@ -308,6 +308,7 @@ class ModelConfig:
     context_window: Optional[int]
     temperature: Optional[float]
     max_tokens: Optional[int]
+    timeout: int               # per-request LLM timeout in seconds (default 180)
 
 @dataclass
 class Config:

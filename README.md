@@ -362,7 +362,7 @@ Once running, interactive API docs are available at `http://localhost:8000/api/v
 
 ### Authentication
 
-The API uses JWT bearer tokens (`Authorization: Bearer <token>`). The first registered user is automatically granted the `admin` role. API keys (prefix `cgx_live_`) are available for programmatic/CI access and are accepted on the same `Authorization` header.
+The API uses JWT bearer tokens (`Authorization: Bearer <token>`). The first registered user is automatically granted the `admin` role. API keys (prefix `cgx_live_`) can be created and revoked via `/api/v1/auth/api-keys`, but bearer-token authentication with API keys is not yet implemented — JWT tokens are required for all protected requests.
 
 WebSocket connections that cannot set custom headers may pass the token as a `?token=<jwt>` query parameter.
 
