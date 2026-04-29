@@ -1043,6 +1043,12 @@ def run_agent(
         else:
             global _persistent_bound_cache, _persistent_compression_cache, _cached_llm_id
 
+            # Drain finished background compression warm-up jobs BEFORE the
+            # snapshot so their results are included in local_compression_cache.
+            # Must run outside _cache_lock — _drain acquires the same lock
+            # internally and threading.Lock is non-reentrant.
+            _drain_background_compression_jobs()
+
             llm_changed: bool
             with _cache_lock:
                 current_llm_id = (id(config.llm), _llm_generation)
@@ -1057,10 +1063,6 @@ def run_agent(
                 compression_cache_target = _persistent_compression_cache
 
         _mark("cache_setup")
-
-        # Merge any finished background compression jobs from a prior turn
-        # before we snapshot the live cache for this run.
-        _drain_background_compression_jobs()
 
         # ── Compiled-graph cache (CLI mode only) ─────────────────────────────
         # Build a fingerprint from factors that determine whether an existing
