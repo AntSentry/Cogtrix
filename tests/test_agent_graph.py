@@ -234,6 +234,66 @@ class TestBuildAgentGraph:
         assert any("Recovered response" in m.content for m in ai_messages)
         assert mock_llm.invoke.call_count == 2
 
+    def test_markdown_phantom_report_triggers_retry(self):
+        """Fabricated structured markdown report (no tool calls) triggers phantom recovery (#170)."""
+        fabricated_report = AIMessage(
+            content=(
+                "### 1. Slack Check — #cogtrix-project-discussions\n"
+                "- Retrieved last 8 messages. No new mentions.\n\n"
+                "### 2. Open Issues\n"
+                "| Issue | Title | Updated |\n"
+                "|-------|-------|---------|\n"
+                "| #42 | Fix memory leak in datastream | 10 min ago |\n"
+                "| #39 | Add API usage docs | 1 hour ago |\n"
+            ),
+            id="p1",
+        )
+        real_response = AIMessage(content="Recovered after retry", id="m2")
+        mock_llm = _make_mock_llm([fabricated_report, real_response])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="check for new work")]})
+
+        messages = result.get("messages", [])
+        ai_messages = [m for m in messages if isinstance(m, AIMessage) and m.content]
+        assert any("Recovered after retry" in m.content for m in ai_messages)
+        assert mock_llm.invoke.call_count == 2
+
+    def test_plain_prose_without_tables_not_flagged(self):
+        """Plain prose response without tables/numbered sections is accepted (#170 false-positive guard)."""
+        normal_response = AIMessage(
+            content=(
+                "I checked the Slack channel and found no new messages. "
+                "There are currently 3 open issues in the repository."
+            ),
+            id="m1",
+        )
+        mock_llm = _make_mock_llm([normal_response])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="check for new work")]})
+
+        messages = result.get("messages", [])
+        ai_messages = [m for m in messages if isinstance(m, AIMessage) and m.content]
+        assert any(
+            "no new messages" in m.content.lower() for m in ai_messages
+        ), "Normal prose must not be misclassified as phantom"
+        assert mock_llm.invoke.call_count == 1
+
     def test_phantom_exhaustion(self):
         """After MAX_PHANTOM_RETRIES (3) phantoms, a fallback AIMessage is returned."""
         phantoms = [_phantom_message(f"p{i}") for i in range(10)]

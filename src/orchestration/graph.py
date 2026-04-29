@@ -323,6 +323,30 @@ def _looks_like_phantom_tool_markup(message: Any) -> bool:
     return bool(_PHANTOM_JSON_TOOL_RE.search(candidate) and '"arguments"' in candidate)
 
 
+_MARKDOWN_TABLE_ROW_RE = re.compile(r"^\s*\|.+\|.+\|", re.MULTILINE)
+_NUMBERED_SECTION_RE = re.compile(r"^#{1,4}\s+\d+\.", re.MULTILINE)
+
+
+def _looks_like_markdown_phantom_report(message: Any) -> bool:
+    """Return True when the response is a fabricated structured markdown report.
+
+    The "markdown phantom" variant generates a plausible-looking tool-output
+    report (numbered sections, tables) from training-data memory without calling
+    any tools.  Unlike XML/JSON phantoms it contains no markup syntax — just
+    normal prose and tables — so ``_looks_like_phantom_tool_markup`` misses it.
+
+    Detection signal: markdown table rows AND numbered section headers together
+    in a response with no tool calls.  Legitimate responses either have tool_calls
+    before producing structured output, or produce plain prose without tables.
+    """
+    if getattr(message, "tool_calls", None):
+        return False
+    content = getattr(message, "content", "")
+    if not isinstance(content, str) or len(content) < 80:
+        return False
+    return bool(_MARKDOWN_TABLE_ROW_RE.search(content) and _NUMBERED_SECTION_RE.search(content))
+
+
 def _stuck_detection_headline(content: str) -> str:
     """Return the first non-empty line used for stuck-detection heuristics."""
     for line in content.splitlines():
@@ -2524,6 +2548,9 @@ def build_agent_graph(
                 return "process_tools"
 
             if _looks_like_phantom_tool_markup(last):
+                return "handle_phantom"
+
+            if _looks_like_markdown_phantom_report(last):
                 return "handle_phantom"
 
             # Has content but no tool calls — check for intention-without-action.
