@@ -281,6 +281,19 @@ _PHANTOM_JSON_TOOL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CODE_FENCE_RE = re.compile(
+    r"^\s*```(?:[a-zA-Z0-9_+-]+)?\s*\n(?P<body>.*)\n```\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _unwrap_code_fence(content: str) -> str:
+    """Return the body of a fenced code block, or the original content."""
+    match = _CODE_FENCE_RE.match(content)
+    if match:
+        return match.group("body")
+    return content
+
 
 def _looks_like_phantom_tool_markup(message: Any) -> bool:
     """Return True when plain text resembles raw tool-call markup.
@@ -297,14 +310,15 @@ def _looks_like_phantom_tool_markup(message: Any) -> bool:
     content = getattr(message, "content", "")
     if not isinstance(content, str):
         return False
-    if _PHANTOM_TOOL_MARKUP_RE.search(content):
+    candidate = _unwrap_code_fence(content)
+    if _PHANTOM_TOOL_MARKUP_RE.search(candidate):
         return True
     # JSON phantom: require the message to look like raw JSON at the start so
     # prose that merely mentions {"tool": ...} or "arguments" does not trip it.
-    stripped = content.lstrip()
+    stripped = candidate.lstrip()
     if not stripped or stripped[0] not in "[{":
         return False
-    return bool(_PHANTOM_JSON_TOOL_RE.search(content) and '"arguments"' in content)
+    return bool(_PHANTOM_JSON_TOOL_RE.search(candidate) and '"arguments"' in candidate)
 
 
 def _stuck_detection_headline(content: str) -> str:
