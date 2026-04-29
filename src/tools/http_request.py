@@ -359,6 +359,13 @@ def _follow_redirects(
         response.close()
         url = redirect_url
 
+        # RFC 7231 §6.4.4: 303 See Other requires the client to switch to GET
+        # and drop the request body, regardless of the original method.
+        if response.status_code == 303:
+            method = "GET"
+            kwargs.pop("json", None)
+            kwargs.pop("data", None)
+
     response.close()
     raise ValueError(f"Too many redirects (limit: {MAX_REDIRECTS})")
 
