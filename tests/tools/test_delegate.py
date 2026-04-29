@@ -411,6 +411,64 @@ class TestDelegateParallelWithMock:
         assert "Task 2" in result
         assert "Task 3" in result
 
+    @patch("src.tools.delegate._emit_status")
+    def test_parallel_honors_per_task_timeouts(self, mock_emit_status):
+        """Test that each task uses its own timeout instead of the batch timeout."""
+        from src.tools import delegate as delegate_mod
+
+        recorded_timeouts: list[float | None] = []
+
+        class FakeFuture:
+            def __init__(self, value):
+                self._value = value
+
+            def result(self, timeout=None):
+                recorded_timeouts.append(timeout)
+                return self._value
+
+            def cancel(self):
+                return True
+
+        class FakeExecutor:
+            def __init__(self, *args, **kwargs):
+                self._futures = []
+
+            def submit(self, fn, *args, **kwargs):
+                future = FakeFuture(fn(*args, **kwargs))
+                self._futures.append(future)
+                return future
+
+            def shutdown(self, wait=False, cancel_futures=False):
+                return None
+
+        mock_result = DelegateResult(
+            success=True,
+            response="ok",
+            format_valid=True,
+            parsed_json=None,
+            model_used="test-model",
+            provider="ollama",
+            duration_seconds=0,
+            error=None,
+        )
+
+        with (
+            patch.object(delegate_mod, "ThreadPoolExecutor", FakeExecutor),
+            patch.object(delegate_mod, "_execute_single_task", return_value=mock_result),
+            patch.object(delegate_mod.time, "time", return_value=1000.0),
+        ):
+            result = delegate_parallel(
+                tasks=[
+                    {"task": "Task 1", "timeout": 10},
+                    {"task": "Task 2", "timeout": 25},
+                ],
+                timeout=120,
+            )
+
+        assert recorded_timeouts == [10, 25]
+        assert "Parallel Delegation:** 2 tasks" in result
+        mock_emit_status.assert_called()
+
     def test_parallel_empty_tasks(self):
         """Test parallel with empty task list."""
         result = delegate_parallel(tasks=[])

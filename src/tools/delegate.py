@@ -382,7 +382,7 @@ class DelegateParallelInput(BaseModel):
             "List of tasks to run in parallel. Each task is a dict with: "
             "'task' (required), 'context', 'use_tools' (default True), "
             "'response_format', 'json_schema', 'provider', 'model', "
-            "'temperature'"
+            "'temperature', 'timeout'"
         )
     )
     timeout: int = Field(
@@ -1116,6 +1116,15 @@ def delegate_parallel(
         )
         return (index, result)
 
+    def _resolve_task_timeout(task_def: dict[str, Any]) -> int:
+        """Resolve a per-task timeout and clamp it to the supported range."""
+        raw_timeout = task_def.get("timeout", timeout)
+        try:
+            task_timeout = int(raw_timeout)
+        except (TypeError, ValueError):
+            task_timeout = timeout
+        return max(10, min(600, task_timeout))
+
     # Execute all tasks in parallel — use explicit executor management so that
     # a timeout does not block in executor.__exit__(wait=True).
     executor = ThreadPoolExecutor(max_workers=min(len(tasks), 10))
@@ -1129,6 +1138,7 @@ def delegate_parallel(
         # timeout entries are associated with the correct task.
         for i, future in enumerate(futures):
             try:
+                task_timeout = _resolve_task_timeout(tasks[i])
                 remaining = timeout - (time.time() - start_time)
                 if remaining <= 0:
                     future.cancel()
@@ -1148,7 +1158,7 @@ def delegate_parallel(
                         )
                     )
                 else:
-                    results.append(future.result(timeout=remaining))
+                    results.append(future.result(timeout=min(remaining, task_timeout)))
             except FuturesTimeoutError:
                 future.cancel()
                 results.append(
