@@ -2,7 +2,9 @@
 
 All endpoints (except /api/v1/health, /api/v1/health/ready, and the auth
 registration/login endpoints) require a valid bearer token in the
-``Authorization: Bearer <jwt>`` header.
+``Authorization: Bearer <jwt>`` header. API keys with the ``cgx_live_``
+prefix are also accepted on the same bearer channel and are validated via
+``validate_api_key()``.
 
 WebSocket endpoints accept the token either in the Authorization header or
 as the ``token`` query parameter (browsers cannot set custom WS headers).
@@ -191,6 +193,9 @@ async def get_current_user(
     1. ``Authorization: Bearer <jwt>`` header (preferred).
     2. ``?token=<jwt>`` query parameter (WebSocket fallback).
 
+    API keys with the ``cgx_live_`` prefix are validated through the API key
+    repository path before JWT decoding.
+
     Falls back to OIDC validation when a validator is configured and the local
     JWT check raises UNAUTHORIZED (invalid token).  TOKEN_EXPIRED is never
     retried via OIDC — it propagates immediately so the frontend can refresh.
@@ -210,6 +215,11 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},
         )
+
+    if raw_token.startswith("cgx_live_"):
+        current = await validate_api_key(raw_token, db)
+        await _reject_inactive_user(current.user_id, db)
+        return current
 
     try:
         claims = _decode_jwt(raw_token)
