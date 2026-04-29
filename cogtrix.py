@@ -1029,6 +1029,8 @@ def _classify_query_complexity(text: str) -> str:
 
     Heuristic:
     - Any complex marker → complex
+    - Prompts that already look like code/reasoning or non-simple task work
+      → complex
     - Word count > 80 → complex (long query likely needs deep reasoning)
     - First word is a simple keyword AND word count <= 30 → simple
     - Otherwise → complex (conservative default)
@@ -1036,6 +1038,14 @@ def _classify_query_complexity(text: str) -> str:
     words = text.lower().split()
     if not words:
         return "simple"
+
+    # Cross-validate against the other prompt classifiers so this router does
+    # not contradict established code / reasoning / task-complexity signals.
+    if classify_memory_mode(text) != "conversation":
+        return "complex"
+    if classify_task_complexity(text) != TaskComplexity.SIMPLE:
+        return "complex"
+
     if any(w in _COMPLEX_QUERY_MARKERS for w in words):
         return "complex"
     if len(words) > 80:
