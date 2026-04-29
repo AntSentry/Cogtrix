@@ -599,10 +599,18 @@ def apply_tool_preset(
     """
     preset = TOOL_PRESETS.get(mode, set())
 
+    # LazyToolProxy instances must be resolved before entering the active dict
+    # because bind_tools() (called immediately after) cannot handle unresolved
+    # proxies. request_tools normally calls _resolve() when loading on demand,
+    # but pinned tools in TOOL_PRESETS skip that path entirely (#274).
+    from src.registry import LazyToolProxy
+
     active: dict[str, Any] = {}
     available: dict[str, Any] = {}
     for name, tool in registry.tools.items():
         if name in preset:
+            if isinstance(tool, LazyToolProxy):
+                tool = tool._resolve()
             active[name] = tool
         else:
             available[name] = tool
