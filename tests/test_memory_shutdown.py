@@ -1,0 +1,78 @@
+"""Regression tests for graceful memory shutdown handling."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from src.memory.context import MemoryContext
+from src.memory.manager import BaseMemoryManager
+
+
+class _DummyMemoryManager(BaseMemoryManager):
+    @property
+    def mode_name(self) -> str:
+        return "dummy"
+
+    def prepare_context(self, user_input: str) -> MemoryContext:  # noqa: ARG002
+        return MemoryContext()
+
+    def update(
+        self,
+        user_input: str,  # noqa: ARG002
+        ai_response: str,  # noqa: ARG002
+        agent_messages: list[object] | None = None,  # noqa: ARG002
+    ) -> None:
+        return None
+
+
+def _make_manager() -> _DummyMemoryManager:
+    return _DummyMemoryManager(
+        store=SimpleNamespace(base_path=None),
+        session_id="session-1",
+    )
+
+
+def test_shutdown_calls_save_when_background_is_idle():
+    manager = _make_manager()
+    manager.save = MagicMock()
+
+    manager.shutdown()
+
+    manager.save.assert_called_once_with()
+    assert manager._bg_future is None
+
+
+def test_shutdown_suppresses_keyboard_interrupt_from_save():
+    manager = _make_manager()
+    manager.save = MagicMock(side_effect=KeyboardInterrupt)
+
+    manager.shutdown()
+
+    manager.save.assert_called_once_with()
+    assert manager._bg_future is None
+
+
+def test_shutdown_suppresses_system_exit_from_save():
+    manager = _make_manager()
+    manager.save = MagicMock(side_effect=SystemExit)
+
+    manager.shutdown()
+
+    manager.save.assert_called_once_with()
+    assert manager._bg_future is None
+
+
+def test_shutdown_skips_save_when_background_job_is_still_running():
+    manager = _make_manager()
+    manager.save = MagicMock()
+    bg_future = MagicMock()
+    bg_future.running.return_value = True
+    bg_future.done.return_value = False
+    manager._bg_future = bg_future
+
+    manager.shutdown()
+
+    manager.save.assert_not_called()
+    bg_future.cancel.assert_called_once_with()
+    assert manager._bg_future is None
