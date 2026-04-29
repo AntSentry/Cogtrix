@@ -111,14 +111,30 @@ class SessionVectorStore:
     # Recall
     # ------------------------------------------------------------------
 
-    def recall(self, query: str, k: int = 3) -> list[str]:
-        """Return top-k relevant past exchanges for *query*."""
+    def recall(
+        self,
+        query: str,
+        k: int = 3,
+        score_threshold: float | None = None,
+    ) -> list[str]:
+        """Return top-k relevant past exchanges for *query*.
+
+        When *score_threshold* is provided (0–1, higher = stricter), only
+        exchanges that meet the minimum cosine-like similarity are returned.
+        This prevents unrelated past exchanges from bleeding into the context
+        when FAISS finds no genuinely similar matches (#277).
+        """
         with self._lock:
             if not self._ready or self._vectorstore is None:
                 return []
 
             try:
-                results = self._vectorstore.similarity_search(query, k=k)
+                if score_threshold is not None and score_threshold > 0.0:
+                    # Use L2 distance and convert: similarity = 1 / (1 + dist)
+                    scored = self._vectorstore.similarity_search_with_score(query, k=k)
+                    results = [doc for doc, dist in scored if 1.0 / (1.0 + dist) >= score_threshold]
+                else:
+                    results = self._vectorstore.similarity_search(query, k=k)
                 return [doc.page_content for doc in results]
             except Exception as exc:
                 log.warning("Vector recall: search failed: %s", exc)

@@ -724,7 +724,10 @@ class BaseMemoryManager(ABC):
             and len(user_input.split()) >= 3
         ):
             recall_k = self.config.get("vector_recall_k", 3)
-            recalled = self._vector_store.recall(user_input, k=recall_k)
+            recall_threshold = self.config.get("vector_recall_threshold", 0.25)
+            recalled = self._vector_store.recall(
+                user_input, k=recall_k, score_threshold=recall_threshold
+            )
             if recalled:
                 joined = "\n---\n".join(recalled)
                 parts.append(f"Related past exchanges:\n{joined}")
