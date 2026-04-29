@@ -719,6 +719,7 @@ def run_agent(
     decision_accountability_enabled: bool = False,
     decision_accountability_report_uncertainty: bool = True,
     decision_accountability_min_confidence: float = 7.0,
+    task_complexity: TaskComplexity | None = None,
     task_ownership_classifier_enabled: bool = True,
     task_ownership_classifier_llm_fallback: bool = False,
     task_ownership_ambiguous_action: str = "ask",
@@ -791,7 +792,7 @@ def run_agent(
     _compression_min_chars = config.compression_min_chars
 
     if recursion_limit is None:
-        _complexity = classify_task_complexity(user_input)
+        _complexity = task_complexity or classify_task_complexity(user_input)
         if _complexity == TaskComplexity.COMPLEX_ACTION:
             recursion_limit = 300  # ~150 tool-call cycles for builds/installs
             get_logger().info(

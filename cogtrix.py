@@ -7170,6 +7170,7 @@ def main():
                         git_native=_git_native,
                         tool_context_limit_pct=config.tool_context_limit_pct,
                         tier_cache_enabled=config.tier_cache_enabled,
+                        task_complexity=_task_complexity_i,
                         tools_ready=_MCP_TOOLS_READY_EVENT,
                         checkpoint_store=_session.checkpoint_store,
                         decision_accountability_enabled=config.decision_accountability_enabled,

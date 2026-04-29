@@ -1263,3 +1263,23 @@ class TestCliToolIntensiveThinkDelegation:
         assert (
             src.count("_maybe_skip_force_deep_think_for_tool_intensive_task(") >= 2
         ), "Both CLI paths must use the shared helper so tool-intensive think prompts can still delegate (BUG-213)"
+
+
+# ===========================================================================
+# BUG-214 — interactive CLI task complexity is passed through to run_agent
+# ===========================================================================
+
+
+class TestTaskComplexityWiring:
+    """Interactive CLI must forward precomputed task complexity into run_agent()."""
+
+    def test_interactive_cli_forwards_task_complexity(self):
+        """cogtrix.main() must pass the interactive complexity into run_agent()."""
+        import inspect
+
+        import cogtrix as _mod
+
+        src = inspect.getsource(_mod.main)
+        assert (
+            "task_complexity=_task_complexity_i" in src
+        ), "Interactive CLI must forward task complexity to run_agent() (BUG-214)"

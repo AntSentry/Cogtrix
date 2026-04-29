@@ -29,7 +29,7 @@ from src.orchestration.compression import (
     compress_tool_message,
 )
 from src.orchestration.graph import _correct_tool_args
-from src.orchestration.intent import OwnershipMode, OwnershipResult
+from src.orchestration.intent import OwnershipMode, OwnershipResult, TaskComplexity
 from src.orchestration.run_config import AgentRunConfig
 
 # ---------------------------------------------------------------------------
@@ -501,6 +501,34 @@ class TestRunAgent:
             )
             assert second == "Second turn"
             assert config.system_prompt == "You are helpful."
+
+    def test_task_complexity_override_skips_reclassification(self):
+        """run_agent() must reuse provided task_complexity instead of reclassifying."""
+        mock_llm = _make_mock_llm([AIMessage(content="Override respected", id="m3")])
+        config = AgentRunConfig(
+            llm=mock_llm,
+            system_prompt="You are helpful.",
+            available_tools={},
+            active_tools_list=[],
+            context_compression=False,
+            max_context_tokens=4096,
+        )
+
+        with (
+            patch("src.orchestration.runner.classify_task_complexity") as classify_mock,
+            patch("cogtrix._spinner"),
+        ):
+            result = run_agent(
+                user_input="Please classify this once.",
+                history_messages=[],
+                registry=_make_registry(),
+                approvals=set(),
+                config=config,
+                task_complexity=TaskComplexity.COMPLEX_RESEARCH,
+            )
+
+        assert result == "Override respected"
+        classify_mock.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
