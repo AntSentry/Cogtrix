@@ -850,14 +850,6 @@ class MCPManager:
                 log.debug("MCP: error cancelling heartbeat task: %s", exc)
         self._heartbeat_task = None
 
-        for name, conn in list(self._connections.items()):
-            try:
-                self._run(conn.close(), timeout=10)
-            except Exception as exc:
-                log.warning("MCP: error closing connection '%s': %s", name, exc)
-        self._connections.clear()
-        self._tool_server_map.clear()
-
         if self._loop is not None and not self._loop.is_closed():
             # Cancel all pending tasks before stopping so that background
             # coroutines like the MCP SSE post_writer do not attempt network
@@ -902,6 +894,17 @@ class MCPManager:
                 future.result(timeout=5)
             except Exception as exc:
                 log.debug("MCP: error cancelling pending tasks during shutdown: %s", exc)
+
+            # Close connections AFTER background tasks are cancelled/awaited so
+            # the SSE post_writer task does not write to an already-closed connection.
+            for name, conn in list(self._connections.items()):
+                try:
+                    self._run(conn.close(), timeout=10)
+                except Exception as exc:
+                    log.warning("MCP: error closing connection '%s': %s", name, exc)
+            self._connections.clear()
+            self._tool_server_map.clear()
+
             self._loop.call_soon_threadsafe(self._loop.stop)
 
         if self._thread is not None:
