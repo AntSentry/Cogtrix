@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, _patch, patch  # type: ignore[attr-defined]
 
 import pytest
 
@@ -135,7 +135,7 @@ class TestFetchLDAPUsersImportError:
 # ---------------------------------------------------------------------------
 
 
-def _patch_fetch(entries: list[dict]) -> MagicMock:
+def _patch_fetch(entries: list[dict]) -> _patch[AsyncMock]:
     """Return a patch context manager that replaces asyncio.to_thread with
     a coroutine that immediately returns *entries*.
 

@@ -153,6 +153,7 @@ class TestProvisionUserNewUser:
                 assertion = _make_assertion(email="tokentest@example.com", username="tokentest")
 
                 user, token = await _provision_user(session, assertion, config)
+                assert user.email == "tokentest@example.com"
                 assert isinstance(token, str)
                 assert len(token) > 0
 

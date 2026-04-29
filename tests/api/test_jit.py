@@ -127,7 +127,7 @@ class TestProvisionJITUserNew:
                 await session.commit()
 
                 config = JITConfig(enabled=True, org_id=org_id)
-                user, _token = await provision_jit_user(
+                user, token = await provision_jit_user(
                     email="sanitise@example.com",
                     username="sanitise@example.com",
                     config=config,
@@ -136,6 +136,7 @@ class TestProvisionJITUserNew:
 
                 # Username must not contain the @ domain part.
                 assert "@" not in user.username
+                assert isinstance(token, str) and token != ""
 
         asyncio.run(_run())
 

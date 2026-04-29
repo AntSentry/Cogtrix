@@ -12,6 +12,7 @@ import uuid
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.api.db.models import User
 from src.api.jit.config import JITConfig
 
 log = logging.getLogger("cogtrix.api.jit")
@@ -31,7 +32,7 @@ async def provision_jit_user(
     username: str,
     config: JITConfig,
     db: AsyncSession,
-) -> tuple[object, str]:
+) -> tuple[User, str]:
     """Find or create a Cogtrix user from a JIT identity.
 
     Enforces all policies from *config*:
