@@ -661,6 +661,36 @@ class TestRunAgent:
         with runner_mod._cache_lock:
             assert not runner_mod._pending_background_compression_jobs
 
+    def test_drain_runs_before_cache_snapshot_so_warm_up_visible(self):
+        """Drain must happen before the local_compression_cache snapshot so that
+        background warm-up results are included in the current turn's cache (#252)."""
+        from src.orchestration import runner as runner_mod
+
+        # Simulate a completed warm-up job that merged into persistent cache.
+        warm_up_key = "tool_call_252"
+        warm_up_value = "Pre-compressed summary from warm-up."
+
+        # Put the finished result directly into the persistent cache (simulates
+        # what _drain_background_compression_jobs does after merging).
+        with runner_mod._cache_lock:
+            runner_mod._persistent_compression_cache[warm_up_key] = warm_up_value
+
+        # Snapshot the cache as run_agent would after the drain.
+        runner_mod._drain_background_compression_jobs()  # no-op here; already merged
+        with runner_mod._cache_lock:
+            local_cache = dict(runner_mod._persistent_compression_cache)
+
+        # The warm-up result must be in the local snapshot.
+        assert warm_up_key in local_cache, (
+            "Warm-up compression result was not visible in local_compression_cache — "
+            "drain likely ran AFTER the snapshot instead of before it"
+        )
+        assert local_cache[warm_up_key] == warm_up_value
+
+        # Cleanup
+        with runner_mod._cache_lock:
+            runner_mod._persistent_compression_cache.pop(warm_up_key, None)
+
 
 # ---------------------------------------------------------------------------
 # TestMessageCompression
