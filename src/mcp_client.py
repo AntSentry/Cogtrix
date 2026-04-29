@@ -12,7 +12,7 @@ import asyncio
 import re
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from src.logging_config import get_logger
 
@@ -87,6 +87,33 @@ _PROTECTED_BRANCH_NAMES: frozenset[str] = frozenset({"next", "main"})
 _PROTECTED_BRANCH_TOOL_NAMES: frozenset[str] = frozenset({"create_or_update_file", "push_files"})
 
 
+def _resolve_ref(ref: str, root_schema: dict[str, Any]) -> type:
+    """Resolve a JSON Schema local $ref pointer to a Python type.
+
+    Only ``#/...`` pointers are supported.  External refs (``http://...``,
+    relative paths) fall back to ``str`` with a warning.
+    """
+    if not ref.startswith("#/"):
+        get_logger().warning("MCP: unsupported external $ref %r — falling back to str", ref)
+        return str
+    parts = ref[2:].split("/")
+    node: Any = root_schema
+    for part in parts:
+        part = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, dict) or part not in node:
+            return str
+        node = node[part]
+    if not isinstance(node, dict):
+        return str
+    if "const" in node:
+        return Literal[node["const"]]  # type: ignore[return-value]
+    raw_type = node.get("type", "string")
+    if isinstance(raw_type, list):
+        non_null = [t for t in raw_type if t != "null"]
+        return _JSON_SCHEMA_TYPE_MAP.get(non_null[0] if non_null else "string", str)
+    return _JSON_SCHEMA_TYPE_MAP.get(raw_type, str)
+
+
 def json_schema_to_pydantic(name: str, schema: dict[str, Any]) -> type:
     """
     Convert a JSON Schema dict to a Pydantic BaseModel class.
@@ -138,10 +165,10 @@ def json_schema_to_pydantic(name: str, schema: dict[str, Any]) -> type:
             # enum values — all values as str (Pydantic Literal is impractical for
             # dynamic schema construction; str covers the common case)
             python_type = str
-        elif "$ref" in prop_schema or "const" in prop_schema:
-            # $ref requires schema resolution; const is a single fixed value — both
-            # fall back to str for simplicity since we can't resolve $ref at runtime
-            python_type = str
+        elif "$ref" in prop_schema:
+            python_type = _resolve_ref(prop_schema["$ref"], schema)
+        elif "const" in prop_schema:
+            python_type = Literal[prop_schema["const"]]  # type: ignore[assignment]
         else:
             python_type = _JSON_SCHEMA_TYPE_MAP.get(raw_type)
             if python_type is None:

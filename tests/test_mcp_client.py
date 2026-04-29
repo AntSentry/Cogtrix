@@ -302,6 +302,89 @@ class TestJsonSchemaToPydantic:
         model = json_schema_to_pydantic("anyof_empty", schema)
         assert model.model_fields["x"].annotation is str
 
+    # ── $ref resolution ────────────────────────────────────────────────────────
+
+    def test_ref_resolves_defs_integer_type(self):
+        schema = {
+            "type": "object",
+            "properties": {"count": {"$ref": "#/$defs/Count"}},
+            "required": ["count"],
+            "$defs": {"Count": {"type": "integer"}},
+        }
+        model = json_schema_to_pydantic("reftool", schema)
+        assert model.model_fields["count"].annotation is int
+
+    def test_ref_resolves_definitions_string_type(self):
+        schema = {
+            "type": "object",
+            "properties": {"label": {"$ref": "#/definitions/Label"}},
+            "required": ["label"],
+            "definitions": {"Label": {"type": "string"}},
+        }
+        model = json_schema_to_pydantic("reftool2", schema)
+        assert model.model_fields["label"].annotation is str
+
+    def test_ref_unresolvable_falls_back_to_str(self):
+        schema = {
+            "type": "object",
+            "properties": {"x": {"$ref": "#/$defs/Missing"}},
+            "required": ["x"],
+            "$defs": {},
+        }
+        model = json_schema_to_pydantic("reftool3", schema)
+        assert model.model_fields["x"].annotation is str
+
+    def test_ref_external_falls_back_to_str(self):
+        schema = {
+            "type": "object",
+            "properties": {"x": {"$ref": "https://example.com/schema.json#/Foo"}},
+            "required": ["x"],
+        }
+        model = json_schema_to_pydantic("reftool4", schema)
+        assert model.model_fields["x"].annotation is str
+
+    def test_ref_resolves_nested_const_to_literal(self):
+        import typing
+
+        schema = {
+            "type": "object",
+            "properties": {"mode": {"$ref": "#/$defs/Mode"}},
+            "required": ["mode"],
+            "$defs": {"Mode": {"const": "strict"}},
+        }
+        model = json_schema_to_pydantic("reftool5", schema)
+        annotation = model.model_fields["mode"].annotation
+        assert typing.get_origin(annotation) is typing.Literal
+        assert typing.get_args(annotation) == ("strict",)
+
+    # ── const → Literal ────────────────────────────────────────────────────────
+
+    def test_const_string_becomes_literal(self):
+        import typing
+
+        schema = {
+            "type": "object",
+            "properties": {"version": {"const": "v1"}},
+            "required": ["version"],
+        }
+        model = json_schema_to_pydantic("consttool", schema)
+        annotation = model.model_fields["version"].annotation
+        assert typing.get_origin(annotation) is typing.Literal
+        assert typing.get_args(annotation) == ("v1",)
+
+    def test_const_integer_becomes_literal(self):
+        import typing
+
+        schema = {
+            "type": "object",
+            "properties": {"api_version": {"const": 2}},
+            "required": ["api_version"],
+        }
+        model = json_schema_to_pydantic("consttool2", schema)
+        annotation = model.model_fields["api_version"].annotation
+        assert typing.get_origin(annotation) is typing.Literal
+        assert typing.get_args(annotation) == (2,)
+
 
 # ── _result_to_str ─────────────────────────────────────────────────────────────
 
