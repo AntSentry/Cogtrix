@@ -264,3 +264,109 @@ class TestSAMLProvider:
         assert _first_attr({"k": ["a", "b"]}, "k") == "a"
         assert _first_attr({"k": []}, "k") == ""
         assert _first_attr({}, "missing") == ""
+
+
+# ---------------------------------------------------------------------------
+# Routes — HTTP-level integration tests (#229)
+# Covers the three route handlers with SAML configured and provider mocked.
+# ---------------------------------------------------------------------------
+
+
+class TestSAMLRoutesConfigured:
+    """HTTP integration tests for SAML routes with a configured SP."""
+
+    @pytest.fixture()
+    def configured_client(self, saml_client):
+        """saml_client with SAML configured."""
+        configure_saml(_make_config())
+        return saml_client
+
+    # ── metadata ──────────────────────────────────────────────────────────
+
+    def test_metadata_returns_xml_when_configured(self, configured_client):
+        """GET /metadata with a working provider returns 200 + XML."""
+        from unittest.mock import patch
+
+        with patch("src.api.saml.provider.get_metadata_xml", return_value="<md:EntityDescriptor/>"):
+            r = configured_client.get("/api/v1/saml/metadata")
+        assert r.status_code == 200
+        assert "EntityDescriptor" in r.text
+        assert r.headers["content-type"].startswith("application/xml")
+
+    def test_metadata_503_when_saml_not_installed(self, configured_client):
+        """GET /metadata raises 503 SAML_NOT_INSTALLED when import fails."""
+        from unittest.mock import patch
+
+        with patch("src.api.saml.provider.get_metadata_xml", side_effect=ImportError("no saml")):
+            r = configured_client.get("/api/v1/saml/metadata")
+        assert r.status_code == 503
+        assert r.json()["error"]["code"] == "SAML_NOT_INSTALLED"
+
+    def test_metadata_500_on_value_error(self, configured_client):
+        """GET /metadata returns 500 when metadata generation raises ValueError."""
+        from unittest.mock import patch
+
+        with patch(
+            "src.api.saml.provider.get_metadata_xml",
+            side_effect=ValueError("bad config"),
+        ):
+            r = configured_client.get("/api/v1/saml/metadata")
+        assert r.status_code == 500
+        assert r.json()["error"]["code"] == "SAML_METADATA_ERROR"
+
+    # ── sso ───────────────────────────────────────────────────────────────
+
+    def test_sso_redirects_to_idp(self, configured_client):
+        """GET /sso with working provider returns 302 redirect to IdP."""
+        from unittest.mock import patch
+
+        with patch(
+            "src.api.saml.provider.get_sso_redirect_url",
+            return_value="https://idp.example.com/sso?SAMLRequest=abc123",
+        ):
+            r = configured_client.get("/api/v1/saml/sso", follow_redirects=False)
+        assert r.status_code == 302
+        assert "idp.example.com" in r.headers["location"]
+
+    def test_sso_503_when_saml_not_installed(self, configured_client):
+        """GET /sso raises 503 SAML_NOT_INSTALLED when import fails."""
+        from unittest.mock import patch
+
+        with patch(
+            "src.api.saml.provider.get_sso_redirect_url", side_effect=ImportError("no saml")
+        ):
+            r = configured_client.get("/api/v1/saml/sso")
+        assert r.status_code == 503
+        assert r.json()["error"]["code"] == "SAML_NOT_INSTALLED"
+
+    # ── acs ───────────────────────────────────────────────────────────────
+
+    def test_acs_422_missing_saml_response(self, configured_client):
+        """POST /acs without SAMLResponse body field returns 422."""
+        r = configured_client.post("/api/v1/saml/acs", data={})
+        assert r.status_code == 422
+
+    def test_acs_401_on_invalid_saml_response(self, configured_client):
+        """POST /acs with a bad SAMLResponse returns 401 SAML_INVALID_RESPONSE."""
+        from unittest.mock import patch
+
+        with patch(
+            "src.api.saml.provider.process_saml_response",
+            side_effect=ValueError("signature invalid"),
+        ):
+            r = configured_client.post("/api/v1/saml/acs", data={"SAMLResponse": "bm90dmFsaWQ="})
+        assert r.status_code == 401
+        assert r.json()["error"]["code"] == "SAML_INVALID_RESPONSE"
+
+    def test_acs_503_when_saml_not_installed(self, configured_client):
+        """POST /acs raises 503 SAML_NOT_INSTALLED when python3-saml absent."""
+        import sys
+        from unittest.mock import patch
+
+        # The ACS handler does `from src.api.saml.provider import process_saml_response`
+        # inside the function body; we must hide the provider module so that import
+        # raises ImportError (as it would when python3-saml is not installed).
+        with patch.dict(sys.modules, {"src.api.saml.provider": None}):
+            r = configured_client.post("/api/v1/saml/acs", data={"SAMLResponse": "bm90dmFsaWQ="})
+        assert r.status_code == 503
+        assert r.json()["error"]["code"] == "SAML_NOT_INSTALLED"
