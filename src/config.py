@@ -84,13 +84,19 @@ def _safe_int(value: Any, field_name: str, default: int | None = None) -> int | 
 
 def _safe_float(value: Any, field_name: str, default: float | None = None) -> float | None:
     """Safely coerce a config value to float, logging a warning on failure."""
+    import math
+
     if isinstance(value, bool):
         _log.warning(
             "Invalid float for %s: %r (bool is not a valid float), skipping", field_name, value
         )
         return default
     try:
-        return float(value)
+        result = float(value)
+        if math.isnan(result) or math.isinf(result):
+            _log.warning("Invalid float for %s: %r is NaN or Inf, skipping", field_name, result)
+            return default
+        return result
     except (ValueError, TypeError):
         if default is not None:
             _log.warning("Invalid float for %s: %r, using default %g", field_name, value, default)

@@ -301,11 +301,14 @@ def _ensure_str_list(value: Any) -> list[str]:
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
-    """Coerce *value* to float, returning *default* on failure."""
-    if isinstance(value, (int, float)):
-        return float(value)
+    """Coerce *value* to float, returning *default* on failure or NaN/Inf."""
+    import math
+
     try:
-        return float(value)
+        result = float(value)
+        if math.isnan(result) or math.isinf(result):
+            return default
+        return result
     except (TypeError, ValueError):
         return default
 
