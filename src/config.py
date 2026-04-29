@@ -1740,15 +1740,16 @@ def _apply_env_vars(config: Config) -> None:
         tg["bot_token"] = tg_token
 
     # Allowed write paths
+    # Comma-separated to match the file_ops.py runtime enforcement parser.
     if env_val := os.getenv("COGTRIX_ALLOWED_WRITE_PATHS"):
-        config.allowed_write_paths = [p.strip() for p in env_val.split(":") if p.strip()]
+        config.allowed_write_paths = [p.strip() for p in env_val.split(",") if p.strip()]
 
     # Allowed read paths
     if env_val := os.getenv("COGTRIX_ALLOWED_READ_PATHS"):
-        config.allowed_read_paths = [p.strip() for p in env_val.split(":") if p.strip()]
+        config.allowed_read_paths = [p.strip() for p in env_val.split(",") if p.strip()]
     # Plugin tool directories
     if env_val := os.getenv("COGTRIX_TOOL_DIRS"):
-        config.tool_dirs = [p.strip() for p in env_val.split(":") if p.strip()]
+        config.tool_dirs = [p.strip() for p in env_val.split(",") if p.strip()]
 
 
 def _apply_cli_args(config: Config, args) -> None:

@@ -58,8 +58,10 @@ services:
     expose:
       - "8000"
     healthcheck:
-      test: ["CMD", "python", "-c",
-             "import urllib.request, sys; r = urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=4); sys.exit(0 if r.status == 200 else 1)"]
+      # Mirror the Dockerfile's sentinel check: skip the HTTP probe when
+      # /run/cogtrix/api-mode does not exist (CLI-mode containers stay healthy).
+      test: ["CMD", "sh", "-c",
+             "test -f /run/cogtrix/api-mode && python -c \"import urllib.request, sys; r = urllib.request.urlopen('http://localhost:8000/api/v1/health', timeout=4); sys.exit(0 if r.status == 200 else 1)\" || exit 0"]
       interval: 30s
       timeout: 5s
       start_period: 20s

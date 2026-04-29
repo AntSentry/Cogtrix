@@ -24,12 +24,14 @@ if [ "${1}" = "api" ] || [ "${1}" = "--api" ]; then
     shift
 
     # Run Alembic migrations before starting the server.
-    # A non-zero exit here is treated as a warning so an already-migrated DB
-    # (which returns exit 0) doesn't block startup, and partial failures are
-    # surfaced on stderr for visibility.
-    if ! alembic upgrade head 2>&1; then
-        echo "Warning: Alembic migration step returned non-zero (tables may already exist)" >&2
-    fi
+    # alembic upgrade head returns 0 for both "applied migrations" and
+    # "already up to date" — no special-casing needed. Any non-zero exit
+    # (locked table, schema conflict, missing revision) is a genuine failure;
+    # let it propagate so the container exits rather than starting against a
+    # broken schema.
+    echo "Running database migrations..."
+    alembic upgrade head
+    echo "Migrations complete."
 
     # Mark API mode so the HEALTHCHECK can skip the HTTP probe in CLI mode
     # (BUG-236). The sentinel is created before exec so it persists across the

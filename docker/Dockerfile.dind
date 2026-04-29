@@ -90,7 +90,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     COGTRIX_DATA_DIR="/data" \
-    COGTRIX_ALLOWED_WRITE_PATHS="/tmp:/data/output"
+    COGTRIX_ALLOWED_WRITE_PATHS="/tmp,/data/output,/data/log"
 
 # Virtual environment from builder — --link enables independent layer caching.
 # Root-owned so /app/.venv is read-only for the cogtrix runtime user.
