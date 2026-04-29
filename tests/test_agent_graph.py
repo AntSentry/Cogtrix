@@ -19,6 +19,7 @@ import concurrent.futures
 import threading
 import time
 from collections import OrderedDict
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -533,6 +534,41 @@ class TestRunAgent:
 
         assert result == "Override respected"
         classify_mock.assert_not_called()
+
+    def test_simple_tasks_preload_common_tools(self):
+        """Simple tasks should skip the request_tools bootstrap for common tools."""
+        from src.orchestration.runner import _auto_load_simple_tools
+
+        available_tools = {}
+        for name in (
+            "calculate",
+            "search_web",
+            "read_file",
+            "get_current_datetime",
+            "other_tool",
+        ):
+            available_tools[name] = SimpleNamespace(name=name)
+
+        config = AgentRunConfig(
+            llm=_make_mock_llm([AIMessage(content="Simple", id="m3a")]),
+            system_prompt="You are helpful.",
+            available_tools=available_tools,
+            active_tools_list=[],
+            context_compression=False,
+            max_context_tokens=4096,
+        )
+
+        _auto_load_simple_tools(config)
+
+        assert [tool.name for tool in config.active_tools_list] == [
+            "calculate",
+            "search_web",
+            "read_file",
+            "get_current_datetime",
+        ]
+        assert "other_tool" in config.available_tools
+        for name in ("calculate", "search_web", "read_file", "get_current_datetime"):
+            assert name not in config.available_tools
 
     def test_turn_start_compression_runs_in_background(self):
         """run_agent() must not block the first token on turn-start compression."""

@@ -610,6 +610,7 @@ def create_request_tools_tool(
     protected_names: set[str] | None = None,
     tool_index: Any = None,
     denials: frozenset[str] | set[str] | None = None,
+    compact_catalog_threshold: int = 10,
 ) -> Any:
     """
     Create the ``request_tools`` meta-tool.
@@ -638,15 +639,27 @@ def create_request_tools_tool(
     _active: set[str] = active_names or set()
 
     # ── Catalog text: tools available to add ──
-    add_lines = []
-    for name in sorted(available_tools):
-        desc = catalog.get(name, "")
-        add_lines.append(f"  - {name}: {desc}")
-    add_catalog = "\n".join(add_lines) if add_lines else "  (none)"
+    active_non_request_count = len(_active - _protected - {"request_tools"})
+    compact_mode = active_non_request_count >= compact_catalog_threshold
+    if compact_mode:
+        add_catalog = (
+            f"  ({len(available_tools)} tool(s) available on demand. "
+            "Use add=[...] to load specific tools you need.)"
+        )
+    else:
+        add_lines = []
+        for name in sorted(available_tools):
+            desc = catalog.get(name, "")
+            add_lines.append(f"  - {name}: {desc}")
+        add_catalog = "\n".join(add_lines) if add_lines else "  (none)"
 
     # ── Releasable list: active tools that are NOT protected ──
     releasable = sorted(_active - _protected - {"request_tools"})
-    if releasable:
+    if compact_mode:
+        remove_catalog = (
+            f"  ({len(releasable)} active tool(s). Use remove=[...] to release specific tools.)"
+        )
+    elif releasable:
         remove_catalog = "\n".join(f"  - {n}" for n in releasable)
     else:
         remove_catalog = "  (none — all active tools are core to this mode)"

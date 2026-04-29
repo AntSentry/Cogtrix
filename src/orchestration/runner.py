@@ -58,6 +58,13 @@ _pending_background_compression_jobs: list[
 _MAX_GRAPH_CACHE_SIZE = 4
 _persistent_graph_cache: OrderedDict = OrderedDict()  # key → compiled graph
 
+_SIMPLE_PRELOAD_TOOLS: tuple[str, ...] = (
+    "calculate",
+    "search_web",
+    "read_file",
+    "get_current_datetime",
+)
+
 
 def advance_llm_generation() -> None:
     """Increment the LLM generation counter when the LLM is switched."""
@@ -165,6 +172,44 @@ def _queue_background_compression(
     future = _get_compression_pool().submit(_warm)
     with _cache_lock:
         _pending_background_compression_jobs.append((future, target_cache))
+
+
+def _auto_load_simple_tools(config: AgentRunConfig) -> None:
+    """Preload a small default tool set for simple tasks.
+
+    The agent still starts lean for complex work, but short/simple prompts
+    can skip the request_tools bootstrap round-trip when the common tools
+    are already in the active tool list.
+    """
+    available_tools = config.available_tools
+    active_tools_list = config.active_tools_list
+    if not available_tools or active_tools_list is None:
+        return
+
+    active_names = {getattr(tool, "name", "") for tool in active_tools_list}
+    loaded: list[str] = []
+    for tool_name in _SIMPLE_PRELOAD_TOOLS:
+        if tool_name in active_names or tool_name not in available_tools:
+            continue
+
+        tool = available_tools.pop(tool_name)
+        if hasattr(tool, "_resolve"):
+            try:
+                tool = tool._resolve()
+            except Exception:
+                available_tools[tool_name] = tool
+                continue
+
+        if tool is None:
+            available_tools[tool_name] = tool
+            continue
+
+        active_tools_list.append(tool)
+        active_names.add(tool_name)
+        loaded.append(tool_name)
+
+    if loaded:
+        get_logger().info("Auto-loaded common tools for simple task: %s", ", ".join(loaded))
 
 
 class ToolCallLogger:
@@ -897,11 +942,14 @@ def run_agent(
         else:
             recursion_limit = DEFAULT_RECURSION_LIMIT
 
+        if _complexity == TaskComplexity.SIMPLE:
+            _auto_load_simple_tools(config)
+
         # Auto-load search_web for complex tasks so the agent has web
         # search available from the first round without needing to call
         # request_tools.  Addresses RBA (Research-Before-Action) gap where
         # agents skip loading search when they're confident in training data.
-        if _complexity in (TaskComplexity.COMPLEX_ACTION, TaskComplexity.COMPLEX_RESEARCH):
+        elif _complexity in (TaskComplexity.COMPLEX_ACTION, TaskComplexity.COMPLEX_RESEARCH):
             _avail = config.available_tools
             _active = config.active_tools_list
             if _avail and _active is not None and "search_web" in _avail:
