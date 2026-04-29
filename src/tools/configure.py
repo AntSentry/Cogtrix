@@ -571,10 +571,16 @@ def filter_unconfigured_tools(registry: ToolRegistry) -> None:
         )
 
 
+# Tools that are pre-loaded in every memory mode without requiring request_tools.
+# get_current_datetime is pinned here because the agent must never estimate or
+# hallucinate timestamps — having it available from turn 0 removes the incentive
+# to fabricate times rather than calling the tool (#267).
+_ALWAYS_ACTIVE: frozenset[str] = frozenset({"get_current_datetime"})
+
 TOOL_PRESETS: dict[str, set[str]] = {
-    "reasoning": set(),
-    "code": set(),
-    "conversation": set(),
+    "reasoning": set(_ALWAYS_ACTIVE),
+    "code": set(_ALWAYS_ACTIVE),
+    "conversation": set(_ALWAYS_ACTIVE),
 }
 
 
