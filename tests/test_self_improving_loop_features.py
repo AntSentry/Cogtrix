@@ -1158,3 +1158,108 @@ class TestThinkPipelineResearchDelegateSetup:
         assert (
             "configure_deep_think_tool" in src
         ), "API startup must call configure_deep_think_tool for consistency (BUG-251)"
+
+
+# ===========================================================================
+# BUG-213 — tool-intensive think prompts must still allow delegation in CLI
+# ===========================================================================
+
+
+class TestCliToolIntensiveThinkDelegation:
+    """Tool-intensive think prompts must not dead-end before delegation can run."""
+
+    def test_tool_intensive_query_still_reaches_delegation(self, monkeypatch: pytest.MonkeyPatch):
+        from types import SimpleNamespace
+
+        import cogtrix
+
+        config = SimpleNamespace(
+            prompt_optimizer=False,
+            context_compression_model=None,
+            research_delegate_auto=False,
+            research_delegate_enabled=True,
+            research_delegate_timeout=300,
+            research_delegate_cap_ratio=0.5,
+            memory_mode="conversation",
+            context_compression=True,
+            context_compression_min_age=0,
+            context_compression_min_chars=0,
+            parallel_tool_execution=True,
+            git_native=False,
+            tool_context_limit_pct=0.80,
+            decision_accountability_enabled=False,
+            decision_accountability_report_uncertainty=True,
+            decision_accountability_min_confidence=7.0,
+            task_ownership_classifier_enabled=True,
+            task_ownership_classifier_llm_fallback=False,
+            task_ownership_ambiguous_action="ask",
+            context_max_messages=200,
+            delegate_enabled=True,
+        )
+
+        memory_manager = MagicMock()
+        memory_manager.prepare_context.return_value = SimpleNamespace(
+            messages=[],
+            context_prefix="",
+            context_messages_count=0,
+        )
+        memory_manager.update = MagicMock()
+        memory_manager.save = MagicMock()
+
+        registry = MagicMock()
+        log = MagicMock()
+        llm = object()
+
+        monkeypatch.setattr(cogtrix, "new_request_id", MagicMock())
+        monkeypatch.setattr(cogtrix, "log_user_message", MagicMock())
+        monkeypatch.setattr(cogtrix, "log_agent_response", MagicMock())
+        monkeypatch.setattr(cogtrix, "_cleanup_milestones", MagicMock())
+        monkeypatch.setattr(cogtrix, "_spinner", MagicMock(start=MagicMock(), stop=MagicMock()))
+        monkeypatch.setattr(cogtrix, "user_wants_deep_think", lambda _: True)
+        monkeypatch.setattr(
+            cogtrix,
+            "classify_think_task",
+            MagicMock(return_value=SimpleNamespace(name="tool-intensive", tool_intensive=True)),
+        )
+        monkeypatch.setattr(cogtrix, "run_agent", MagicMock(return_value="short delegated answer"))
+        monkeypatch.setattr(
+            cogtrix, "force_deep_think", MagicMock(return_value="should-not-be-called")
+        )
+        monkeypatch.setattr(cogtrix, "was_deep_think_called", MagicMock(return_value=False))
+        monkeypatch.setattr(cogtrix, "deep_think_had_good_context", MagicMock(return_value=False))
+        monkeypatch.setattr(cogtrix, "collect_tool_outputs", MagicMock(return_value=[]))
+        monkeypatch.setattr(cogtrix, "agent_used_web_tools", MagicMock(return_value=False))
+        monkeypatch.setattr(cogtrix, "extract_fetched_urls", MagicMock(return_value=[]))
+        monkeypatch.setattr(cogtrix, "run_research_delegate", MagicMock())
+        monkeypatch.setattr(cogtrix, "force_delegation", MagicMock(return_value="delegated output"))
+        monkeypatch.setattr(cogtrix, "was_delegation_called", MagicMock(return_value=False))
+        monkeypatch.setattr(cogtrix, "user_wants_delegation", lambda _: True)
+        monkeypatch.setattr(cogtrix, "prompt_requests_action", lambda _: False)
+        monkeypatch.setattr(cogtrix, "_is_valid_response", lambda _: True)
+
+        exit_code = cogtrix.run_single_prompt(
+            prompt_text="think through the problem and use tools",
+            memory_manager=memory_manager,
+            registry=registry,
+            approvals=set(),
+            no_stream=True,
+            log=log,
+            llm=llm,
+            config=config,
+        )
+
+        assert exit_code == 0
+        cogtrix.force_deep_think.assert_not_called()
+        cogtrix.force_delegation.assert_called_once()
+        memory_manager.update.assert_called_once()
+        memory_manager.save.assert_called_once()
+
+    def test_cli_paths_use_shared_tool_intensive_helper(self) -> None:
+        import inspect
+
+        import cogtrix
+
+        src = inspect.getsource(cogtrix)
+        assert (
+            src.count("_maybe_skip_force_deep_think_for_tool_intensive_task(") >= 2
+        ), "Both CLI paths must use the shared helper so tool-intensive think prompts can still delegate (BUG-213)"

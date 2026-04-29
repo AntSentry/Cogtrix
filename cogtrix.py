@@ -4628,6 +4628,29 @@ def create_safe_tool_wrapper(
     )
 
 
+def _maybe_skip_force_deep_think_for_tool_intensive_task(
+    wants_deep: bool,
+    original_input: str,
+    llm: Any,
+    log: Any = None,
+) -> bool:
+    """Disable force-deep-think for tool-intensive tasks so delegation can still run."""
+    if not wants_deep or llm is None:
+        return wants_deep
+
+    task_cat = classify_think_task(original_input, llm)
+    if task_cat and task_cat.tool_intensive:
+        if log:
+            log.info(
+                "Skipping force deep_think: task classified as '%s' "
+                "(tool-intensive — agent's tool work is the primary output)",
+                task_cat.name,
+            )
+        return False
+
+    return wants_deep
+
+
 # Backward-compat aliases: graph builder and constants moved to src/orchestration/graph.py
 _build_agent_graph = build_agent_graph
 _EMPTY_RESPONSE_MSG = EMPTY_RESPONSE_MSG
@@ -4834,64 +4857,57 @@ def run_single_prompt(
         # "think deeply" is treated as a quality hint — the agent's
         # actual tool work is more valuable than isolated reasoning.
         _research_output: str = ""
+        wants_deep = _maybe_skip_force_deep_think_for_tool_intensive_task(
+            wants_deep, original_input, llm, log
+        )
         if wants_deep and output:
-            _task_cat = classify_think_task(original_input, llm) if llm else None
-            if _task_cat and _task_cat.tool_intensive:
-                log.info(
-                    "Skipping force deep_think: task classified as '%s' "
-                    "(tool-intensive — agent's tool work is the primary output)",
-                    _task_cat.name,
-                )
-            else:
-                called = was_deep_think_called(agent_msgs)
-                if not called or not deep_think_had_good_context(agent_msgs):
-                    if called:
-                        log.info(
-                            "deep_think was called but with inadequate context "
-                            "(<%d chars) — forcing re-call with full data",
-                            MIN_GOOD_CONTEXT_LEN,
-                        )
-                    tool_data = collect_tool_outputs(agent_msgs)
-
-                    # Run research delegate if web tools were used to get
-                    # high-fidelity content for deep_think.
-                    _rd_enabled = (
-                        getattr(config, "research_delegate_enabled", True) if config else True
+            called = was_deep_think_called(agent_msgs)
+            if not called or not deep_think_had_good_context(agent_msgs):
+                if called:
+                    log.info(
+                        "deep_think was called but with inadequate context "
+                        "(<%d chars) — forcing re-call with full data",
+                        MIN_GOOD_CONTEXT_LEN,
                     )
-                    if _rd_enabled and agent_used_web_tools(agent_msgs):
-                        fetched_urls = extract_fetched_urls(agent_msgs)
-                        if fetched_urls:
-                            _rd_timeout = (
-                                getattr(config, "research_delegate_timeout", 300) if config else 300
-                            )
-                            _rd_cap = (
-                                getattr(config, "research_delegate_cap_ratio", RESEARCH_CAP_RATIO)
-                                if config
-                                else RESEARCH_CAP_RATIO
-                            )
-                            _spinner.start()
-                            try:
-                                _research_output = run_research_delegate(
-                                    fetched_urls,
-                                    original_input,
-                                    max_context_tokens=max_context_tokens,
-                                    timeout=_rd_timeout,
-                                    cap_ratio=_rd_cap,
-                                )
-                            finally:
-                                _spinner.stop()
+                tool_data = collect_tool_outputs(agent_msgs)
 
-                    _spinner.start()
-                    try:
-                        output = force_deep_think(
-                            original_input,
-                            output,
-                            tool_data,
-                            log,
-                            research_context=_research_output or None,
+                # Run research delegate if web tools were used to get
+                # high-fidelity content for deep_think.
+                _rd_enabled = getattr(config, "research_delegate_enabled", True) if config else True
+                if _rd_enabled and agent_used_web_tools(agent_msgs):
+                    fetched_urls = extract_fetched_urls(agent_msgs)
+                    if fetched_urls:
+                        _rd_timeout = (
+                            getattr(config, "research_delegate_timeout", 300) if config else 300
                         )
-                    finally:
-                        _spinner.stop()
+                        _rd_cap = (
+                            getattr(config, "research_delegate_cap_ratio", RESEARCH_CAP_RATIO)
+                            if config
+                            else RESEARCH_CAP_RATIO
+                        )
+                        _spinner.start()
+                        try:
+                            _research_output = run_research_delegate(
+                                fetched_urls,
+                                original_input,
+                                max_context_tokens=max_context_tokens,
+                                timeout=_rd_timeout,
+                                cap_ratio=_rd_cap,
+                            )
+                        finally:
+                            _spinner.stop()
+
+                _spinner.start()
+                try:
+                    output = force_deep_think(
+                        original_input,
+                        output,
+                        tool_data,
+                        log,
+                        research_context=_research_output or None,
+                    )
+                finally:
+                    _spinner.stop()
 
         # ── Enforce delegation when the query warrants it ────────
         # Skip if the model already produced a substantial response.
@@ -7174,60 +7190,54 @@ def main():
                 # Skip for tool-intensive tasks where the agent's tool
                 # work is the primary deliverable.
                 _research_output: str = ""
+                wants_deep = _maybe_skip_force_deep_think_for_tool_intensive_task(
+                    wants_deep, original_input, llm, log
+                )
                 if wants_deep and output:
-                    _task_cat = classify_think_task(original_input, llm)
-                    if _task_cat.tool_intensive:
-                        log.info(
-                            "Skipping force deep_think: task classified "
-                            "as '%s' (tool-intensive — agent's tool work "
-                            "is the primary output)",
-                            _task_cat.name,
-                        )
-                    else:
-                        called = was_deep_think_called(agent_msgs)
-                        if not called or not deep_think_had_good_context(agent_msgs):
-                            if called:
-                                log.info(
-                                    "deep_think was called but with "
-                                    "inadequate context — forcing "
-                                    "re-call with full data"
-                                )
-                            tool_data = collect_tool_outputs(agent_msgs)
+                    called = was_deep_think_called(agent_msgs)
+                    if not called or not deep_think_had_good_context(agent_msgs):
+                        if called:
+                            log.info(
+                                "deep_think was called but with "
+                                "inadequate context — forcing "
+                                "re-call with full data"
+                            )
+                        tool_data = collect_tool_outputs(agent_msgs)
 
-                            # Run research delegate for web-sourced data
-                            _rd_enabled = getattr(config, "research_delegate_enabled", True)
-                            if _rd_enabled and agent_used_web_tools(agent_msgs):
-                                fetched_urls = extract_fetched_urls(agent_msgs)
-                                if fetched_urls:
-                                    _rd_timeout = getattr(config, "research_delegate_timeout", 300)
-                                    _rd_cap = getattr(
-                                        config,
-                                        "research_delegate_cap_ratio",
-                                        RESEARCH_CAP_RATIO,
+                        # Run research delegate for web-sourced data
+                        _rd_enabled = getattr(config, "research_delegate_enabled", True)
+                        if _rd_enabled and agent_used_web_tools(agent_msgs):
+                            fetched_urls = extract_fetched_urls(agent_msgs)
+                            if fetched_urls:
+                                _rd_timeout = getattr(config, "research_delegate_timeout", 300)
+                                _rd_cap = getattr(
+                                    config,
+                                    "research_delegate_cap_ratio",
+                                    RESEARCH_CAP_RATIO,
+                                )
+                                _spinner.start()
+                                try:
+                                    _research_output = run_research_delegate(
+                                        fetched_urls,
+                                        original_input,
+                                        max_context_tokens=max_context_tokens,
+                                        timeout=_rd_timeout,
+                                        cap_ratio=_rd_cap,
                                     )
-                                    _spinner.start()
-                                    try:
-                                        _research_output = run_research_delegate(
-                                            fetched_urls,
-                                            original_input,
-                                            max_context_tokens=max_context_tokens,
-                                            timeout=_rd_timeout,
-                                            cap_ratio=_rd_cap,
-                                        )
-                                    finally:
-                                        _spinner.stop()
+                                finally:
+                                    _spinner.stop()
 
-                            _spinner.start()
-                            try:
-                                output = force_deep_think(
-                                    original_input,
-                                    output,
-                                    tool_data,
-                                    log,
-                                    research_context=_research_output or None,
-                                )
-                            finally:
-                                _spinner.stop()
+                        _spinner.start()
+                        try:
+                            output = force_deep_think(
+                                original_input,
+                                output,
+                                tool_data,
+                                log,
+                                research_context=_research_output or None,
+                            )
+                        finally:
+                            _spinner.stop()
 
                 # ── Enforce delegation when the query warrants it ──
                 # Skip if the model already produced a substantial response.
