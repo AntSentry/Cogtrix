@@ -125,6 +125,10 @@ helm upgrade cogtrix ./helm/cogtrix \
 - `runAsNonRoot: true`
 - `allowPrivilegeEscalation: false`
 - Drops all capabilities
+- NetworkPolicy is enabled by default. It allows HTTP ingress on port 8000
+  from in-cluster sources and egress for DNS (UDP 53) plus outbound HTTPS
+  (TCP 443). Override `networkPolicy.ingress` and `networkPolicy.egress` if
+  your deployment needs tighter or broader rules.
 
 ## Uninstalling
 

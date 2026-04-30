@@ -4,6 +4,7 @@
 Renders templates with various values combinations and asserts on the output.
 Run:  python3 helm/cogtrix/tests/test_templates.py
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -20,7 +21,10 @@ RELEASE_NAME = "test-release"
 def _helm_template(*extra_args: str) -> list[dict[str, Any]]:
     """Run `helm template` and return parsed documents."""
     cmd = [
-        "helm", "template", RELEASE_NAME, str(CHART_DIR),
+        "helm",
+        "template",
+        RELEASE_NAME,
+        str(CHART_DIR),
         *extra_args,
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
@@ -84,8 +88,13 @@ class TestDefaultValues:
     def test_no_configmap_by_default(self):
         assert _find(self.docs, "ConfigMap") is None
 
-    def test_no_networkpolicy_by_default(self):
-        assert _find(self.docs, "NetworkPolicy") is None
+    def test_networkpolicy_enabled_by_default(self):
+        np = _find(self.docs, "NetworkPolicy")
+        assert np is not None
+        assert np["spec"]["policyTypes"] == ["Ingress", "Egress"]
+        assert np["spec"]["ingress"][0]["ports"][0]["port"] == 8000
+        assert np["spec"]["egress"][0]["ports"][0]["port"] == 53
+        assert np["spec"]["egress"][1]["ports"][0]["port"] == 443
 
     def test_no_pdb_by_default(self):
         assert _find(self.docs, "PodDisruptionBudget") is None
@@ -206,11 +215,16 @@ class TestSecretsEnabled:
 
     def setup_method(self):
         self.docs = _helm_template(
-            "--set", "secrets.enabled=true",
-            "--set", "secrets.jwtSecret=my-jwt-secret",
-            "--set", "secrets.openaiApiKey=sk-test",
-            "--set", "secrets.anthropicApiKey=anthro-test",
-            "--set", "secrets.databaseUrl=postgresql://test",
+            "--set",
+            "secrets.enabled=true",
+            "--set",
+            "secrets.jwtSecret=my-jwt-secret",
+            "--set",
+            "secrets.openaiApiKey=sk-test",
+            "--set",
+            "secrets.anthropicApiKey=anthro-test",
+            "--set",
+            "secrets.databaseUrl=postgresql://test",
         )
 
     def test_secret_manifest_exists(self):
@@ -262,7 +276,8 @@ class TestConfigEnabled:
 
     def setup_method(self):
         self.docs = _helm_template(
-            "--set", "config.enabled=true",
+            "--set",
+            "config.enabled=true",
         )
 
     def test_configmap_exists(self):
@@ -296,11 +311,16 @@ class TestIngress:
 
     def test_ingress_enabled(self):
         docs = _helm_template(
-            "--set", "ingress.enabled=true",
-            "--set", "ingress.className=nginx",
-            "--set", "ingress.hosts[0].host=cogtrix.example.com",
-            "--set", "ingress.hosts[0].paths[0].path=/",
-            "--set", "ingress.hosts[0].paths[0].pathType=Prefix",
+            "--set",
+            "ingress.enabled=true",
+            "--set",
+            "ingress.className=nginx",
+            "--set",
+            "ingress.hosts[0].host=cogtrix.example.com",
+            "--set",
+            "ingress.hosts[0].paths[0].path=/",
+            "--set",
+            "ingress.hosts[0].paths[0].pathType=Prefix",
         )
         ing = _find(docs, "Ingress")
         assert ing is not None
@@ -312,9 +332,12 @@ class TestIngress:
 
     def test_ingress_tls(self):
         docs = _helm_template(
-            "--set", "ingress.enabled=true",
-            "--set", "ingress.tls[0].secretName=cogtrix-tls",
-            "--set", "ingress.tls[0].hosts[0]=cogtrix.example.com",
+            "--set",
+            "ingress.enabled=true",
+            "--set",
+            "ingress.tls[0].secretName=cogtrix-tls",
+            "--set",
+            "ingress.tls[0].hosts[0]=cogtrix.example.com",
         )
         ing = _find(docs, "Ingress")
         tls = ing["spec"]["tls"][0]
@@ -331,9 +354,12 @@ class TestHPA:
 
     def test_hpa_enabled(self):
         docs = _helm_template(
-            "--set", "autoscaling.enabled=true",
-            "--set", "autoscaling.minReplicas=2",
-            "--set", "autoscaling.maxReplicas=20",
+            "--set",
+            "autoscaling.enabled=true",
+            "--set",
+            "autoscaling.minReplicas=2",
+            "--set",
+            "autoscaling.maxReplicas=20",
         )
         hpa = _find(docs, "HorizontalPodAutoscaler")
         assert hpa is not None
@@ -347,9 +373,12 @@ class TestHPA:
 
     def test_hpa_metrics(self):
         docs = _helm_template(
-            "--set", "autoscaling.enabled=true",
-            "--set", "autoscaling.targetCPUUtilizationPercentage=60",
-            "--set", "autoscaling.targetMemoryUtilizationPercentage=75",
+            "--set",
+            "autoscaling.enabled=true",
+            "--set",
+            "autoscaling.targetCPUUtilizationPercentage=60",
+            "--set",
+            "autoscaling.targetMemoryUtilizationPercentage=75",
         )
         hpa = _find(docs, "HorizontalPodAutoscaler")
         metrics = hpa["spec"]["metrics"]
@@ -415,18 +444,29 @@ class TestPersistenceModes:
 class TestNetworkPolicy:
     """NetworkPolicy toggling."""
 
-    def test_disabled_by_default(self):
+    def test_enabled_by_default(self):
         docs = _helm_template()
-        assert _find(docs, "NetworkPolicy") is None
+        np = _find(docs, "NetworkPolicy")
+        assert np is not None
+        assert np["spec"]["policyTypes"] == ["Ingress", "Egress"]
+        assert np["spec"]["ingress"][0]["ports"][0]["port"] == 8000
+        assert np["spec"]["egress"][0]["ports"][0]["port"] == 53
+        assert np["spec"]["egress"][1]["ports"][0]["port"] == 443
 
     def test_enabled(self):
         docs = _helm_template(
-            "--set", "networkPolicy.enabled=true",
-            "--set", "networkPolicy.ingress[0].from[0].podSelector.matchLabels.app=cogtrix",
+            "--set",
+            "networkPolicy.enabled=true",
+            "--set",
+            "networkPolicy.ingress[0].from[0].podSelector.matchLabels.app=cogtrix",
         )
         np = _find(docs, "NetworkPolicy")
         assert np is not None
         assert np["spec"]["policyTypes"] == ["Ingress", "Egress"]
+
+    def test_disabled_override(self):
+        docs = _helm_template("--set", "networkPolicy.enabled=false")
+        assert _find(docs, "NetworkPolicy") is None
 
 
 class TestPDB:
@@ -438,8 +478,10 @@ class TestPDB:
 
     def test_enabled_with_min_available(self):
         docs = _helm_template(
-            "--set", "podDisruptionBudget.enabled=true",
-            "--set", "podDisruptionBudget.minAvailable=1",
+            "--set",
+            "podDisruptionBudget.enabled=true",
+            "--set",
+            "podDisruptionBudget.minAvailable=1",
         )
         pdb = _find(docs, "PodDisruptionBudget")
         assert pdb["spec"]["minAvailable"] == 1
@@ -454,8 +496,10 @@ class TestServiceMonitor:
 
     def test_enabled(self):
         docs = _helm_template(
-            "--set", "serviceMonitor.enabled=true",
-            "--set", "serviceMonitor.interval=15s",
+            "--set",
+            "serviceMonitor.enabled=true",
+            "--set",
+            "serviceMonitor.interval=15s",
         )
         sm = _find(docs, "ServiceMonitor")
         assert sm["spec"]["endpoints"][0]["interval"] == "15s"
@@ -492,8 +536,10 @@ class TestLinkerd:
 
     def test_inject_annotation_present_when_enabled(self):
         docs = _helm_template(
-            "--set", "linkerd.enabled=true",
-            "--set", "linkerd.inject=true",
+            "--set",
+            "linkerd.enabled=true",
+            "--set",
+            "linkerd.inject=true",
         )
         deploy = _find(docs, "Deployment")
         annotations = deploy["spec"]["template"]["metadata"]["annotations"]
@@ -501,8 +547,10 @@ class TestLinkerd:
 
     def test_no_inject_when_disabled_but_linkerd_enabled(self):
         docs = _helm_template(
-            "--set", "linkerd.enabled=true",
-            "--set", "linkerd.inject=false",
+            "--set",
+            "linkerd.enabled=true",
+            "--set",
+            "linkerd.inject=false",
         )
         deploy = _find(docs, "Deployment")
         annotations = deploy["spec"]["template"]["metadata"].get("annotations") or {}
@@ -510,8 +558,10 @@ class TestLinkerd:
 
     def test_service_profile_created_when_enabled(self):
         docs = _helm_template(
-            "--set", "linkerd.enabled=true",
-            "--set", "linkerd.profile.enabled=true",
+            "--set",
+            "linkerd.enabled=true",
+            "--set",
+            "linkerd.profile.enabled=true",
         )
         sp = _find(docs, "ServiceProfile")
         assert sp is not None
@@ -519,10 +569,14 @@ class TestLinkerd:
 
     def test_service_profile_has_timeouts(self):
         docs = _helm_template(
-            "--set", "linkerd.enabled=true",
-            "--set", "linkerd.profile.enabled=true",
-            "--set", "linkerd.profile.timeouts.api=60s",
-            "--set", "linkerd.profile.timeouts.health=3s",
+            "--set",
+            "linkerd.enabled=true",
+            "--set",
+            "linkerd.profile.enabled=true",
+            "--set",
+            "linkerd.profile.timeouts.api=60s",
+            "--set",
+            "linkerd.profile.timeouts.health=3s",
         )
         sp = _find(docs, "ServiceProfile")
         routes = {r["name"]: r for r in sp["spec"]["routes"]}
@@ -535,8 +589,10 @@ class TestExtraValues:
 
     def test_extra_env(self):
         docs = _helm_template(
-            "--set", "extraEnv[0].name=MY_VAR",
-            "--set", "extraEnv[0].value=my_value",
+            "--set",
+            "extraEnv[0].name=MY_VAR",
+            "--set",
+            "extraEnv[0].value=my_value",
         )
         deploy = _find(docs, "Deployment")
         env = deploy["spec"]["template"]["spec"]["containers"][0]["env"]
@@ -546,10 +602,14 @@ class TestExtraValues:
 
     def test_extra_volume_mounts(self):
         docs = _helm_template(
-            "--set", "extraVolumes[0].name=extra-vol",
-            "--set", "extraVolumes[0].emptyDir={}",
-            "--set", "extraVolumeMounts[0].name=extra-vol",
-            "--set", "extraVolumeMounts[0].mountPath=/extra",
+            "--set",
+            "extraVolumes[0].name=extra-vol",
+            "--set",
+            "extraVolumes[0].emptyDir={}",
+            "--set",
+            "extraVolumeMounts[0].name=extra-vol",
+            "--set",
+            "extraVolumeMounts[0].mountPath=/extra",
         )
         deploy = _find(docs, "Deployment")
         vols = deploy["spec"]["template"]["spec"]["volumes"]
@@ -564,10 +624,14 @@ class TestExtraValues:
 
     def test_tolerations(self):
         docs = _helm_template(
-            "--set", "tolerations[0].key=dedicated",
-            "--set", "tolerations[0].operator=Equal",
-            "--set", "tolerations[0].value=ai",
-            "--set", "tolerations[0].effect=NoSchedule",
+            "--set",
+            "tolerations[0].key=dedicated",
+            "--set",
+            "tolerations[0].operator=Equal",
+            "--set",
+            "tolerations[0].value=ai",
+            "--set",
+            "tolerations[0].effect=NoSchedule",
         )
         deploy = _find(docs, "Deployment")
         tol = deploy["spec"]["template"]["spec"]["tolerations"][0]
@@ -624,15 +688,24 @@ class TestAllFeaturesEnabled:
 
     def setup_method(self):
         self.docs = _helm_template(
-            "--set", "secrets.enabled=true",
-            "--set", "secrets.jwtSecret=test",
-            "--set", "config.enabled=true",
-            "--set", "ingress.enabled=true",
-            "--set", "autoscaling.enabled=true",
-            "--set", "podDisruptionBudget.enabled=true",
-            "--set", "networkPolicy.enabled=true",
-            "--set", "serviceMonitor.enabled=true",
-            "--set", "waha.enabled=true",
+            "--set",
+            "secrets.enabled=true",
+            "--set",
+            "secrets.jwtSecret=test",
+            "--set",
+            "config.enabled=true",
+            "--set",
+            "ingress.enabled=true",
+            "--set",
+            "autoscaling.enabled=true",
+            "--set",
+            "podDisruptionBudget.enabled=true",
+            "--set",
+            "networkPolicy.enabled=true",
+            "--set",
+            "serviceMonitor.enabled=true",
+            "--set",
+            "waha.enabled=true",
         )
 
     def test_no_errors(self):
@@ -642,10 +715,18 @@ class TestAllFeaturesEnabled:
     def test_all_expected_kinds_present(self):
         kinds = {d["kind"] for d in self.docs}
         expected = {
-            "Secret", "ConfigMap", "PersistentVolumeClaim", "Service",
-            "Deployment", "Ingress", "HorizontalPodAutoscaler",
-            "PodDisruptionBudget", "NetworkPolicy", "ServiceMonitor",
-            "ServiceAccount", "Pod",
+            "Secret",
+            "ConfigMap",
+            "PersistentVolumeClaim",
+            "Service",
+            "Deployment",
+            "Ingress",
+            "HorizontalPodAutoscaler",
+            "PodDisruptionBudget",
+            "NetworkPolicy",
+            "ServiceMonitor",
+            "ServiceAccount",
+            "Pod",
         }
         for k in expected:
             assert k in kinds, f"Missing kind: {k}"
@@ -656,17 +737,26 @@ class TestHelmTestHook:
 
     def test_test_hook_present(self):
         docs = _helm_template()
-        test_pods = [d for d in docs if d.get("kind") == "Pod" and "test" in d.get("metadata", {}).get("annotations", {}).get("helm.sh/hook", "")]
+        test_pods = [
+            d
+            for d in docs
+            if d.get("kind") == "Pod"
+            and "test" in d.get("metadata", {}).get("annotations", {}).get("helm.sh/hook", "")
+        ]
         assert len(test_pods) == 1
         pod = test_pods[0]
         assert pod["spec"]["containers"][0]["image"] == "busybox:1.37"
-        assert any("test-release-cogtrix:8000" in arg for arg in pod["spec"]["containers"][0].get("command", []))
+        assert any(
+            "test-release-cogtrix:8000" in arg
+            for arg in pod["spec"]["containers"][0].get("command", [])
+        )
 
 
 if __name__ == "__main__":
     # Run with pytest if available, otherwise a simple runner.
     try:
         import pytest
+
         sys.exit(pytest.main([__file__, "-v"]))
     except ImportError:
         print("pytest not installed; running basic assertions directly...")

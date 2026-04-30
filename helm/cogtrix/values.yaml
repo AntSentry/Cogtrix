@@ -277,9 +277,29 @@ podMonitor:
 
 # ── Network Policy ────────────────────────────────────────────
 networkPolicy:
-  enabled: false
-  ingress: []
-  egress: []
+  enabled: true
+  # Allow the API pod to receive traffic from in-cluster sources, including
+  # ingress controllers and monitoring agents, on the public HTTP port.
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000
+  # Allow DNS and outbound HTTPS so the app can resolve names and call
+  # external services such as LLM APIs.
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
 
 # ── Linkerd Service Mesh ──────────────────────────────────────
 # Linkerd provides mTLS between internal services, retries/timeouts on
