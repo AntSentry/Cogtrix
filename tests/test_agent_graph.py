@@ -1692,3 +1692,210 @@ class TestToolHealthCheck:
         # Without reset, injection would have fired at turn 5.
         # With reset, first injection should be at turn 9 (4 before reset + 5 after).
         assert injection_turns == [9]
+
+
+# ---------------------------------------------------------------------------
+# TestToolQualityGate
+# ---------------------------------------------------------------------------
+
+
+class TestToolQualityGate:
+    """Tests for Layer-3 tool output quality gate (#382)."""
+
+    def _recording_mock_llm(self, responses: list):
+        """Return a mock LLM and a list that records every (messages,) call."""
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = mock_llm
+        recorded: list[list] = []
+
+        def _invoke(messages, config=None):
+            recorded.append(list(messages))
+            return responses.pop(0)
+
+        mock_llm.invoke.side_effect = _invoke
+        return mock_llm, recorded
+
+    def _has_quality_gate(self, msgs: list) -> bool:
+        """Return True if the message list contains the quality gate nudge."""
+        for m in msgs:
+            if getattr(
+                m, "type", None
+            ) == "system" and "All tools returned no data this turn" in getattr(m, "content", ""):
+                return True
+        return False
+
+    def test_injects_when_all_tools_empty(self):
+        """Quality gate nudge is injected when every ToolMessage is substanceless."""
+        responses = [
+            AIMessage(
+                content="", tool_calls=[{"id": "tc1", "name": "search_web", "args": {}}], id="m1"
+            ),
+            AIMessage(content="I found nothing.", id="m2"),
+        ]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_quality_gate_enabled=True),
+        )
+
+        # First invoke: model asks for tool call -> graph routes to process_tools
+        # We need to simulate process_tools returning empty ToolMessages
+        state = {
+            "messages": [
+                HumanMessage(content="find hiring managers", id="h1"),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "tc1", "name": "search_web", "args": {"query": "hm"}}],
+                    id="m1",
+                ),
+                ToolMessage(content="", tool_call_id="tc1", name="search_web"),
+            ]
+        }
+        graph.invoke(state)
+
+        # The second call_model (after process_tools) should have the nudge
+        assert len(recorded) >= 1
+        assert self._has_quality_gate(recorded[0])
+
+    def test_no_inject_when_one_tool_has_content(self):
+        """Quality gate does NOT fire when at least one tool returns real content."""
+        responses = [
+            AIMessage(
+                content="", tool_calls=[{"id": "tc1", "name": "search_web", "args": {}}], id="m1"
+            ),
+            AIMessage(content="Here is what I found.", id="m2"),
+        ]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_quality_gate_enabled=True),
+        )
+
+        state = {
+            "messages": [
+                HumanMessage(content="find hiring managers", id="h1"),
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {"id": "tc1", "name": "search_web", "args": {"query": "hm"}},
+                        {"id": "tc2", "name": "read_file", "args": {"path": "/tmp/x"}},
+                    ],
+                    id="m1",
+                ),
+                ToolMessage(content="Error: no results", tool_call_id="tc1", name="search_web"),
+                ToolMessage(
+                    content="This is a real result with substance.",
+                    tool_call_id="tc2",
+                    name="read_file",
+                ),
+            ]
+        }
+        graph.invoke(state)
+
+        assert len(recorded) >= 1
+        assert not self._has_quality_gate(recorded[0])
+
+    def test_no_inject_when_no_tools_called(self):
+        """Quality gate does NOT fire on a plain text turn with no ToolMessages."""
+        responses = [AIMessage(content="Hello, how can I help?", id="m1")]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_quality_gate_enabled=True),
+        )
+
+        state = {"messages": [HumanMessage(content="hello", id="h1")]}
+        graph.invoke(state)
+
+        assert len(recorded) == 1
+        assert not self._has_quality_gate(recorded[0])
+
+    def test_disabled_when_flag_is_false(self):
+        """When tool_quality_gate_enabled=False, no nudge is injected."""
+        responses = [
+            AIMessage(
+                content="", tool_calls=[{"id": "tc1", "name": "search_web", "args": {}}], id="m1"
+            ),
+            AIMessage(content="I found nothing.", id="m2"),
+        ]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_quality_gate_enabled=False),
+        )
+
+        state = {
+            "messages": [
+                HumanMessage(content="find hiring managers", id="h1"),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "tc1", "name": "search_web", "args": {"query": "hm"}}],
+                    id="m1",
+                ),
+                ToolMessage(content="", tool_call_id="tc1", name="search_web"),
+            ]
+        }
+        graph.invoke(state)
+
+        assert len(recorded) >= 1
+        assert not self._has_quality_gate(recorded[0])
+
+    def test_injects_for_short_error_prefixes(self):
+        """Substanceless detection catches error prefixes and short strings."""
+        responses = [
+            AIMessage(
+                content="", tool_calls=[{"id": "tc1", "name": "search_web", "args": {}}], id="m1"
+            ),
+            AIMessage(content="No data.", id="m2"),
+        ]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_quality_gate_enabled=True),
+        )
+
+        state = {
+            "messages": [
+                HumanMessage(content="search", id="h1"),
+                AIMessage(
+                    content="",
+                    tool_calls=[{"id": "tc1", "name": "search_web", "args": {}}],
+                    id="m1",
+                ),
+                ToolMessage(content="Error: rate limited", tool_call_id="tc1", name="search_web"),
+            ]
+        }
+        graph.invoke(state)
+
+        assert len(recorded) >= 1
+        assert self._has_quality_gate(recorded[0])
