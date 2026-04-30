@@ -184,6 +184,7 @@ helm install cogtrix ./helm/cogtrix \
   from in-cluster sources and egress for DNS (UDP 53) plus outbound HTTPS
   (TCP 443). Override `networkPolicy.ingress` and `networkPolicy.egress` if
   your deployment needs tighter or broader rules.
+- Creates a namespace-scoped `Role` and `RoleBinding` by default so the chart can keep service-account permissions explicit and minimal. Set `serviceAccount.rbac.enabled=false` if you do not want those RBAC objects rendered.
 
 ## Uninstalling
 

@@ -25,6 +25,8 @@ serviceAccount:
   create: true
   annotations: {}
   name: ""
+  rbac:
+    enabled: true
 
 # ── Pod Security ──────────────────────────────────────────────
 podSecurityContext:
