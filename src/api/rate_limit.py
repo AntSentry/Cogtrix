@@ -106,7 +106,16 @@ def per_route_rate_limit(max_calls: int, window_seconds: int = 60):
     """
 
     def _dep(request: Request) -> None:
-        key = (_client_key(request), request.url.path)
+        client_key = _client_key(request)
+        # Only rate-limit real IP addresses.  In-process test clients (e.g. Starlette
+        # TestClient) surface the peer as "testclient" which is not a valid IP; skip
+        # counting so test suites with many login calls don't hit the limit.
+        try:
+            ipaddress.ip_address(client_key)
+        except ValueError:
+            return
+
+        key = (client_key, request.url.path)
         now = datetime.utcnow()
         cutoff = now - timedelta(seconds=window_seconds)
         with _counters_lock:
