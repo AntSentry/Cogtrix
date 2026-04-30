@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.mcp_client import (
     MCPConnection,
     MCPManager,
@@ -76,7 +78,7 @@ class TestMCPServerConfig:
         import contextlib
         from unittest.mock import patch
 
-        cfg = MCPServerConfig(name="s", url="http://localhost:9999/sse")
+        cfg = MCPServerConfig(name="s", url="https://example.com:9999/sse")
         conn = MCPConnection(cfg)
 
         captured_kwargs: dict = {}
@@ -1158,3 +1160,194 @@ class TestCallToolErrorEnrichment:
         mgr = self._make_manager_with_failing_conn(ConnectionResetError())
         result = mgr.call_tool("test-server", "some_tool", {})
         assert "ConnectionResetError" in result
+
+
+# ── MCP SSE URL SSRF validation (#302) ───────────────────────────────────────
+
+
+class TestMCPUrlValidation:
+    """SSRF guards for MCP SSE URLs (issue #302)."""
+
+    def test_https_url_accepted(self):
+        from src.mcp_client import _validate_mcp_url
+
+        # Should not raise for a public HTTPS URL.
+        _validate_mcp_url("https://example.com/sse")
+
+    def test_http_rejected_by_default(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="Insecure MCP SSE URL"):
+            _validate_mcp_url("http://example.com/sse")
+
+    def test_http_allowed_when_allow_insecure_true(self):
+        from src.mcp_client import _validate_mcp_url
+
+        _validate_mcp_url("http://example.com/sse", allow_insecure=True)
+
+    def test_localhost_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="internal host"):
+            _validate_mcp_url("https://localhost/sse")
+
+    def test_loopback_ip_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="blocked IP"):
+            _validate_mcp_url("https://127.0.0.1/sse")
+
+    def test_rfc1918_ip_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="blocked IP"):
+            _validate_mcp_url("https://192.168.1.1/sse")
+
+    def test_link_local_ip_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="internal host"):
+            _validate_mcp_url("https://169.254.169.254/latest/meta-data/")
+
+    def test_aws_metadata_host_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="internal host"):
+            _validate_mcp_url("https://169.254.169.254/")
+
+    def test_invalid_url_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="Invalid MCP SSE URL"):
+            _validate_mcp_url("not-a-url")
+
+    def test_unsupported_scheme_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="scheme must be http or https"):
+            _validate_mcp_url("ftp://example.com/sse")
+
+    def test_allow_insecure_false_by_default(self):
+        cfg = MCPServerConfig(name="test", url="https://example.com/sse")
+        assert cfg.allow_insecure is False
+
+    def test_connect_raises_for_blocked_url(self):
+        """MCPConnection.connect() rejects a blocked URL before opening SSE."""
+        from src.mcp_client import MCPConnection
+
+        cfg = MCPServerConfig(name="bad-server", url="https://127.0.0.1:9000/sse")
+        conn = MCPConnection(cfg)
+
+        import asyncio
+
+        with pytest.raises(ValueError, match="blocked IP"):
+            asyncio.run(conn.connect())
+
+
+# ── Regression: shutdown traceback suppression (#356) ─────────────────────────
+
+
+class TestMCPShutdownTraceback:
+    """Regression tests for issue #356 — MCP post_writer RuntimeError leak."""
+
+    def test_exception_handler_suppresses_shutdown_race(self) -> None:
+        """Fix A: custom loop exception handler must silence the shutdown RuntimeError."""
+        import io
+        import sys
+
+        manager = MCPManager()
+        manager._ensure_loop()
+        assert manager._loop is not None
+
+        captured_stderr = io.StringIO()
+        old_stderr = sys.stderr
+        sys.stderr = captured_stderr
+        try:
+            exc = RuntimeError("cannot schedule new futures after shutdown")
+            context = {"exception": exc, "message": str(exc)}
+            manager._loop.call_exception_handler(context)
+        finally:
+            sys.stderr = old_stderr
+
+        assert captured_stderr.getvalue() == ""
+        manager.close_all()
+
+    def test_exception_handler_passes_through_other_errors(self) -> None:
+        """Fix A: non-shutdown errors must still reach the default handler."""
+        manager = MCPManager()
+        manager._ensure_loop()
+        assert manager._loop is not None
+
+        default_called: list[dict] = []
+
+        manager._loop.set_exception_handler(
+            lambda loop, ctx: (
+                default_called.append(ctx)
+                if not (
+                    isinstance(ctx.get("exception"), RuntimeError)
+                    and "cannot schedule new futures after shutdown"
+                    in str(ctx.get("exception", ""))
+                )
+                else None
+            )
+        )
+
+        exc = RuntimeError("something else went wrong")
+        context = {"exception": exc, "message": str(exc)}
+        manager._loop.call_exception_handler(context)
+        assert len(default_called) == 1
+
+        manager.close_all()
+
+    def test_close_all_does_not_print_to_stderr(self) -> None:
+        """Fix B: MCP library's print() during teardown must not reach the terminal."""
+        import io
+        import sys
+
+        manager = MCPManager()
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            pass
+
+        async def noisy_close(_self_conn: MCPConnection) -> None:
+            import traceback as _tb
+
+            print("Error in post_writer", file=sys.stderr)
+            try:
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            except RuntimeError:
+                _tb.print_exc()
+
+        captured = io.StringIO()
+        old_stderr = sys.stderr
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                with patch.object(MCPConnection, "close", noisy_close):
+                    manager.connect_all([MCPServerConfig(name="noisy", command="cmd")])
+                    sys.stderr = captured
+                    try:
+                        manager.close_all()
+                    finally:
+                        sys.stderr = old_stderr
+
+        assert captured.getvalue() == ""
+
+    def test_close_all_idempotent(self) -> None:
+        """Fix C: close_all() called multiple times must not raise."""
+        manager = MCPManager()
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            pass
+
+        async def fake_close(_self_conn: MCPConnection) -> None:
+            pass
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                with patch.object(MCPConnection, "close", fake_close):
+                    manager.connect_all([MCPServerConfig(name="s", command="cmd")])
+
+        manager.close_all()
+        manager.close_all()
+        assert manager._connections == {}

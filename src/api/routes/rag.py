@@ -302,12 +302,19 @@ async def list_documents(
             )
         )
         cursor_row = cursor_result.one_or_none()
-        if cursor_row is not None:
-            cursor_ts, cursor_id = cursor_row
-            stmt = stmt.where(
-                (RagDocument.created_at > cursor_ts)
-                | ((RagDocument.created_at == cursor_ts) & (RagDocument.id > cursor_id))
+        if cursor_row is None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "INVALID_CURSOR",
+                    "message": "The pagination cursor does not reference a known document.",
+                },
             )
+        cursor_ts, cursor_id = cursor_row
+        stmt = stmt.where(
+            (RagDocument.created_at > cursor_ts)
+            | ((RagDocument.created_at == cursor_ts) & (RagDocument.id > cursor_id))
+        )
     stmt = stmt.limit(limit + 1)
 
     result = await db.execute(stmt)

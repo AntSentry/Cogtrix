@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.db.engine import get_db
@@ -176,7 +177,7 @@ async def saml_acs(
         ) from exc
 
     user, token = await _provision_user(db, assertion, config)
-    return {"access_token": token, "token_type": "bearer"}
+    return {"access_token": token, "token_type": "bearer"}  # nosec B105
 
 
 async def _provision_user(
@@ -223,17 +224,30 @@ async def _provision_user(
     # Provision a new user.
     import uuid
 
-    new_user = await user_repo.create(
-        user_id=str(uuid.uuid4()),
-        username=_unique_username(assertion.username),
-        email=assertion.email,
-        password_hash=hash_password(str(uuid.uuid4())),  # random unusable password
-        role=config.default_role,
-        org_id=org_id,
-    )
-    await db.commit()
-    token = create_access_token(user_id=new_user.id, role=new_user.role)
-    return new_user, token
+    max_attempts = 3
+    for attempt in range(max_attempts):
+        try:
+            new_user = await user_repo.create(
+                user_id=str(uuid.uuid4()),
+                username=_unique_username(assertion.username),
+                email=assertion.email,
+                password_hash=hash_password(str(uuid.uuid4())),  # random unusable password
+                role=config.default_role,
+                org_id=org_id,
+            )
+            await db.commit()
+            token = create_access_token(user_id=new_user.id, role=new_user.role)
+            return new_user, token
+        except IntegrityError as exc:
+            await db.rollback()
+            if attempt == max_attempts - 1:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "VALIDATION_ERROR",
+                        "message": "Username already taken.",
+                    },
+                ) from exc
 
 
 def _unique_username(base: str) -> str:

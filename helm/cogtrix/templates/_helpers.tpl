@@ -72,3 +72,14 @@ Return the proper image name
 {{- printf "%s:%s" .Values.image.repository $tag -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+Return the proper WAHA sidecar image name
+*/}}
+{{- define "cogtrix.wahaImage" -}}
+{{- if .Values.waha.image.digest -}}
+{{- printf "%s@%s" .Values.waha.image.repository .Values.waha.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.waha.image.repository .Values.waha.image.tag -}}
+{{- end -}}
+{{- end }}

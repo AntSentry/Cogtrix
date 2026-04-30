@@ -18,25 +18,29 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from unittest.mock import patch  # noqa: E402
 
 import pytest
 
 pytest.importorskip("fastapi")
 
-_TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
-os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
-
-from unittest.mock import patch  # noqa: E402
-
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
+
+_TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
+os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
+os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
 from src.api.auth import create_access_token  # noqa: E402
 from src.api.db.engine import Base, get_db  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
+from src.api.saml.config import (  # noqa: E402
+    SAMLConfig,
+    SAMLIdPConfig,
+    configure_saml,
+)
 from src.api.scim.mapping import parse_scim_filter, user_to_scim  # noqa: E402
 from src.api.scim.schemas import SCIMListResponse, SCIMUser  # noqa: E402
 
@@ -55,6 +59,29 @@ def _user_header(user_id: str) -> dict:
     with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": _TEST_JWT_SECRET}):
         token = create_access_token(user_id=user_id, role="user")
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(autouse=True)
+def reset_saml_config():
+    """Reset global SAML config before and after each test."""
+    import src.api.saml.config as _cfg
+
+    _cfg._saml_config = None
+    yield
+    _cfg._saml_config = None
+
+
+def _make_saml_config(*, scim_base_url: str = "https://scim.example.com") -> SAMLConfig:
+    return SAMLConfig(
+        sp_entity_id="https://sp.example.com/saml/metadata",
+        sp_acs_url="https://sp.example.com/api/v1/saml/acs",
+        idp=SAMLIdPConfig(
+            entity_id="https://idp.example.com",
+            sso_url="https://idp.example.com/sso",
+            certificate="FAKECERT",
+        ),
+        scim_base_url=scim_base_url,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +197,7 @@ def scim_setup():
 
     with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": _TEST_JWT_SECRET}):
         app = create_app()
+        configure_saml(_make_saml_config())
 
         async def _override():
             async with factory() as session:
@@ -251,6 +279,24 @@ class TestSCIMListUsers:
 
 
 class TestSCIMCreateUser:
+    def test_create_user_uses_configured_scim_base_url(self, scim_setup):
+        client, _, admin_id = scim_setup
+
+        payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "baseurluser",
+            "emails": [{"value": "baseurluser@example.com", "primary": True}],
+        }
+
+        headers = _admin_header(admin_id) | {"Host": "attacker.evil.com"}
+        r = client.post("/scim/v2/Users", json=payload, headers=headers)
+
+        assert r.status_code == 201
+        data = r.json()
+        assert data["meta"]["location"] == f"https://scim.example.com/scim/v2/Users/{data['id']}"
+        assert r.headers["Location"] == data["meta"]["location"]
+        assert "attacker.evil.com" not in data["meta"]["location"]
+
     def test_create_user_checks_uniqueness_globally(self, scim_setup):
         client, _org_id, admin_id = scim_setup
 
@@ -475,6 +521,19 @@ class TestSCIMPatchUser:
         )
         assert r.status_code == 409
         assert r.json()["scimType"] == "uniqueness"
+
+    def test_patch_email_null_returns_400(self, scim_setup):
+        """Malformed PATCH email values must return 400 invalidValue, not 500."""
+        client, _, admin_id = scim_setup
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "emails", "value": [{"value": None}]}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidValue"
 
 
 class TestSCIMDeleteUser:

@@ -9,10 +9,13 @@ discovered at connection time and exposed as LangChain StructuredTool objects.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
+import socket
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
+from urllib.parse import urlparse
 
 from src.logging_config import get_logger
 
@@ -69,6 +72,78 @@ class MCPServerConfig:
     requires_confirmation: bool = True
     timeout: int = 30
     pin: bool = True
+    allow_insecure: bool = False
+
+
+# ── SSRF validation helpers ───────────────────────────────────────────────────
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    """Return True if *ip_str* resolves to a non-public address."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _validate_mcp_url(url: str, allow_insecure: bool = False) -> None:
+    """Raise ValueError if *url* is unsafe for MCP SSE connections.
+
+    Checks:
+      1. Scheme must be ``https`` (``http`` only when *allow_insecure* is True).
+      2. Host must not resolve to loopback, RFC1918, link-local, or multicast.
+    """
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.netloc:
+        raise ValueError(f"Invalid MCP SSE URL: {url}")
+
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"MCP SSE URL scheme must be http or https, got: {parsed.scheme}")
+
+    if parsed.scheme == "http" and not allow_insecure:
+        raise ValueError(
+            f"Insecure MCP SSE URL ({url}) rejected. "
+            "Set allow_insecure=True to permit http:// connections."
+        )
+
+    hostname = parsed.hostname or ""
+    if not hostname:
+        raise ValueError(f"Invalid MCP SSE URL (no host): {url}")
+
+    # Block well-known internal hostnames by name (defense-in-depth).
+    blocked_hosts = {
+        "localhost",
+        "metadata.google.internal",
+        "instance-data",
+        "169.254.169.254",
+    }
+    if hostname.lower() in blocked_hosts:
+        raise ValueError(f"MCP SSE URL points to internal host: {hostname}")
+
+    # If hostname is already a raw IP literal, validate it directly.
+    if _is_blocked_ip(hostname):
+        raise ValueError(f"MCP SSE URL resolves to blocked IP: {hostname}")
+
+    # Resolve hostname and validate returned addresses.
+    try:
+        addrinfo = socket.getaddrinfo(hostname, None)
+    except socket.gaierror as exc:
+        raise ValueError(f"MCP SSE URL host cannot be resolved: {hostname}") from exc
+
+    for _family, _socktype, _proto, _canonname, sockaddr in addrinfo:
+        ip_str = str(sockaddr[0])
+        if _is_blocked_ip(ip_str):
+            raise ValueError(f"MCP SSE URL resolves to blocked IP: {ip_str}")
 
 
 # ── Schema conversion ─────────────────────────────────────────────────────────
@@ -276,6 +351,8 @@ class MCPConnection:
 
         cfg = self._config
         if cfg.url is not None:
+            # Prevent SSRF via admin-controlled MCP config.
+            _validate_mcp_url(cfg.url, allow_insecure=cfg.allow_insecure)
             # sse_client(timeout=N) sets the connect/write/pool timeout.
             # sse_client(sse_read_timeout=X) controls how long to wait between
             # 3600s balances two failure modes: the default 300s fires on
@@ -503,6 +580,25 @@ class MCPManager:
             if self._loop is not None and not self._loop.is_closed():
                 return
             self._loop = asyncio.new_event_loop()
+
+            # Suppress the benign shutdown-race RuntimeError so it never reaches
+            # the terminal.  When the thread-pool executor is torn down while an
+            # MCP SSE DNS lookup is still in flight the asyncio default handler
+            # would print the full traceback.  Route it to DEBUG instead.
+            _log = get_logger()
+
+            def _exception_handler(
+                loop: asyncio.AbstractEventLoop, context: dict  # type: ignore[type-arg]
+            ) -> None:
+                exc = context.get("exception")
+                if isinstance(
+                    exc, RuntimeError
+                ) and "cannot schedule new futures after shutdown" in str(exc):
+                    _log.debug("MCP: suppressed shutdown race in background loop: %s", exc)
+                    return
+                loop.default_exception_handler(context)
+
+            self._loop.set_exception_handler(_exception_handler)
 
             def _run_loop() -> None:
                 asyncio.set_event_loop(self._loop)
@@ -867,7 +963,25 @@ class MCPManager:
 
     def close_all(self) -> None:
         """Close all MCP connections and stop the background event loop."""
+        import io
+        import sys
+
         log = get_logger()
+        # The MCP SSE library prints "Error in post_writer" + a full traceback
+        # to sys.stderr when its background task hits a shutdown race.  Capture
+        # that output and redirect it to the debug log so users never see it.
+        _stderr_buf = io.StringIO()
+        _old_stderr = sys.stderr
+        sys.stderr = _stderr_buf
+        try:
+            self._close_all_inner(log)
+        finally:
+            sys.stderr = _old_stderr
+            _captured = _stderr_buf.getvalue().strip()
+            if _captured:
+                log.debug("MCP: suppressed shutdown stderr output:\n%s", _captured)
+
+    def _close_all_inner(self, log: Any) -> None:
         # Cancel the heartbeat task before closing connections so it doesn't
         # attempt reconnects on connections we are intentionally closing.
         self.tools_ready.clear()

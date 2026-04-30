@@ -7446,6 +7446,18 @@ def main():
             print(f"\nError: {e}")
             sys.exit(1)
 
+    # Close MCP connections BEFORE shutting down the thread-pool executor.
+    # The atexit-registered close_all() fires too late (after Python has
+    # already torn down the executor), which causes the MCP SSE post_writer
+    # to raise "RuntimeError: cannot schedule new futures after shutdown"
+    # and print a full traceback to the terminal.  Calling it here, while
+    # the executor is still live, gives MCP a clean shutdown window.
+    if _mcp_manager is not None:
+        try:
+            _mcp_manager.close_all()
+        except Exception:  # noqa: BLE001
+            pass  # best-effort; process is exiting
+
     # Cancel any in-flight background summarization and persist memory,
     # then force-exit.  Python's internal _python_exit() joins ALL
     # ThreadPoolExecutor threads, including those running background

@@ -336,6 +336,7 @@ class Config:
     oidc_issuer: str | None = None
     oidc_audience: str | None = None
     oidc_jwks_uri: str | None = None
+    oidc_allow_insecure_oidc: bool = False
     oidc_role_claim: str = "roles"
     oidc_default_role: str = "user"
 
@@ -1366,6 +1367,8 @@ def _apply_config_file(config: Config, path: Path) -> None:
             _raw = oidc_data.get(_field)
             _val: str | None = str(_raw).strip() if _raw is not None else None
             setattr(config, _attr, _val or None)
+        if "allow_insecure_oidc" in oidc_data:
+            config.oidc_allow_insecure_oidc = bool(oidc_data["allow_insecure_oidc"])
         if "role_claim" in oidc_data:
             config.oidc_role_claim = str(oidc_data["role_claim"])
         _dr = str(oidc_data.get("default_role", "")).strip()

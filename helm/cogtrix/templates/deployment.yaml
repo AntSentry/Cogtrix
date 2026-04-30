@@ -87,61 +87,65 @@ spec:
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}
-            {{- if .Values.secrets.enabled }}
-            {{- if .Values.secrets.jwtSecret }}
+            {{- $secretName := include "cogtrix.fullname" . }}
+            {{- if .Values.externalSecrets.enabled }}
+            {{- $secretName = .Values.externalSecrets.target.name | default $secretName }}
+            {{- end }}
+            {{- if or .Values.secrets.enabled .Values.externalSecrets.enabled }}
+            {{- if or .Values.secrets.jwtSecret .Values.externalSecrets.enabled }}
             - name: COGTRIX_JWT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: jwt-secret
             {{- end }}
-            {{- if .Values.secrets.openaiApiKey }}
+            {{- if or .Values.secrets.openaiApiKey .Values.externalSecrets.enabled }}
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: openai-api-key
             {{- end }}
-            {{- if .Values.secrets.anthropicApiKey }}
+            {{- if or .Values.secrets.anthropicApiKey .Values.externalSecrets.enabled }}
             - name: ANTHROPIC_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: anthropic-api-key
             {{- end }}
-            {{- if .Values.secrets.geminiApiKey }}
+            {{- if or .Values.secrets.geminiApiKey .Values.externalSecrets.enabled }}
             - name: GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: gemini-api-key
             {{- end }}
-            {{- if .Values.secrets.xaiApiKey }}
+            {{- if or .Values.secrets.xaiApiKey .Values.externalSecrets.enabled }}
             - name: XAI_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: xai-api-key
             {{- end }}
-            {{- if .Values.secrets.deepseekApiKey }}
+            {{- if or .Values.secrets.deepseekApiKey .Values.externalSecrets.enabled }}
             - name: DEEPSEEK_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: deepseek-api-key
             {{- end }}
-            {{- if .Values.secrets.databaseUrl }}
+            {{- if or .Values.secrets.databaseUrl .Values.externalSecrets.enabled }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: database-url
             {{- end }}
-            {{- if .Values.secrets.ollamaBaseUrl }}
+            {{- if or .Values.secrets.ollamaBaseUrl .Values.externalSecrets.enabled }}
             - name: OLLAMA_BASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "cogtrix.fullname" . }}
+                  name: {{ $secretName }}
                   key: ollama-base-url
             {{- end }}
             {{- end }}
@@ -178,7 +182,7 @@ spec:
           {{- end }}
         {{- if .Values.waha.enabled }}
         - name: waha
-          image: "{{ .Values.waha.image.repository }}:{{ .Values.waha.image.tag }}"
+          image: {{ include "cogtrix.wahaImage" . }}
           imagePullPolicy: {{ .Values.waha.image.pullPolicy }}
           env:
             - name: WHATSAPP_DEFAULT_ENGINE

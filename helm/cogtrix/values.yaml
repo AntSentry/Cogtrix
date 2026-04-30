@@ -1,6 +1,11 @@
 # Default values for cogtrix.
 # This is a YAML-formatted file.
 # Declare variables to be passed into your templates.
+#
+# SECURITY WARNING: Never commit files containing secrets to git.
+# For production, use External Secrets Operator, helm-secrets + SOPS,
+# Sealed Secrets, or Vault — see README.md "Secrets Management".
+# The inline `secrets` stanza below is intended for development only.
 
 # ── Global Settings ───────────────────────────────────────────
 nameOverride: ""
@@ -181,9 +186,42 @@ env:
   PYTHONUNBUFFERED: "1"
   PYTHONDONTWRITEBYTECODE: "1"
 
+# ── External Secrets (recommended for production) ─────────────
+# Integrates with External Secrets Operator (ESO) to fetch secrets
+# from a secret manager (Vault, AWS Secrets Manager, GCP Secret
+# Manager, Azure Key Vault, etc.) instead of storing them in Helm.
+# When enabled, the chart creates an ExternalSecret resource and
+# the Deployment references the generated Secret.
+externalSecrets:
+  enabled: false
+  # Name of the ExternalSecret resource to create.
+  name: ""
+  # Reference to the ESO SecretStore or ClusterSecretStore.
+  secretStoreRef:
+    name: ""
+    kind: SecretStore
+  # Target Secret name that ESO will create/populate.
+  # If empty, defaults to the chart fullname.
+  target:
+    name: ""
+  # Mapping of remote secret keys to local Kubernetes Secret keys.
+  # Each entry must match the keys expected by templates/deployment.yaml.
+  data: []
+    # - secretKey: jwt-secret
+    #   remoteRef:
+    #     key: cogtrix/jwt
+    #     property: secret
+    # - secretKey: openai-api-key
+    #   remoteRef:
+    #     key: cogtrix/llm
+    #     property: openai
+
 # ── Secrets ───────────────────────────────────────────────────
 # Kubernetes Secret values. Set `enabled: true` and provide values.
 # These are mounted as env vars from a Secret resource.
+#
+# WARNING: Development only. Never commit a values file with secrets
+# to version control. For production use externalSecrets (above).
 secrets:
   enabled: false
   # JWT secret — required for API auth. Must be 32+ random chars.
@@ -253,7 +291,11 @@ waha:
   enabled: false
   image:
     repository: devlikeapro/waha
-    tag: latest
+    # Pinned to a specific version for reproducible builds and supply-chain
+    # auditability. Update intentionally after reviewing release notes.
+    tag: "gows-2026.4.2"
+    # Optional: pin to an immutable digest for additional supply-chain security.
+    # digest: "sha256:..."
     pullPolicy: IfNotPresent
   service:
     port: 3000
@@ -277,9 +319,29 @@ podMonitor:
 
 # ── Network Policy ────────────────────────────────────────────
 networkPolicy:
-  enabled: false
-  ingress: []
-  egress: []
+  enabled: true
+  # Allow the API pod to receive traffic from in-cluster sources, including
+  # ingress controllers and monitoring agents, on the public HTTP port.
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000
+  # Allow DNS and outbound HTTPS so the app can resolve names and call
+  # external services such as LLM APIs.
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
 
 # ── Linkerd Service Mesh ──────────────────────────────────────
 # Linkerd provides mTLS between internal services, retries/timeouts on

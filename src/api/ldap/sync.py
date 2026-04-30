@@ -10,9 +10,11 @@ loop is never blocked.
 from __future__ import annotations
 
 import logging
+import ssl
 import uuid
 from dataclasses import dataclass, field
 
+import certifi
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.ldap.config import LDAPConfig
@@ -57,6 +59,22 @@ def _require_ldap3() -> tuple:
         ) from exc
 
 
+def _build_tls(config: LDAPConfig):
+    """Return the ldap3 ``Tls`` object and related classes for the config."""
+    Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE = _require_ldap3()
+    if not config.use_ssl:
+        return Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, None
+
+    validate = ssl.CERT_NONE if config.ldap_tls_skip_verify else ssl.CERT_REQUIRED
+    ca_certs_file = None if config.ldap_tls_skip_verify else certifi.where()
+    tls = Tls(
+        validate=validate,
+        ca_certs_file=ca_certs_file,
+        version=ssl.PROTOCOL_TLS_CLIENT,
+    )
+    return Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, tls
+
+
 def _fetch_ldap_users(config: LDAPConfig) -> list[dict[str, str]]:
     """Connect to LDAP and return a list of user attribute dicts.
 
@@ -70,12 +88,12 @@ def _fetch_ldap_users(config: LDAPConfig) -> list[dict[str, str]]:
         ImportError: when ldap3 is not installed.
         RuntimeError: when the LDAP bind or search fails.
     """
-    Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE = _require_ldap3()
+    Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, tls = _build_tls(config)
 
     attr_map = config.attribute_map
     ldap_attrs = list(attr_map.values())
 
-    server = Server(config.server_url, use_ssl=config.use_ssl, get_info=None)
+    server = Server(config.server_url, use_ssl=config.use_ssl, tls=tls, get_info=None)
     conn = Connection(server, user=config.bind_dn, password=config.bind_password, auto_bind=True)
 
     if not conn.bind():

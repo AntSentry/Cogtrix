@@ -35,6 +35,7 @@ from src.api.db.models import User
 from src.api.db.repositories.users import UserRepository
 from src.api.org_context import OrgContext, require_org_context
 from src.api.plan_enforcement import PlanLimitSnapshot, require_user_capacity
+from src.api.saml.config import get_saml_config
 from src.api.scim.mapping import parse_scim_filter, user_to_scim
 from src.api.scim.schemas import (
     SCIMError,
@@ -84,8 +85,14 @@ def _parse_scim_bool(value: Any) -> bool | None:
     return None
 
 
-def _base_url(request: Request) -> str:
-    return str(request.base_url).rstrip("/")
+def _base_url() -> str | None:
+    config = get_saml_config()
+    if config is None:
+        return None
+    scim_base_url = getattr(config, "scim_base_url", None)
+    if not scim_base_url:
+        return None
+    return scim_base_url.rstrip("/")
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +116,6 @@ async def scim_service_provider_config(
 
 @router.get("/Users", summary="List SCIM users")
 async def scim_list_users(
-    request: Request,
     filter: str | None = Query(default=None, description="SCIM filter expression."),
     startIndex: int = Query(default=1, ge=1),
     count: int = Query(default=100, ge=1, le=200),
@@ -118,7 +124,13 @@ async def scim_list_users(
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
     """Return a paginated, optionally filtered list of users in the caller's org."""
-    base = _base_url(request)
+    base = _base_url()
+    if base is None:
+        return _scim_error(
+            503,
+            "SCIM base URL is not configured.",
+            scim_type="invalidValue",
+        )
 
     stmt = select(User).where(User.org_id == ctx.org_id)
 
@@ -159,7 +171,6 @@ async def scim_list_users(
 
 @router.post("/Users", summary="Create SCIM user", status_code=201)
 async def scim_create_user(
-    request: Request,
     body: SCIMUserCreate,
     ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
@@ -171,7 +182,13 @@ async def scim_create_user(
     ``capacity`` is injected by FastAPI for plan enforcement side-effects only.
     """
     del capacity  # noqa: F841 — plan enforcement side-effect only
-    base = _base_url(request)
+    base = _base_url()
+    if base is None:
+        return _scim_error(
+            503,
+            "SCIM base URL is not configured.",
+            scim_type="invalidValue",
+        )
     repo = UserRepository(db)
 
     existing = await repo.get_by_username(body.userName)
@@ -236,20 +253,24 @@ async def _get_user_or_404(
 
 @router.get("/Users/{user_id}", summary="Get SCIM user")
 async def scim_get_user(
-    request: Request,
     user_id: str,
     ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
-    base = _base_url(request)
+    base = _base_url()
+    if base is None:
+        return _scim_error(
+            503,
+            "SCIM base URL is not configured.",
+            scim_type="invalidValue",
+        )
     user = await _get_user_or_404(user_id, ctx, db)
     return _scim_response(user_to_scim(user, base))
 
 
 @router.put("/Users/{user_id}", summary="Replace SCIM user")
 async def scim_replace_user(
-    request: Request,
     user_id: str,
     body: SCIMUserReplace,
     ctx: OrgContext = Depends(require_org_context),
@@ -257,7 +278,13 @@ async def scim_replace_user(
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
     """Full replacement of a SCIM user (PUT). userName changes are allowed."""
-    base = _base_url(request)
+    base = _base_url()
+    if base is None:
+        return _scim_error(
+            503,
+            "SCIM base URL is not configured.",
+            scim_type="invalidValue",
+        )
     user = await _get_user_or_404(user_id, ctx, db)
     repo = UserRepository(db)
 
@@ -289,7 +316,6 @@ async def scim_replace_user(
 
 @router.patch("/Users/{user_id}", summary="Update SCIM user")
 async def scim_patch_user(
-    request: Request,
     user_id: str,
     body: SCIMPatch,
     ctx: OrgContext = Depends(require_org_context),
@@ -297,16 +323,25 @@ async def scim_patch_user(
     _: TokenData = Depends(require_admin),
 ) -> JSONResponse:
     """Partial update via SCIM PATCH operations (RFC 7644 §3.5.2)."""
-    base = _base_url(request)
+    base = _base_url()
+    if base is None:
+        return _scim_error(
+            503,
+            "SCIM base URL is not configured.",
+            scim_type="invalidValue",
+        )
     user = await _get_user_or_404(user_id, ctx, db)
     repo = UserRepository(db)
 
     # Compute intended new values before mutating the ORM object so we can
     # check uniqueness without triggering SQLAlchemy autoflush (BUG-121).
-    target_username = user.username
-    target_email = user.email
-    for op in body.Operations:
-        target_username, target_email = _compute_patch_target(target_username, target_email, op)
+    try:
+        target_username = user.username
+        target_email = user.email
+        for op in body.Operations:
+            target_username, target_email = _compute_patch_target(target_username, target_email, op)
+    except ValueError as exc:
+        return _scim_error(400, str(exc), scim_type="invalidValue")
 
     if target_username != user.username:
         conflict = await repo.get_by_username(target_username)
@@ -318,8 +353,11 @@ async def scim_patch_user(
             return _scim_uniqueness_error()
 
     # Now that uniqueness is verified, apply mutations.
-    for op in body.Operations:
-        _apply_patch_op(user, op)
+    try:
+        for op in body.Operations:
+            _apply_patch_op(user, op)
+    except ValueError as exc:
+        return _scim_error(400, str(exc), scim_type="invalidValue")
 
     try:
         await db.commit()
@@ -349,9 +387,9 @@ def _compute_patch_target(username: str, email: str, op: Any) -> tuple[str, str]
     elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
         emails = value if isinstance(value, list) else value.get("emails", [])
         if emails:
-            new_email = (
+            new_email = _normalize_scim_email_value(
                 emails[0].get("value", email) if isinstance(emails[0], dict) else emails[0]
-            ).lower()
+            )
             return username, new_email
     elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
         # active does not affect username/email
@@ -372,15 +410,22 @@ def _apply_patch_op(user: User, op: Any) -> None:
         elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
             emails = value if isinstance(value, list) else value.get("emails", [])
             if emails:
-                user.email = (
+                user.email = _normalize_scim_email_value(
                     emails[0].get("value", user.email) if isinstance(emails[0], dict) else emails[0]
-                ).lower()
+                )
         elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
             active_value = value if path == "active" else value.get("active")
             parsed = _parse_scim_bool(active_value)
             if parsed is not None:
                 user.is_active = parsed
     # "remove" ops are no-ops for the fields we support
+
+
+def _normalize_scim_email_value(value: Any) -> str:
+    """Return a normalized SCIM email value or raise for invalid input."""
+    if not isinstance(value, str):
+        raise ValueError("Invalid SCIM email value.")
+    return value.lower()
 
 
 @router.delete("/Users/{user_id}", summary="Delete SCIM user", status_code=204)

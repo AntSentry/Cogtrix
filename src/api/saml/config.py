@@ -54,6 +54,9 @@ class SAMLConfig:
                         Keys: ``"email"``, ``"username"``, ``"role"``.
         default_role:   Role assigned when ``attribute_map["role"]`` is absent.
         org_id:         Organization all SAML-authenticated users are assigned to.
+        scim_base_url:  Trusted base URL used by SCIM responses. When set, SCIM
+                        `meta.location` values are derived from this URL instead
+                        of request headers.
     """
 
     sp_entity_id: str
@@ -70,6 +73,7 @@ class SAMLConfig:
     )
     default_role: str = field(default="user")
     org_id: str | None = field(default=None)
+    scim_base_url: str | None = field(default=None)
 
     def to_python3_saml_settings(self) -> dict[str, Any]:
         """Return the settings dict expected by ``python3-saml``."""

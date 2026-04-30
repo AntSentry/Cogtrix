@@ -34,6 +34,7 @@ from src.api.db.engine import Base, get_db  # noqa: E402
 from src.api.db.models import RagDocument  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
+from src.api.pagination import encode_cursor  # noqa: E402
 
 _VALID_PASSWORD = "TestPass1!"
 
@@ -336,6 +337,13 @@ class TestListDocuments:
 
     def test_list_invalid_cursor_returns_400(self, client, user_headers):
         r = client.get("/api/v1/rag/documents?cursor=notvalidbase64!!!", headers=user_headers)
+        assert r.status_code == 400
+        assert r.json()["error"]["code"] == "INVALID_CURSOR"
+
+    def test_list_stale_cursor_returns_400(self, client, admin_headers, user_headers):
+        _upload_txt(client, admin_headers, filename="cursor-target.txt")
+        stale_cursor = encode_cursor(str(uuid.uuid4()))
+        r = client.get(f"/api/v1/rag/documents?cursor={stale_cursor}", headers=user_headers)
         assert r.status_code == 400
         assert r.json()["error"]["code"] == "INVALID_CURSOR"
 

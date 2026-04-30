@@ -40,10 +40,12 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.auth import TokenData, _decode_jwt, get_current_user, verify_session_owner
 from src.api.db.engine import AsyncSessionLocal, get_db
+from src.api.db.models import Message
 from src.api.db.repositories.messages import MessageRepository
 from src.api.schemas.common import APIResponse, CursorPage
 from src.api.schemas.message import ClearHistoryRequest, MessageOut, SendMessageRequest, SyncTurnOut
@@ -75,8 +77,8 @@ def _message_to_out(msg: Any) -> MessageOut:
     if msg.tool_calls_json:
         try:
             tool_calls = json.loads(msg.tool_calls_json) or []
-        except Exception:
-            pass
+        except (json.JSONDecodeError, TypeError):
+            tool_calls = []
 
     return MessageOut(
         id=msg.id,
@@ -350,7 +352,20 @@ async def list_messages(
         )
 
     # The cursor is the message UUID of the last seen item (raw, not base64-encoded).
-    after_id: str | None = cursor if cursor is not None else None
+    after_id: str | None = None
+    if cursor is not None:
+        cursor_result = await db.execute(
+            select(Message.id).where(Message.session_id == session_id, Message.id == cursor)
+        )
+        if cursor_result.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "INVALID_CURSOR",
+                    "message": "The pagination cursor is malformed or stale.",
+                },
+            )
+        after_id = cursor
 
     msg_repo = MessageRepository(db)
     rows = await msg_repo.list_by_session(session_id, after_id=after_id, limit=limit)
