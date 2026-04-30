@@ -5,10 +5,12 @@ from __future__ import annotations
 import ipaddress
 import logging
 import threading
+from collections import defaultdict
 from collections.abc import Iterable
+from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import Request
+from fastapi import HTTPException, Request, status
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
@@ -16,6 +18,11 @@ log = logging.getLogger("cogtrix.api.rate_limit")
 
 _lock = threading.Lock()
 _trusted_proxy_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
+
+# In-memory sliding-window counters for per-route rate limiting.
+# Key: (client_ip, route_path) → list of hit timestamps.
+_hit_counters: dict[tuple[str, str], list[datetime]] = defaultdict(list)
+_counters_lock = threading.Lock()
 
 
 def _parse_trusted_proxy_cidrs(
@@ -61,13 +68,8 @@ def _is_trusted_proxy(remote_addr: str, networks: tuple[Any, ...]) -> bool:
     return any(address in network for network in networks)
 
 
-def rate_limit_key(request: Request) -> str:
-    """Return the client key used by SlowAPI.
-
-    When the request originates from a trusted reverse proxy, the first
-    address in ``X-Forwarded-For`` is used. Otherwise we fall back to the
-    socket peer address.
-    """
+def _client_key(request: Request) -> str:
+    """Return the client IP key for rate limiting, honouring trusted proxy headers."""
     remote_addr = get_remote_address(request)
 
     with _lock:
@@ -83,4 +85,38 @@ def rate_limit_key(request: Request) -> str:
     return remote_addr
 
 
+# Preserved for the global SlowAPI middleware default (120 req/min blunt guard).
+rate_limit_key = _client_key
 limiter = Limiter(key_func=rate_limit_key, default_limits=["120/minute"])
+
+
+def reset_rate_limits() -> None:
+    """Clear all per-route sliding-window counters.  Called at app startup."""
+    with _counters_lock:
+        _hit_counters.clear()
+    limiter.reset()
+
+
+def per_route_rate_limit(max_calls: int, window_seconds: int = 60):
+    """Return a FastAPI ``Depends``-compatible callable that enforces a per-client rate limit.
+
+    Uses in-memory sliding-window counters keyed by ``(client_ip, route_path)``.
+    Works correctly with FastAPI nested routers, where ``SlowAPIMiddleware`` cannot
+    resolve per-route limits because ``scope["endpoint"]`` is not set when middleware runs.
+    """
+
+    def _dep(request: Request) -> None:
+        key = (_client_key(request), request.url.path)
+        now = datetime.utcnow()
+        cutoff = now - timedelta(seconds=window_seconds)
+        with _counters_lock:
+            hits = [t for t in _hit_counters[key] if t > cutoff]
+            if len(hits) >= max_calls:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail={"code": "RATE_LIMIT_EXCEEDED", "message": "Too many requests."},
+                )
+            hits.append(now)
+            _hit_counters[key] = hits
+
+    return _dep
