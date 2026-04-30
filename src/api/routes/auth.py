@@ -37,7 +37,7 @@ from src.api.db.repositories.api_keys import ApiKeyRepository
 from src.api.db.repositories.tokens import RefreshTokenRepository
 from src.api.db.repositories.users import UserRepository
 from src.api.pagination import decode_cursor, encode_cursor
-from src.api.rate_limit import limiter
+from src.api.rate_limit import per_route_rate_limit
 from src.api.schemas.auth import (
     APIKeyCreateRequest,
     APIKeyOut,
@@ -175,11 +175,11 @@ async def register(
         401: {"description": "Invalid credentials (UNAUTHORIZED)."},
     },
 )
-@limiter.limit("5/minute")
 async def login(
     request: Request,
     body: LoginRequest,
     db: AsyncSession = Depends(get_db),
+    _rl: None = Depends(per_route_rate_limit(5, 60)),
 ) -> APIResponse[TokenPair]:
     """Authenticate with username/email + password and return a token pair.
 
@@ -224,11 +224,11 @@ async def login(
         401: {"description": "Refresh token invalid or expired (TOKEN_EXPIRED)."},
     },
 )
-@limiter.limit("5/minute")
 async def refresh(
     request: Request,
     body: RefreshRequest,
     db: AsyncSession = Depends(get_db),
+    _rl: None = Depends(per_route_rate_limit(5, 60)),
 ) -> APIResponse[TokenPair]:
     """Rotate the refresh token and issue a new access + refresh token pair.
 
