@@ -243,10 +243,11 @@ async def stripe_webhook(
     sig_header: str | None = request.headers.get("stripe-signature")
     webhook_secret: str | None = os.environ.get("STRIPE_WEBHOOK_SECRET")
     allow_unsigned: bool = os.environ.get("STRIPE_ALLOW_UNSIGNED") == "1"
+    _env = os.environ.get("COGTRIX_ENV", "development").lower()
 
     # ---- signature verification ----
     if not webhook_secret:
-        if not allow_unsigned:
+        if not allow_unsigned or _env == "production":
             from starlette.responses import JSONResponse
 
             return JSONResponse(
