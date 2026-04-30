@@ -182,7 +182,7 @@ spec:
           {{- end }}
         {{- if .Values.waha.enabled }}
         - name: waha
-          image: "{{ .Values.waha.image.repository }}:{{ .Values.waha.image.tag }}"
+          image: {{ include "cogtrix.wahaImage" . }}
           imagePullPolicy: {{ .Values.waha.image.pullPolicy }}
           env:
             - name: WHATSAPP_DEFAULT_ENGINE

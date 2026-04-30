@@ -291,7 +291,11 @@ waha:
   enabled: false
   image:
     repository: devlikeapro/waha
-    tag: latest
+    # Pinned to a specific version for reproducible builds and supply-chain
+    # auditability. Update intentionally after reviewing release notes.
+    tag: "gows-2026.4.2"
+    # Optional: pin to an immutable digest for additional supply-chain security.
+    # digest: "sha256:..."
     pullPolicy: IfNotPresent
   service:
     port: 3000
