@@ -301,20 +301,25 @@ async def scim_patch_user(
     user = await _get_user_or_404(user_id, ctx, db)
     repo = UserRepository(db)
 
-    original_username = user.username
-    original_email = user.email
+    # Compute intended new values before mutating the ORM object so we can
+    # check uniqueness without triggering SQLAlchemy autoflush (BUG-121).
+    target_username = user.username
+    target_email = user.email
+    for op in body.Operations:
+        target_username, target_email = _compute_patch_target(target_username, target_email, op)
 
+    if target_username != user.username:
+        conflict = await repo.get_by_username(target_username)
+        if conflict is not None and conflict.id != user.id:
+            return _scim_uniqueness_error()
+    if target_email.lower() != user.email.lower():
+        conflict = await repo.get_by_email(target_email)
+        if conflict is not None and conflict.id != user.id:
+            return _scim_uniqueness_error()
+
+    # Now that uniqueness is verified, apply mutations.
     for op in body.Operations:
         _apply_patch_op(user, op)
-
-    if user.username != original_username:
-        conflict = await repo.get_by_username(user.username)
-        if conflict is not None and conflict.id != user.id:
-            return _scim_uniqueness_error()
-    if user.email.lower() != original_email.lower():
-        conflict = await repo.get_by_email(user.email)
-        if conflict is not None and conflict.id != user.id:
-            return _scim_uniqueness_error()
 
     try:
         await db.commit()
@@ -324,6 +329,35 @@ async def scim_patch_user(
     await db.refresh(user)
     log.info("SCIM: patched user %s (%d ops)", user_id, len(body.Operations))
     return _scim_response(user_to_scim(user, base))
+
+
+def _compute_patch_target(username: str, email: str, op: Any) -> tuple[str, str]:
+    """Return the (username, email) that would result from applying *op*.
+
+    This is a pure function — it does not mutate any ORM object — so it can be
+    used to preview the outcome of a patch before checking constraints.
+    """
+    path = (op.path or "").lower()
+    value = op.value
+
+    if op.op not in ("add", "replace"):
+        return username, email
+
+    if path in ("username",) or (not path and isinstance(value, dict) and "userName" in value):
+        new_name = value if isinstance(value, str) else value.get("userName", username)
+        return new_name, email
+    elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
+        emails = value if isinstance(value, list) else value.get("emails", [])
+        if emails:
+            new_email = (
+                emails[0].get("value", email) if isinstance(emails[0], dict) else emails[0]
+            ).lower()
+            return username, new_email
+    elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
+        # active does not affect username/email
+        pass
+
+    return username, email
 
 
 def _apply_patch_op(user: User, op: Any) -> None:

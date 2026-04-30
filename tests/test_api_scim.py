@@ -424,6 +424,58 @@ class TestSCIMPatchUser:
         assert r.status_code == 200
         assert r.json()["active"] is False
 
+    def test_patch_username_duplicate_returns_409(self, scim_setup):
+        """BUG-121: PATCH userName to an existing username must return 409, not 500."""
+        client, _, admin_id = scim_setup
+        # Create a second user to collide with.
+        create_payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "existing-user",
+            "emails": [{"value": "existing@example.com", "primary": True}],
+        }
+        create_resp = client.post(
+            "/scim/v2/Users", json=create_payload, headers=_admin_header(admin_id)
+        )
+        assert create_resp.status_code == 201
+
+        # Try to patch admin's username to the existing one.
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "userName", "value": "existing-user"}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 409
+        assert r.json()["scimType"] == "uniqueness"
+
+    def test_patch_email_duplicate_returns_409(self, scim_setup):
+        """BUG-121: PATCH email to an existing email must return 409, not 500."""
+        client, _, admin_id = scim_setup
+        # Create a second user to collide with.
+        create_payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "existing-user2",
+            "emails": [{"value": "existing2@example.com", "primary": True}],
+        }
+        create_resp = client.post(
+            "/scim/v2/Users", json=create_payload, headers=_admin_header(admin_id)
+        )
+        assert create_resp.status_code == 201
+
+        # Try to patch admin's email to the existing one.
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [
+                {"op": "replace", "path": "emails", "value": [{"value": "existing2@example.com"}]}
+            ],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 409
+        assert r.json()["scimType"] == "uniqueness"
+
 
 class TestSCIMDeleteUser:
     def test_delete_user(self, scim_setup):
