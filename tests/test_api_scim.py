@@ -522,6 +522,19 @@ class TestSCIMPatchUser:
         assert r.status_code == 409
         assert r.json()["scimType"] == "uniqueness"
 
+    def test_patch_email_null_returns_400(self, scim_setup):
+        """Malformed PATCH email values must return 400 invalidValue, not 500."""
+        client, _, admin_id = scim_setup
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "emails", "value": [{"value": None}]}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidValue"
+
 
 class TestSCIMDeleteUser:
     def test_delete_user(self, scim_setup):
