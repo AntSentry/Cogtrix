@@ -73,7 +73,6 @@ def _run_ingest(doc_id: str, file_path: Path) -> tuple[bool, int, str | None]:
     return False, result.chunks_created, error
 
 
-
 async def ingest_document_task(doc_id: str, file_path: Path) -> None:
     """Background task: ingest a document and update its DB status.
 
