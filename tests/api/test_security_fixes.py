@@ -492,3 +492,75 @@ class TestStripeUnsignedFlagHardening:
         payload = _json.dumps({"type": "ping", "data": {"object": {}}})
         resp = client.post("/billing/webhook", content=payload.encode())
         assert resp.status_code == 503
+
+    def test_allow_unsigned_in_production_returns_503(self, sf, monkeypatch):
+        """STRIPE_ALLOW_UNSIGNED=1 must be rejected in production (COGTRIX_ENV=production)."""
+        monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+        monkeypatch.setenv("STRIPE_ALLOW_UNSIGNED", "1")
+        monkeypatch.setenv("COGTRIX_ENV", "production")
+        import json as _json
+
+        from fastapi.testclient import TestClient
+
+        app = self._make_webhook_app(sf)
+        client = TestClient(app)
+        payload = _json.dumps({"type": "ping", "data": {"object": {}}})
+        resp = client.post("/billing/webhook", content=payload.encode())
+        assert resp.status_code == 503
+
+    def test_allow_unsigned_in_staging_is_permitted(self, sf, monkeypatch):
+        """STRIPE_ALLOW_UNSIGNED=1 is permitted in non-production environments."""
+        monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+        monkeypatch.setenv("STRIPE_ALLOW_UNSIGNED", "1")
+        monkeypatch.setenv("COGTRIX_ENV", "staging")
+        import json as _json
+
+        from fastapi.testclient import TestClient
+
+        app = self._make_webhook_app(sf)
+        client = TestClient(app)
+        payload = _json.dumps({"type": "unknown_event", "data": {"object": {}}})
+        resp = client.post("/billing/webhook", content=payload.encode())
+        assert resp.status_code == 200
+
+
+class TestStripeUnsignedStartupAssertion:
+    """Startup must reject STRIPE_ALLOW_UNSIGNED=1 in production."""
+
+    def test_startup_raises_in_production_with_allow_unsigned(self, monkeypatch):
+        monkeypatch.setenv("STRIPE_ALLOW_UNSIGNED", "1")
+        monkeypatch.setenv("COGTRIX_ENV", "production")
+
+        from unittest.mock import MagicMock
+
+        from src.api.app import lifespan
+
+        mock_app = MagicMock()
+
+        async def _enter():
+            async with lifespan(mock_app):  # type: ignore[arg-type]
+                pass
+
+        with pytest.raises(RuntimeError, match="STRIPE_ALLOW_UNSIGNED"):
+            import asyncio
+
+            asyncio.run(_enter())
+
+    def test_startup_succeeds_in_staging_with_allow_unsigned(self, monkeypatch):
+        monkeypatch.setenv("STRIPE_ALLOW_UNSIGNED", "1")
+        monkeypatch.setenv("COGTRIX_ENV", "staging")
+
+        from unittest.mock import MagicMock
+
+        from src.api.app import lifespan
+
+        mock_app = MagicMock()
+
+        async def _enter():
+            async with lifespan(mock_app):  # type: ignore[arg-type]
+                pass
+
+        import asyncio
+
+        # Should NOT raise — staging is allowed.
+        asyncio.run(_enter())

@@ -150,6 +150,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         )
     log.info("JWT secret validated")
 
+    # Safety check: STRIPE_ALLOW_UNSIGNED must not be enabled in production.
+    _env = os.environ.get("COGTRIX_ENV", "development").lower()
+    if os.environ.get("STRIPE_ALLOW_UNSIGNED") == "1" and _env == "production":
+        raise RuntimeError(
+            "STRIPE_ALLOW_UNSIGNED=1 is not permitted in production. "
+            "Remove the variable or set COGTRIX_ENV to a non-production value."
+        )
+
     # Create database tables (idempotent; no-op when tables exist)
     import src.api.db.models  # noqa: F401 — registers all ORM model classes
     from src.api.db.engine import Base, engine, validate_connection
