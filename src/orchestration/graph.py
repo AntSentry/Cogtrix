@@ -1192,6 +1192,9 @@ def build_agent_graph(
         getattr(config, "tool_health_check_interval", 20) if config is not None else 20
     )
     _last_tool_health_check_at = [0]
+    _TOOL_QUALITY_GATE_ENABLED = (
+        getattr(config, "tool_quality_gate_enabled", True) if config is not None else True
+    )
 
     # ── Stuck detection ───────────────────────────────────────────────
     # Tracks consecutive tool calls that produce errors.  When the count
@@ -1418,6 +1421,39 @@ def build_agent_graph(
                 _delay = _LLM_RETRY_BASE_DELAY * (2**_attempt)
                 time.sleep(_delay)
         raise last_exc or RuntimeError("LLM invocation failed after all retries")
+
+    # ── Tool output quality gate helpers ──────────────────────────────
+    _SUBSTANCELESS_PREFIXES = ("error:", "no results", "0 results")
+
+    def _is_substanceless(content: Any) -> bool:
+        """Return True if a tool result lacks actionable substance."""
+        if content is None:
+            return True
+        if not isinstance(content, str):
+            return False
+        stripped = content.strip()
+        if not stripped:
+            return True
+        if len(stripped) < 20:
+            return True
+        lower = stripped.lower()
+        if lower.startswith(_SUBSTANCELESS_PREFIXES):
+            return True
+        return False
+
+    def _all_tool_results_substanceless(messages: list[Any]) -> bool:
+        """Return True when the most recent contiguous ToolMessage block is non-empty
+        and every message in it is substanceless.
+        """
+        tool_msgs: list[Any] = []
+        for msg in reversed(messages):
+            if isinstance(msg, ToolMessage):
+                tool_msgs.append(msg)
+            else:
+                break
+        if not tool_msgs:
+            return False
+        return all(_is_substanceless(getattr(m, "content", None)) for m in tool_msgs)
 
     def call_model(state: CogtrixState, config: RunnableConfig) -> dict:
         if llm is None:
@@ -1728,6 +1764,22 @@ def build_agent_graph(
                         )
                     )
                 )
+
+        # ── Tool output quality gate (Layer 3) ──────────────────────────
+        # When every ToolMessage in the most recent turn is substanceless,
+        # inject a hidden SystemMessage that forces the agent to report the
+        # absence of data honestly instead of synthesising from stale context.
+        if _TOOL_QUALITY_GATE_ENABLED and _all_tool_results_substanceless(repaired_state_messages):
+            msgs.append(
+                SystemMessage(
+                    content=(
+                        "All tools returned no data this turn. Do not synthesise an answer "
+                        "from prior context or memory. Report honestly that the tools "
+                        "returned nothing and ask the user how to proceed."
+                    )
+                )
+            )
+            _graph_log.info("Tool output quality gate injected — all tools returned empty")
 
         msgs = _repair_tool_message_pairs(msgs)
         full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)

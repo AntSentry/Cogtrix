@@ -63,3 +63,5 @@ class AgentRunConfig:
     pre_action_confirmation_enabled: bool = False
     # Layer-4: periodic tool-state verification interval (turns); 0 disables
     tool_health_check_interval: int = 20
+    # Layer-3: tool output quality gate; inject honest-answer nudge when all tools return empty
+    tool_quality_gate_enabled: bool = True
