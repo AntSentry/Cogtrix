@@ -52,6 +52,7 @@ _MIN_MEANINGFUL_CHARS_FOR_SUMMARY = 5000  # ignore tiny exchanges
 
 _SESSION_ID_MAX_LEN = 200
 _SLOW_PATH_MAX_FAILURES = 3
+_CHARS_PER_TOKEN = 2  # matches src.memory.tier_cache
 # Max seconds a background summarization job may run before it is considered
 # stuck. The thread continues (Python cannot cancel it) but we stop waiting
 # and allow a fresh submission on the next turn.
@@ -117,6 +118,18 @@ _ERROR_PREFIXES = (
     "**Cannot connect to Ollama.**",
     "**Ollama model not found.**",
 )
+
+
+def _msg_tokens(msg: Any) -> int:
+    """Estimate token count for a single message (chars // 2)."""
+    c = getattr(msg, "content", None)
+    if c is None and isinstance(msg, dict):
+        c = msg.get("content")
+    if isinstance(c, str):
+        return max(1, len(c) // _CHARS_PER_TOKEN)
+    if isinstance(c, list):
+        return max(1, sum(len(s) for s in c if isinstance(s, str)) // _CHARS_PER_TOKEN)
+    return 1
 
 
 def _coerce_content(content: Any) -> str:
@@ -208,6 +221,8 @@ class BaseMemoryManager(ABC):
         self._summary_msg_idx: int = 0
         # When the rolling summary was last refreshed.
         self._summary_last_updated_at: datetime | None = None
+        # Tokens accumulated since the last summary update (Layer-1a TTL).
+        self._tokens_since_summary: int = 0
 
         # Optional vector recall (set via set_embeddings())
         self._vector_store: Any = None  # SessionVectorStore | None
@@ -406,6 +421,27 @@ class BaseMemoryManager(ABC):
                 "Rolling summary expired (%.1fh > %sh) — resetting",
                 age_hours,
                 max_age_hours,
+            )
+            self._reset_summary_state()
+
+    def _check_summary_token_ttl(self) -> None:
+        """Reset the rolling summary when token churn exceeds threshold."""
+        mode_config = getattr(self, "_mode_config", None)
+        if isinstance(mode_config, dict):
+            max_tokens = mode_config.get("summary_max_uncovered_tokens")
+        else:
+            max_tokens = self.config.get("summary_max_uncovered_tokens")
+        if max_tokens is None:
+            return
+
+        with self._hybrid_lock:
+            tokens_since = self._tokens_since_summary
+
+        if tokens_since >= int(max_tokens):
+            log.info(
+                "Rolling summary stale: %d tokens since update (threshold %d) — resetting",
+                tokens_since,
+                max_tokens,
             )
             self._reset_summary_state()
 
@@ -1199,6 +1235,7 @@ class BaseMemoryManager(ABC):
             self._summary = None
             self._summary_msg_idx = 0
             self._summary_last_updated_at = None
+            self._tokens_since_summary = 0
         try:
             meta_path = self._hybrid_meta_path()
             if meta_path.exists():
