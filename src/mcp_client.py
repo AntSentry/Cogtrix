@@ -581,6 +581,25 @@ class MCPManager:
                 return
             self._loop = asyncio.new_event_loop()
 
+            # Suppress the benign shutdown-race RuntimeError so it never reaches
+            # the terminal.  When the thread-pool executor is torn down while an
+            # MCP SSE DNS lookup is still in flight the asyncio default handler
+            # would print the full traceback.  Route it to DEBUG instead.
+            _log = get_logger()
+
+            def _exception_handler(
+                loop: asyncio.AbstractEventLoop, context: dict  # type: ignore[type-arg]
+            ) -> None:
+                exc = context.get("exception")
+                if isinstance(
+                    exc, RuntimeError
+                ) and "cannot schedule new futures after shutdown" in str(exc):
+                    _log.debug("MCP: suppressed shutdown race in background loop: %s", exc)
+                    return
+                loop.default_exception_handler(context)
+
+            self._loop.set_exception_handler(_exception_handler)
+
             def _run_loop() -> None:
                 asyncio.set_event_loop(self._loop)
                 assert self._loop is not None
@@ -944,7 +963,25 @@ class MCPManager:
 
     def close_all(self) -> None:
         """Close all MCP connections and stop the background event loop."""
+        import io
+        import sys
+
         log = get_logger()
+        # The MCP SSE library prints "Error in post_writer" + a full traceback
+        # to sys.stderr when its background task hits a shutdown race.  Capture
+        # that output and redirect it to the debug log so users never see it.
+        _stderr_buf = io.StringIO()
+        _old_stderr = sys.stderr
+        sys.stderr = _stderr_buf
+        try:
+            self._close_all_inner(log)
+        finally:
+            sys.stderr = _old_stderr
+            _captured = _stderr_buf.getvalue().strip()
+            if _captured:
+                log.debug("MCP: suppressed shutdown stderr output:\n%s", _captured)
+
+    def _close_all_inner(self, log: Any) -> None:
         # Cancel the heartbeat task before closing connections so it doesn't
         # attempt reconnects on connections we are intentionally closing.
         self.tools_ready.clear()
