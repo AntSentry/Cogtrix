@@ -30,6 +30,9 @@ class TestScheduledMessageAdminAuth:
     @pytest.fixture(autouse=True)
     def _set_jwt_secret(self, monkeypatch):
         monkeypatch.setenv("COGTRIX_JWT_SECRET", "a" * 64)
+        from src.api.auth import configure_jwt_secret
+
+        configure_jwt_secret("a" * 64)
 
     def _admin_headers(self) -> dict[str, str]:
         from src.api.auth import create_access_token
@@ -355,6 +358,9 @@ class TestReloadConfigUsesLoadConfig:
     @pytest.fixture(autouse=True)
     def _set_jwt_secret(self, monkeypatch):
         monkeypatch.setenv("COGTRIX_JWT_SECRET", "a" * 64)
+        from src.api.auth import configure_jwt_secret
+
+        configure_jwt_secret("a" * 64)
 
     def test_reload_preserves_models_registry(self, tmp_path):
         """After reload, app.state.config.models must contain parsed aliases."""
