@@ -54,6 +54,7 @@ class TestReasoningMemoryManager:
         assert manager._mode_config["track_reasoning"] is True
         assert manager._mode_config["track_decisions"] is True
         assert manager._mode_config["max_decisions"] == 20
+        assert manager._mode_config["summary_max_age_hours"] == 24
 
     def test_custom_config(self):
         """Test custom configuration overrides defaults."""

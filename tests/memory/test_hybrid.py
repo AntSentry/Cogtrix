@@ -1,6 +1,7 @@
 """Tests for hybrid memory: summarization + vector recall."""
 
-from unittest.mock import MagicMock
+from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -332,6 +333,95 @@ class TestHybridPersistence:
         assert not meta_path.exists()
         assert mgr._summary is None
         assert mgr._summary_msg_idx == 0
+
+    def test_summary_timestamp_persists_and_round_trips(self, tmp_path):
+        store = JsonFileMemoryStore(base_dir=str(tmp_path))
+        mgr = ConversationMemoryManager(store, "ts-test", {"working_memory_size": 4})
+        mgr.update("hello", "hi")
+        mgr.update("second", "reply")
+        stamp = datetime.now(UTC).replace(microsecond=0)
+        mgr._summary = "Timestamped summary"
+        mgr._summary_msg_idx = 4
+        mgr._summary_last_updated_at = stamp
+        mgr.save()
+
+        meta = mgr._hybrid_meta_path()
+        assert meta.exists()
+
+        mgr2 = ConversationMemoryManager(store, "ts-test", {"working_memory_size": 4})
+        mgr2.load()
+
+        assert mgr2._summary == "Timestamped summary"
+        assert mgr2._summary_msg_idx == 4
+        assert mgr2._summary_last_updated_at == stamp
+
+    def test_summary_ttl_expires_on_reasoning_load(self, tmp_path):
+        store = JsonFileMemoryStore(base_dir=str(tmp_path))
+        mgr = ReasoningMemoryManager(store, "ttl-test", {"summary_max_age_hours": 24})
+        mgr.update("hello", "hi")
+        mgr.update("second", "reply")
+        expired_at = datetime.now(UTC) - timedelta(hours=25)
+        mgr._summary = "Expired summary"
+        mgr._summary_msg_idx = 4
+        mgr._summary_last_updated_at = expired_at
+        mgr.save()
+
+        meta = mgr._hybrid_meta_path()
+        assert meta.exists()
+
+        mgr2 = ReasoningMemoryManager(store, "ttl-test", {"summary_max_age_hours": 24})
+        mgr2.load()
+
+        assert mgr2._summary is None
+        assert mgr2._summary_msg_idx == 0
+        assert mgr2._summary_last_updated_at is None
+        assert not meta.exists()
+
+    def test_summary_ttl_disabled_preserves_old_summary(self, tmp_path):
+        store = JsonFileMemoryStore(base_dir=str(tmp_path))
+        mgr = ConversationMemoryManager(
+            store,
+            "ttl-disabled",
+            {"summary_max_age_hours": None, "working_memory_size": 4},
+        )
+        mgr.update("hello", "hi")
+        mgr.update("second", "reply")
+        expired_at = datetime.now(UTC) - timedelta(days=365)
+        mgr._summary = "Persistent summary"
+        mgr._summary_msg_idx = 4
+        mgr._summary_last_updated_at = expired_at
+        mgr.save()
+
+        mgr2 = ConversationMemoryManager(
+            store,
+            "ttl-disabled",
+            {"summary_max_age_hours": None, "working_memory_size": 4},
+        )
+        mgr2.load()
+
+        assert mgr2._summary == "Persistent summary"
+        assert mgr2._summary_msg_idx == 4
+        assert mgr2._summary_last_updated_at == expired_at
+
+    def test_run_slow_path_refreshes_summary_timestamp(self, tmp_path):
+        store = JsonFileMemoryStore(base_dir=str(tmp_path))
+        mgr = ConversationMemoryManager(store, "slow-path", {"working_memory_size": 4})
+        mgr.set_llm(MagicMock())
+        mgr._ensure_embeddings_initialized = MagicMock()
+
+        before = datetime.now(UTC)
+        with patch("src.memory.summarizer.generate_summary", return_value="Fresh summary"):
+            mgr._run_slow_path([HumanMessage(content="hello")], unsummarized_end=1)
+
+        assert mgr._summary == "Fresh summary"
+        assert mgr._summary_msg_idx == 1
+        assert mgr._summary_last_updated_at is not None
+        assert mgr._summary_last_updated_at >= before
+
+        meta = mgr._hybrid_meta_path()
+        assert meta.exists()
+        payload = meta.read_text(encoding="utf-8")
+        assert "_summary_last_updated_at" in payload
 
     def test_load_without_meta_file(self, tmp_path):
         """Loading when no meta file exists is graceful."""

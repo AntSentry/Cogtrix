@@ -80,6 +80,7 @@ class ReasoningMemoryManager(BaseMemoryManager):
         "max_decisions": 20,
         "max_alternatives": 10,
         "prefix_max_stale_turns": 3,
+        "summary_max_age_hours": 24,
     }
 
     def __init__(
@@ -295,6 +296,7 @@ class ReasoningMemoryManager(BaseMemoryManager):
         self._messages = self.store.load_history(self.session_id)
         self._messages = self.sanitize_history(self._messages)
         self._load_hybrid_meta()
+        self._check_summary_ttl()
         self._load_tier_cache()
         self._load_mode_meta()
         self._clamp_summary_idx()

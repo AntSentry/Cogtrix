@@ -44,6 +44,7 @@ class TestConversationMemoryManager:
         manager = ConversationMemoryManager(MockStore(), "test")
         assert manager._mode_config["working_memory_size"] == 25
         assert manager._mode_config["summary_threshold"] == 35
+        assert manager._mode_config["summary_max_age_hours"] is None
         assert manager._mode_config["entity_extraction"] is False
         assert manager._mode_config["rag_enabled"] is False
 

@@ -49,6 +49,7 @@ class ConversationMemoryManager(BaseMemoryManager):
     DEFAULT_CONFIG: dict[str, Any] = {
         "working_memory_size": 25,
         "summary_threshold": 35,
+        "summary_max_age_hours": None,
         "entity_extraction": False,
         "rag_enabled": False,
         "rag_top_k": 3,
@@ -92,6 +93,7 @@ class ConversationMemoryManager(BaseMemoryManager):
         self._messages = self.store.load_history(self.session_id)
         self._messages = self.sanitize_history(self._messages)
         self._load_hybrid_meta()
+        self._check_summary_ttl()
         self._load_tier_cache()
         self._load_mode_meta()
         self._clamp_summary_idx()

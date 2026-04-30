@@ -206,6 +206,8 @@ class BaseMemoryManager(ABC):
         self._summary: str | None = None
         # How many messages (from the start) are covered by the summary.
         self._summary_msg_idx: int = 0
+        # When the rolling summary was last refreshed.
+        self._summary_last_updated_at: datetime | None = None
 
         # Optional vector recall (set via set_embeddings())
         self._vector_store: Any = None  # SessionVectorStore | None
@@ -340,6 +342,7 @@ class BaseMemoryManager(ABC):
         with self._hybrid_lock:
             summary = self._summary
             summary_idx = self._summary_msg_idx
+            summary_updated_at = self._summary_last_updated_at
 
         if summary is None and summary_idx == 0:
             meta_path = self._hybrid_meta_path()
@@ -350,6 +353,8 @@ class BaseMemoryManager(ABC):
             "_summary": summary,
             "_summary_msg_idx": summary_idx,
         }
+        if summary_updated_at is not None:
+            meta["_summary_last_updated_at"] = summary_updated_at.isoformat()
         try:
             from src.utils.atomic_write import atomic_write_json
 
@@ -368,8 +373,42 @@ class BaseMemoryManager(ABC):
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             self._summary = meta.get("_summary")
             self._summary_msg_idx = meta.get("_summary_msg_idx", 0)
+            raw_summary_updated_at = meta.get("_summary_last_updated_at")
+            if raw_summary_updated_at:
+                self._summary_last_updated_at = datetime.fromisoformat(raw_summary_updated_at)
+            else:
+                self._summary_last_updated_at = None
         except Exception as exc:
             log.warning("Failed to load hybrid meta: %s", exc)
+
+    def _get_summary_max_age_hours(self) -> float | int | None:
+        """Return the configured summary TTL in hours, if any."""
+        mode_config = getattr(self, "_mode_config", None)
+        if isinstance(mode_config, dict):
+            return mode_config.get("summary_max_age_hours")
+        return self.config.get("summary_max_age_hours")
+
+    def _check_summary_ttl(self) -> None:
+        """Reset an expired rolling summary when a TTL is configured."""
+        max_age_hours = self._get_summary_max_age_hours()
+        if max_age_hours is None:
+            return
+
+        with self._hybrid_lock:
+            summary = self._summary
+            summary_updated_at = self._summary_last_updated_at
+
+        if summary is None or summary_updated_at is None:
+            return
+
+        age_hours = (datetime.now(UTC) - summary_updated_at).total_seconds() / 3600
+        if age_hours > float(max_age_hours):
+            log.info(
+                "Rolling summary expired (%.1fh > %sh) — resetting",
+                age_hours,
+                max_age_hours,
+            )
+            self._reset_summary_state()
 
     def _mode_meta_path(self) -> Path:
         """Return the path for mode-specific state."""
@@ -379,7 +418,15 @@ class BaseMemoryManager(ABC):
     def _save_mode_meta(self) -> None:
         """Persist mode-specific state (from to_dict) to a file."""
         data = self.to_dict()
-        for key in ("mode", "version", "session_id", "config", "_summary", "_summary_msg_idx"):
+        for key in (
+            "mode",
+            "version",
+            "session_id",
+            "config",
+            "_summary",
+            "_summary_msg_idx",
+            "_summary_last_updated_at",
+        ):
             data.pop(key, None)
         data.pop("messages", None)
         if not data:
@@ -585,7 +632,7 @@ class BaseMemoryManager(ABC):
         No-op when the pool cannot be acquired (logs a warning).
         """
         with self._hybrid_lock:
-            messages_snapshot = list(self._messages) if hasattr(self, "_messages") else []
+            messages_snapshot = list(getattr(self, "_messages", []))
             current_snapshot = self._tier_cache
             summary = self._summary or ""
             summary_msg_idx = self._summary_msg_idx
@@ -663,6 +710,7 @@ class BaseMemoryManager(ABC):
                 with self._hybrid_lock:
                     self._summary = new_summary
                     self._summary_msg_idx = unsummarized_end
+                    self._summary_last_updated_at = datetime.now(UTC)
                 if is_verbose():
                     log.debug(
                         "Background summary updated in %.2fs, covers messages 0..%d (%d tokens est.)",
@@ -1113,6 +1161,19 @@ class BaseMemoryManager(ABC):
         if self._vector_store is not None:
             self._vector_store.save()
 
+    def _reset_summary_state(self) -> None:
+        """Clear just the rolling summary and its persisted metadata."""
+        with self._hybrid_lock:
+            self._summary = None
+            self._summary_msg_idx = 0
+            self._summary_last_updated_at = None
+        try:
+            meta_path = self._hybrid_meta_path()
+            if meta_path.exists():
+                meta_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
     def shutdown(self) -> None:
         """Cancel background work and save final state.
 
@@ -1164,8 +1225,7 @@ class BaseMemoryManager(ABC):
         Default is a no-op (subclasses should call super().clear()).
         """
         self.join_background()
-        self._summary = None
-        self._summary_msg_idx = 0
+        self._reset_summary_state()
         with self._hybrid_lock:
             self._tier_cache = None
             self._tier_cache_ready = False
@@ -1275,9 +1335,12 @@ class BaseMemoryManager(ABC):
         with self._hybrid_lock:
             summary = self._summary
             summary_idx = self._summary_msg_idx
+            summary_updated_at = self._summary_last_updated_at
         if summary is not None:
             d["_summary"] = summary
             d["_summary_msg_idx"] = summary_idx
+        if summary_updated_at is not None:
+            d["_summary_last_updated_at"] = summary_updated_at.isoformat()
         return d
 
     def from_dict(self, data: dict[str, Any]) -> None:
@@ -1304,3 +1367,8 @@ class BaseMemoryManager(ABC):
         with self._hybrid_lock:
             self._summary = data.get("_summary")
             self._summary_msg_idx = data.get("_summary_msg_idx", 0)
+            raw_summary_updated_at = data.get("_summary_last_updated_at")
+            if raw_summary_updated_at:
+                self._summary_last_updated_at = datetime.fromisoformat(raw_summary_updated_at)
+            else:
+                self._summary_last_updated_at = None
