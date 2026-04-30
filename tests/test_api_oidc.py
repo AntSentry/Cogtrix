@@ -181,8 +181,8 @@ class TestValidate:
 
 
 class TestSigningKeyResolution:
-    def test_no_kid_in_header_uses_first_key(self) -> None:
-        """Token without a kid header — validator falls back to first JWKS key."""
+    def test_no_kid_in_header_is_rejected(self) -> None:
+        """Token without a kid header must be rejected explicitly."""
         now = datetime.now(UTC)
         claims = {
             "sub": "no-kid-user",
@@ -195,8 +195,8 @@ class TestSigningKeyResolution:
 
         validator = _make_validator()
         with patch(_PATCH_URLOPEN, _urlopen_for_jwks(_RSA_KEY, _KID)):
-            result = validator.validate(token)
-        assert result["sub"] == "no-kid-user"
+            with pytest.raises(jwt.InvalidTokenError, match="kid header required"):
+                validator.validate(token)
 
     def test_kid_not_found_forces_cache_refresh(self) -> None:
         """When kid is absent from cached JWKS, validator fetches once more."""

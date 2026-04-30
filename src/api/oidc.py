@@ -125,22 +125,19 @@ class OIDCValidator:
         """Return the signing key matching ``kid``, refreshing the cache if needed."""
         jwks_set = self._load_jwks()
 
-        if kid is not None:
-            for k in jwks_set.keys:
-                if k.key_id == kid:
-                    return k
-            # kid not in cache — may be stale; force one refresh
-            log.debug("kid %r not in cached JWKS — forcing refresh", kid)
-            jwks_set = self._load_jwks(force=True)
-            for k in jwks_set.keys:
-                if k.key_id == kid:
-                    return k
-            raise InvalidTokenError(f"No key with kid={kid!r} found in JWKS")
+        if kid is None:
+            raise InvalidTokenError("kid header required")
 
-        # No kid header — use the first available key (single-key JWKS set)
-        if jwks_set.keys:
-            return jwks_set.keys[0]
-        raise InvalidTokenError("JWKS contains no usable keys")
+        for k in jwks_set.keys:
+            if k.key_id == kid:
+                return k
+        # kid not in cache — may be stale; force one refresh
+        log.debug("kid %r not in cached JWKS — forcing refresh", kid)
+        jwks_set = self._load_jwks(force=True)
+        for k in jwks_set.keys:
+            if k.key_id == kid:
+                return k
+        raise InvalidTokenError(f"No key with kid={kid!r} found in JWKS")
 
     def _load_jwks(self, *, force: bool = False) -> jwt.PyJWKSet:
         """Return the cached JWKS set, fetching from the network when expired."""
