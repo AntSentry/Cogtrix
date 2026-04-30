@@ -65,6 +65,14 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4G
+        reservations:
+          cpus: "0.5"
+          memory: 1G
     volumes:
       - cogtrix-data:/data
       - ./data/log:/data/log
