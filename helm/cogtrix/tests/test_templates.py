@@ -412,6 +412,38 @@ class TestServiceAccount:
         assert sa["metadata"]["name"] == "my-sa"
 
 
+class TestServiceAccountRBAC:
+    """ServiceAccount RBAC toggling."""
+
+    def test_rbac_created_by_default(self):
+        docs = _helm_template()
+        role = _find(docs, "Role")
+        binding = _find(docs, "RoleBinding")
+        assert role is not None
+        assert binding is not None
+        assert role["metadata"]["name"] == "test-release-cogtrix"
+        assert binding["metadata"]["name"] == "test-release-cogtrix"
+
+    def test_rbac_rules_are_read_only(self):
+        docs = _helm_template()
+        role = _find(docs, "Role")
+        assert role is not None
+        rules = role["rules"]
+        assert len(rules) == 2
+
+        configmap_rule = next(rule for rule in rules if "configmaps" in rule["resources"])
+        secret_rule = next(rule for rule in rules if "secrets" in rule["resources"])
+        assert configmap_rule["verbs"] == ["get"]
+        assert secret_rule["verbs"] == ["get"]
+        assert configmap_rule["resourceNames"] == ["test-release-cogtrix-config"]
+        assert secret_rule["resourceNames"] == ["test-release-cogtrix"]
+
+    def test_rbac_not_created_when_disabled(self):
+        docs = _helm_template("--set", "serviceAccount.rbac.enabled=false")
+        assert _find(docs, "Role") is None
+        assert _find(docs, "RoleBinding") is None
+
+
 class TestPersistenceModes:
     """Stateful (PVC) vs Stateless (emptyDir)."""
 
