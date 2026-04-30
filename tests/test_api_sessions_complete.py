@@ -447,6 +447,24 @@ class TestMessagesExtra:
         )
         assert r.status_code == 200
 
+    def test_clear_history_turn_in_progress_returns_409(self, client, tokens, app, session_id):
+        live = MagicMock()
+        turn_lock = MagicMock()
+        turn_lock.locked.return_value = True
+        live.turn_lock = turn_lock
+        live.memory_manager = MagicMock()
+
+        mock_reg = MagicMock()
+        mock_reg.get_cached = AsyncMock(return_value=live)
+        app.state.session_registry = mock_reg
+
+        r = client.delete(
+            f"/api/v1/sessions/{session_id}/messages",
+            headers=_h(tokens["owner"]),
+        )
+        assert r.status_code == 409
+        assert r.json()["error"]["code"] == "TURN_IN_PROGRESS"
+
     def test_send_message_no_auth_returns_401(self, client, session_id, app):
         mock_reg = MagicMock()
         mock_reg.get_cached = AsyncMock(return_value=None)

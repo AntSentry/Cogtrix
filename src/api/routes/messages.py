@@ -382,6 +382,7 @@ async def list_messages(
         200: {"description": "History cleared."},
         401: {"description": "Not authenticated."},
         403: {"description": "Forbidden (FORBIDDEN)."},
+        409: {"description": "Agent turn in progress (TURN_IN_PROGRESS)."},
         404: {"description": "Session not found (SESSION_NOT_FOUND)."},
     },
 )
@@ -416,35 +417,44 @@ async def clear_history(
 
     msg_repo = MessageRepository(db)
 
-    if keep_last > 0:
-        # Bulk delete: fetch only message IDs (not full rows), then issue a
-        # single DELETE … WHERE id IN (…) rather than a per-row loop.  This
-        # avoids loading large message payloads into memory for large sessions.
-        from sqlalchemy import delete as _delete
-        from sqlalchemy import select as _select
-
-        from src.api.db.models import Message
-
-        id_rows = await db.execute(
-            _select(Message.id)
-            .where(Message.session_id == session_id)
-            .order_by(Message.created_at.asc(), Message.id.asc())
-        )
-        all_ids = [r[0] for r in id_rows.all()]
-        ids_to_delete = all_ids[: max(0, len(all_ids) - keep_last)]
-        if ids_to_delete:
-            await db.execute(_delete(Message).where(Message.id.in_(ids_to_delete)))
-            await db.flush()
-    else:
-        await msg_repo.delete_by_session(session_id)
-
-    await db.commit()
-
-    # Clear or trim in-memory memory manager if session is warm.
-    # clear() joins the background summarization thread and unlinks files — run in thread.
     registry = getattr(request.app.state, "session_registry", None)
-    if registry is not None:
-        sess = await registry.get_cached(session_id)
+    sess = await registry.get_cached(session_id) if registry is not None else None
+    if sess is not None and sess.turn_lock.locked():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "TURN_IN_PROGRESS",
+                "message": "An agent turn is already in progress for this session.",
+            },
+        )
+
+    async def _apply_clear() -> None:
+        if keep_last > 0:
+            # Bulk delete: fetch only message IDs (not full rows), then issue a
+            # single DELETE … WHERE id IN (…) rather than a per-row loop.  This
+            # avoids loading large message payloads into memory for large sessions.
+            from sqlalchemy import delete as _delete
+            from sqlalchemy import select as _select
+
+            from src.api.db.models import Message
+
+            id_rows = await db.execute(
+                _select(Message.id)
+                .where(Message.session_id == session_id)
+                .order_by(Message.created_at.asc(), Message.id.asc())
+            )
+            all_ids = [r[0] for r in id_rows.all()]
+            ids_to_delete = all_ids[: max(0, len(all_ids) - keep_last)]
+            if ids_to_delete:
+                await db.execute(_delete(Message).where(Message.id.in_(ids_to_delete)))
+                await db.flush()
+        else:
+            await msg_repo.delete_by_session(session_id)
+
+        await db.commit()
+
+        # Clear or trim in-memory memory manager if session is warm.
+        # clear() joins the background summarization thread and unlinks files — run in thread.
         if sess is not None and sess.memory_manager is not None:
             mm = sess.memory_manager
             try:
@@ -454,6 +464,12 @@ async def clear_history(
                     await asyncio.to_thread(mm.trim, keep_last)
             except Exception as exc:
                 log.warning("Memory clear/trim failed for session %s: %s", session_id, exc)
+
+    if sess is not None:
+        async with sess.turn_lock:
+            await _apply_clear()
+    else:
+        await _apply_clear()
 
     return APIResponse(data=None)
 
