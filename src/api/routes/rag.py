@@ -37,6 +37,7 @@ from src.api.auth import TokenData, get_current_user, require_admin
 from src.api.db.engine import get_db
 from src.api.db.models import RagDocument
 from src.api.pagination import decode_cursor, encode_cursor
+from src.api.rag_index import load_faiss_store
 from src.api.schemas.common import APIResponse, CursorPage
 from src.api.schemas.rag import DocumentOut, RAGChunkOut, RAGSearchRequest, RAGSearchResponse
 from src.api.tasks.rag import ingest_document_task
@@ -484,11 +485,6 @@ def _search_faiss(
     returns ([], 0) rather than raising.
     """
     try:
-        from langchain_community.vectorstores import FAISS
-    except ImportError:
-        return [], 0
-
-    try:
         from src.tools.rag import _get_embeddings
 
         embeddings = _get_embeddings()
@@ -504,14 +500,9 @@ def _search_faiss(
         if not vectordb_dir.exists():
             continue
         try:
-            # allow_dangerous_deserialization is safe here: vectordb_dir is
-            # written exclusively by the server-side ingest pipeline and is
-            # never user-controlled after upload.
-            store = FAISS.load_local(
-                str(vectordb_dir),
-                embeddings,
-                allow_dangerous_deserialization=True,
-            )
+            store = load_faiss_store(vectordb_dir, embeddings)
+            if store is None:
+                continue
             results = store.similarity_search_with_score(query, k=top_k)
             docs_searched += 1
             for chunk_idx, (langchain_doc, score) in enumerate(results):

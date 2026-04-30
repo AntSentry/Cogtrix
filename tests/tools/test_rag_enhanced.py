@@ -63,7 +63,6 @@ class TestIngestMany:
         prepared = {str(path): (str(path), [_fake_document(source=path.name)]) for path in paths}
 
         mock_store = MagicMock()
-        mock_store.save_local = MagicMock()
 
         def fake_prepare(path, cfg):
             return prepared.get(str(path))
@@ -72,6 +71,7 @@ class TestIngestMany:
             patch("src.rag.ingest._prepare_ingest_file", side_effect=fake_prepare) as mock_prepare,
             patch("src.rag.ingest._create_embeddings", return_value=MagicMock()),
             patch("src.rag.ingest.FAISS.from_documents", return_value=mock_store) as mock_faiss,
+            patch("src.rag.ingest.save_faiss_store") as mock_save_store,
         ):
             result = ingest_many(paths, config)
 
@@ -79,7 +79,7 @@ class TestIngestMany:
         assert all(result.values())
         assert mock_prepare.call_count == 3
         mock_faiss.assert_called_once()
-        mock_store.save_local.assert_called_once()
+        mock_save_store.assert_called_once_with(mock_store, config.vectordb_dir / "faiss_index")
 
     def test_partial_failure(self, tmp_path: Path):
         """When some files fail, successes and failures are reported correctly."""
@@ -96,12 +96,12 @@ class TestIngestMany:
             return None
 
         mock_store = MagicMock()
-        mock_store.save_local = MagicMock()
 
         with (
             patch("src.rag.ingest._prepare_ingest_file", side_effect=alternating),
             patch("src.rag.ingest._create_embeddings", return_value=MagicMock()),
             patch("src.rag.ingest.FAISS.from_documents", return_value=mock_store),
+            patch("src.rag.ingest.save_faiss_store") as mock_save_store,
         ):
             paths: list[str | Path] = [tmp_path / f"file{i}.txt" for i in range(4)]
             result = ingest_many(paths, config)
@@ -110,7 +110,7 @@ class TestIngestMany:
         failures = len(result) - successes
         assert successes == 2
         assert failures == 2
-        mock_store.save_local.assert_called_once()
+        mock_save_store.assert_called_once_with(mock_store, config.vectordb_dir / "faiss_index")
 
     def test_builds_single_index_from_all_chunks(self, tmp_path: Path):
         from src.rag.ingest import ingest_many
@@ -122,12 +122,12 @@ class TestIngestMany:
             return str(path), [_fake_document(source=Path(path).name)]
 
         mock_store = MagicMock()
-        mock_store.save_local = MagicMock()
 
         with (
             patch("src.rag.ingest._prepare_ingest_file", side_effect=fake_prepare),
             patch("src.rag.ingest._create_embeddings", return_value=MagicMock()),
             patch("src.rag.ingest.FAISS.from_documents", return_value=mock_store) as mock_faiss,
+            patch("src.rag.ingest.save_faiss_store") as mock_save_store,
         ):
             result = ingest_many(paths, config)
 
@@ -135,7 +135,7 @@ class TestIngestMany:
         mock_faiss.assert_called_once()
         docs_arg, _embeddings_arg = mock_faiss.call_args.args
         assert len(docs_arg) == 2
-        mock_store.save_local.assert_called_once()
+        mock_save_store.assert_called_once_with(mock_store, config.vectordb_dir / "faiss_index")
 
     def test_worker_cap_at_eight(self, tmp_path: Path):
         """Workers are capped at min(len(paths), workers, 8)."""
