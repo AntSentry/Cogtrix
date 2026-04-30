@@ -118,6 +118,61 @@ helm upgrade cogtrix ./helm/cogtrix \
   --set autoscaling.maxReplicas=10
 ```
 
+## Secrets Management
+
+> **WARNING:** Never commit a `values.yaml` (or any file) containing live secrets to version control.
+> The inline `secrets` stanza is intended for **development only**.
+
+### Option A: External Secrets Operator (recommended for production)
+
+Configure `externalSecrets` to sync secrets from a secret manager (Vault, AWS Secrets Manager, GCP Secret Manager, Azure Key Vault, etc.):
+
+```yaml
+externalSecrets:
+  enabled: true
+  secretStoreRef:
+    name: vault-backend
+    kind: ClusterSecretStore
+  data:
+    - secretKey: jwt-secret
+      remoteRef:
+        key: cogtrix/jwt
+        property: secret
+    - secretKey: openai-api-key
+      remoteRef:
+        key: cogtrix/llm
+        property: openai
+```
+
+### Option B: helm-secrets + SOPS
+
+Encrypt secrets with Mozilla SOPS and decrypt at deploy time:
+
+```bash
+# secrets.yaml is encrypted with SOPS
+helm secrets install cogtrix ./helm/cogtrix \
+  -f values.yaml \
+  -f secrets.yaml
+```
+
+### Option C: Sealed Secrets
+
+Encrypt secrets into SealedSecret resources with `kubeseal`:
+
+```bash
+kubeseal --controller-namespace=kube-system \
+  --format yaml < my-secret.yaml > templates/sealed-secret.yaml
+```
+
+### Option D: Inline (development only)
+
+```bash
+helm install cogtrix ./helm/cogtrix \
+  --set secrets.enabled=true \
+  --set secrets.jwtSecret="$(openssl rand -base64 32)" \
+  --set secrets.openaiApiKey="sk-..."
+```
+
 ## Security
 
 - Runs as non-root user (UID/GID 1000)
