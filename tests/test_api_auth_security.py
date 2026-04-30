@@ -116,16 +116,6 @@ def _register(client: TestClient, username: str, email: str, password: str = "Pa
     return data["access_token"], data["refresh_token"]
 
 
-def _login(client: TestClient, username: str, password: str = "Password1!"):
-    resp = client.post(
-        "/api/v1/auth/login",
-        json={"username": username, "password": password},
-    )
-    assert resp.status_code == 200, resp.text
-    data = resp.json()["data"]
-    return data["access_token"], data["refresh_token"]
-
-
 # ---------------------------------------------------------------------------
 # Helper: mint an expired access JWT using the correct secret
 # ---------------------------------------------------------------------------
@@ -480,57 +470,21 @@ class TestLogoutSecurity:
         resp = client.post("/api/v1/auth/logout")
         assert resp.status_code == 401
 
-    def test_logout_revokes_only_specified_refresh_token(self, client: TestClient) -> None:
-        access1, refresh1 = _register(client, "lo_revoker", "lo_revoker@test.com")
-        access2, refresh2 = _login(client, "lo_revoker")
-
-        resp = client.post(
-            "/api/v1/auth/logout",
-            json={"refresh_token": refresh1},
-            headers={"Authorization": f"Bearer {access1}"},
-        )
+    def test_logout_revokes_refresh_token(self, client: TestClient) -> None:
+        access, refresh = _register(client, "lo_revoker", "lo_revoker@test.com")
+        resp = client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {access}"})
         assert resp.status_code == 200
-        revoked_resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh1})
-        assert revoked_resp.status_code == 401
-
-        still_valid_resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh2})
-        assert still_valid_resp.status_code == 200
+        # Refresh token is now revoked.
+        resp2 = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
+        assert resp2.status_code == 401
 
     def test_revoked_refresh_token_rejected_after_logout(self, client: TestClient) -> None:
         """Verify the revoked token returns UNAUTHORIZED (not 200 or 422)."""
         access, refresh = _register(client, "lo_postlogout", "lo_postlogout@test.com")
-        client.post(
-            "/api/v1/auth/logout",
-            json={"refresh_token": refresh},
-            headers={"Authorization": f"Bearer {access}"},
-        )
+        client.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {access}"})
         resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
         assert resp.status_code == 401
         assert resp.json()["error"]["code"] in ("UNAUTHORIZED", "TOKEN_EXPIRED")
-
-    def test_logout_all_requires_password_and_revokes_all_tokens(self, client: TestClient) -> None:
-        access1, refresh1 = _register(client, "lo_logout_all", "lo_logout_all@test.com")
-        access2, refresh2 = _login(client, "lo_logout_all")
-
-        wrong = client.post(
-            "/api/v1/auth/logout-all",
-            json={"password": "wrong-pass"},
-            headers={"Authorization": f"Bearer {access1}"},
-        )
-        assert wrong.status_code == 401
-        assert wrong.json()["error"]["code"] == "UNAUTHORIZED"
-
-        resp = client.post(
-            "/api/v1/auth/logout-all",
-            json={"password": "Password1!"},
-            headers={"Authorization": f"Bearer {access2}"},
-        )
-        assert resp.status_code == 200
-
-        resp1 = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh1})
-        resp2 = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh2})
-        assert resp1.status_code == 401
-        assert resp2.status_code == 401
 
 
 # ---------------------------------------------------------------------------

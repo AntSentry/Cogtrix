@@ -379,10 +379,8 @@ class TestLogout:
     def test_logout_success(self, client):
         r = _register(client)
         token = r.json()["data"]["access_token"]
-        refresh = r.json()["data"]["refresh_token"]
         r2 = client.post(
             "/api/v1/auth/logout",
-            json={"refresh_token": refresh},
             headers={"Authorization": f"Bearer {token}"},
         )
         assert r2.status_code == 200
@@ -395,7 +393,6 @@ class TestLogout:
     def test_logout_with_invalid_token_returns_401(self, client):
         r = client.post(
             "/api/v1/auth/logout",
-            json={"refresh_token": "whatever"},
             headers={"Authorization": "Bearer invalid.jwt.token"},
         )
         assert r.status_code == 401
