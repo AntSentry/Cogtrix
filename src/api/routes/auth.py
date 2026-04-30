@@ -177,8 +177,8 @@ async def register(
 )
 @limiter.limit("5/minute")
 async def login(
-    body: LoginRequest,
     request: Request,
+    body: LoginRequest,
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[TokenPair]:
     """Authenticate with username/email + password and return a token pair.
@@ -226,8 +226,8 @@ async def login(
 )
 @limiter.limit("5/minute")
 async def refresh(
-    body: RefreshRequest,
     request: Request,
+    body: RefreshRequest,
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[TokenPair]:
     """Rotate the refresh token and issue a new access + refresh token pair.
