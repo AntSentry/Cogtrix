@@ -142,6 +142,20 @@ async def provision_jit_user(
         team_repo = TeamRepository(db)
         team = await team_repo.get_by_id(config.auto_team_id)
         if team is not None:
+            if team.org_id != org_id:
+                log.warning(
+                    "JIT: security alert — auto_team_id %s belongs to org %s, " "not user's org %s",
+                    config.auto_team_id,
+                    team.org_id,
+                    org_id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail={
+                        "code": "JIT_TEAM_ORG_MISMATCH",
+                        "message": "Team configuration error.",
+                    },
+                )
             existing_m = await team_repo.get_membership(config.auto_team_id, new_user.id)
             if existing_m is None:
                 await team_repo.add_member(

@@ -271,6 +271,45 @@ class TestProvisionJITUser:
 
         asyncio.run(_run())
 
+    def test_auto_team_cross_org_raises_500(self, sf):
+        """Auto-team must belong to the user's org — cross-org is a security violation."""
+        from fastapi import HTTPException
+
+        from src.api.jit.provisioning import provision_jit_user
+
+        async def _run():
+            org_a_id = _uid()
+            org_b_id = _uid()
+            team_b_id = _uid()
+
+            async with sf() as db:
+                org_repo = OrganizationRepository(db)
+                team_repo = TeamRepository(db)
+                await org_repo.create(org_id=org_a_id, name="JIT Org A", slug="jit-org-a")
+                await org_repo.create(org_id=org_b_id, name="JIT Org B", slug="jit-org-b")
+                await team_repo.create(team_id=team_b_id, org_id=org_b_id, name="Team B")
+                await db.commit()
+
+            # Config points to org A, but auto_team_id belongs to org B.
+            cfg = JITConfig(enabled=True, org_id=org_a_id, auto_team_id=team_b_id)
+
+            with pytest.raises(HTTPException) as exc_info:
+                async with sf() as db:
+                    await provision_jit_user(
+                        email="cross@example.com", username="cross", config=cfg, db=db
+                    )
+
+            assert exc_info.value.status_code == 500
+            assert exc_info.value.detail["code"] == "JIT_TEAM_ORG_MISMATCH"
+
+            # Verify user was NOT added to the cross-org team.
+            async with sf() as db:
+                team_repo = TeamRepository(db)
+                count = await team_repo.count_members(team_b_id)
+            assert count == 0
+
+        asyncio.run(_run())
+
     def test_username_deduplication(self, sf):
         from src.api.jit.provisioning import provision_jit_user
 
