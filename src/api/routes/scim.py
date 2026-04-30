@@ -303,10 +303,13 @@ async def scim_patch_user(
 
     # Compute intended new values before mutating the ORM object so we can
     # check uniqueness without triggering SQLAlchemy autoflush (BUG-121).
-    target_username = user.username
-    target_email = user.email
-    for op in body.Operations:
-        target_username, target_email = _compute_patch_target(target_username, target_email, op)
+    try:
+        target_username = user.username
+        target_email = user.email
+        for op in body.Operations:
+            target_username, target_email = _compute_patch_target(target_username, target_email, op)
+    except ValueError as exc:
+        return _scim_error(400, str(exc), scim_type="invalidValue")
 
     if target_username != user.username:
         conflict = await repo.get_by_username(target_username)
@@ -318,8 +321,11 @@ async def scim_patch_user(
             return _scim_uniqueness_error()
 
     # Now that uniqueness is verified, apply mutations.
-    for op in body.Operations:
-        _apply_patch_op(user, op)
+    try:
+        for op in body.Operations:
+            _apply_patch_op(user, op)
+    except ValueError as exc:
+        return _scim_error(400, str(exc), scim_type="invalidValue")
 
     try:
         await db.commit()
@@ -349,9 +355,9 @@ def _compute_patch_target(username: str, email: str, op: Any) -> tuple[str, str]
     elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
         emails = value if isinstance(value, list) else value.get("emails", [])
         if emails:
-            new_email = (
+            new_email = _normalize_scim_email_value(
                 emails[0].get("value", email) if isinstance(emails[0], dict) else emails[0]
-            ).lower()
+            )
             return username, new_email
     elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
         # active does not affect username/email
@@ -372,15 +378,22 @@ def _apply_patch_op(user: User, op: Any) -> None:
         elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
             emails = value if isinstance(value, list) else value.get("emails", [])
             if emails:
-                user.email = (
+                user.email = _normalize_scim_email_value(
                     emails[0].get("value", user.email) if isinstance(emails[0], dict) else emails[0]
-                ).lower()
+                )
         elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
             active_value = value if path == "active" else value.get("active")
             parsed = _parse_scim_bool(active_value)
             if parsed is not None:
                 user.is_active = parsed
     # "remove" ops are no-ops for the fields we support
+
+
+def _normalize_scim_email_value(value: Any) -> str:
+    """Return a normalized SCIM email value or raise for invalid input."""
+    if not isinstance(value, str):
+        raise ValueError("Invalid SCIM email value.")
+    return value.lower()
 
 
 @router.delete("/Users/{user_id}", summary="Delete SCIM user", status_code=204)
