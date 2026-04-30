@@ -190,6 +190,30 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if cfg is not None and not os.environ.get("COGTRIX_DATA_DIR"):
         os.environ["COGTRIX_DATA_DIR"] = cfg.data_dir
 
+    # Initialize OIDC validator early so startup fails fast on insecure or
+    # malformed SSO configuration.
+    try:
+        if cfg is not None and cfg.oidc_enabled:
+            if not cfg.oidc_issuer or not cfg.oidc_audience:
+                raise RuntimeError("OIDC is enabled but issuer/audience are missing")
+            from src.api.oidc import OIDCConfig, configure_oidc
+
+            configure_oidc(
+                OIDCConfig(
+                    issuer=cfg.oidc_issuer,
+                    audience=cfg.oidc_audience,
+                    jwks_uri=cfg.oidc_jwks_uri,
+                    allow_insecure_oidc=cfg.oidc_allow_insecure_oidc,
+                    production_mode=not cfg.debug,
+                    role_claim=cfg.oidc_role_claim,
+                    default_role=cfg.oidc_default_role,
+                )
+            )
+            log.info("OIDC validator initialized (issuer=%s)", cfg.oidc_issuer)
+    except Exception as exc:
+        log.warning("Could not initialize OIDC validator: %s", exc)
+        raise
+
     # Initialize agent registry from config + AGENTS.md
     try:
         from src.agent import registry as _agent_registry

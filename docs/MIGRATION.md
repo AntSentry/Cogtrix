@@ -190,6 +190,8 @@ oidc:
   enabled: false
   issuer: "https://your-idp.example.com/realms/cogtrix"
   audience: "cogtrix-api"
+  # Optional: allow http:// issuer/JWKS only for non-production debug use.
+  # allow_insecure_oidc: false
 
 # Audit log (M5.4) — enabled by default
 audit_log:
