@@ -288,6 +288,17 @@ class TestBaseMemoryManager:
         manager = MockMemoryManager(MockStore(), "session")
         assert manager.get_system_prompt_additions() is None
 
+    def test_reset_summary_clears_summary_only(self):
+        """Test reset_summary clears summary but preserves messages."""
+        manager = MockMemoryManager(MockStore(), "session")
+        manager._summary = "old engineering context"
+        manager._summary_msg_idx = 5
+
+        manager.reset_summary()
+
+        assert manager._summary is None
+        assert manager._summary_msg_idx == 0
+
     def test_to_dict(self):
         """Test serialization to dict."""
         manager = MockMemoryManager(MockStore(), "session", {"opt": True})

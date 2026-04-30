@@ -1139,6 +1139,23 @@ class BaseMemoryManager(ABC):
             # traceback because os._exit() follows immediately anyway.
             pass
 
+    def reset_summary(self) -> None:
+        """Clear the rolling summary without destroying message history.
+
+        Use this when the conversation topic shifts significantly (e.g.
+        from internal engineering work to an external business query) so
+        that older domain data does not contaminate future turns.
+
+        The message history and vector-store embeddings are preserved;
+        only the incremental summary and its coverage index are reset.
+        """
+        self.join_background()
+        with self._hybrid_lock:
+            self._summary = None
+            self._summary_msg_idx = 0
+        self._save_hybrid_meta()
+        log.info("Rolling summary reset for session %s", self.session_id)
+
     def clear(self) -> None:  # noqa: B027
         """
         Clear all memory for this session.
