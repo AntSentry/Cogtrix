@@ -16,8 +16,9 @@ JWT claims:
     role — 'admin' or 'user'
 
 The JWT secret is read exclusively from the environment variable
-``COGTRIX_JWT_SECRET`` — never hardcoded.  The variable is accessed via
-``src.config`` to participate in the hierarchical config system.
+``COGTRIX_JWT_SECRET`` — never hardcoded.  API startup snapshots the value
+into an in-process cache so token operations do not re-read the environment
+on every request.
 
 Error codes:
     UNAUTHORIZED   — token missing, malformed, or signature invalid
@@ -91,17 +92,26 @@ def verify_password(password: str, password_hash: str) -> bool:
 _ALGORITHM = "HS256"
 _ACCESS_TOKEN_EXPIRE_SECONDS = 3600  # 1 hour
 _REFRESH_TOKEN_EXPIRE_DAYS = 30
+_JWT_SECRET: str | None = None
 
 
-def _get_jwt_secret() -> str:
-    """Return the JWT signing secret from env, raising RuntimeError if missing."""
-    secret = os.environ.get("COGTRIX_JWT_SECRET", "")
+def configure_jwt_secret(secret: str) -> None:
+    """Snapshot the JWT signing secret for this process."""
     if len(secret) < 32:
         raise RuntimeError(
             "COGTRIX_JWT_SECRET must be set to at least 32 characters. "
             'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
         )
-    return secret
+    global _JWT_SECRET
+    _JWT_SECRET = secret
+
+
+def _get_jwt_secret() -> str:
+    """Return the cached JWT signing secret, lazily initializing it once."""
+    global _JWT_SECRET
+    if _JWT_SECRET is None:
+        configure_jwt_secret(os.environ.get("COGTRIX_JWT_SECRET", ""))
+    return _JWT_SECRET
 
 
 # ---------------------------------------------------------------------------

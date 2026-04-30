@@ -184,6 +184,21 @@ class TestTokenExpiry:
         assert resp.status_code == 401
 
 
+class TestJwtSecretSnapshot:
+    """JWT auth should use the startup snapshot, not the live environment."""
+
+    def test_secret_remains_valid_after_env_is_cleared(self, client: TestClient) -> None:
+        from src.api.auth import _decode_jwt, create_access_token
+
+        user_id = str(uuid.uuid4())
+        with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": ""}, clear=False):
+            token = create_access_token(user_id=user_id, role="user")
+
+        claims = _decode_jwt(token)
+        assert claims["sub"] == user_id
+        assert claims["role"] == "user"
+
+
 # ---------------------------------------------------------------------------
 # 2. TestRefreshTokenSecurity
 # ---------------------------------------------------------------------------

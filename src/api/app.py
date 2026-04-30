@@ -141,13 +141,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     log.info("Cogtrix API starting up")
 
-    # Validate JWT secret
+    # Validate and snapshot JWT secret for auth helpers.
     jwt_secret = os.environ.get("COGTRIX_JWT_SECRET", "")
-    if len(jwt_secret) < 32:
-        raise RuntimeError(
-            "COGTRIX_JWT_SECRET must be set to at least 32 characters. "
-            'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
-        )
+    from src.api.auth import configure_jwt_secret
+
+    configure_jwt_secret(jwt_secret)
     log.info("JWT secret validated")
 
     # Safety check: STRIPE_ALLOW_UNSIGNED must not be enabled in production.
