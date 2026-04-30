@@ -1371,6 +1371,61 @@ class TestDuplicateToolCallDetection:
             assert "Duplicate" not in msg.content
 
 
+class TestIdenticalErrorStuckDetection:
+    """Tests for identical-error stuck detection in process_tools."""
+
+    def test_repeated_identical_error_tool_calls_trigger_hint_and_break(self):
+        """Same failing call repeated 3x should hint on 2nd hit and force a break."""
+        repeated_call_1 = {
+            "name": "merge_pull_request",
+            "args": {"pull_number": 149},
+            "id": "c1",
+        }
+        repeated_call_2 = {**repeated_call_1, "id": "c2"}
+        repeated_call_3 = {**repeated_call_1, "id": "c3"}
+        ai_msg_1 = AIMessage(content="", tool_calls=[repeated_call_1], id="m1")
+        ai_msg_2 = AIMessage(content="", tool_calls=[repeated_call_2], id="m2")
+        ai_msg_3 = AIMessage(content="", tool_calls=[repeated_call_3], id="m3")
+        break_response = AIMessage(content="Recovered after thinking break", id="m4")
+
+        mock_tool = MagicMock()
+        mock_tool.name = "merge_pull_request"
+        mock_tool.invoke.return_value = ToolMessage(
+            content="Error: Repository rule violations found.",
+            tool_call_id="c1",
+            name="merge_pull_request",
+        )
+
+        mock_llm = _make_mock_llm([ai_msg_1, ai_msg_2, ai_msg_3, break_response])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[mock_tool],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="go")]})
+
+        tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert any("You've tried this exact action 2 times" in m.content for m in tool_msgs)
+        assert any("repository rule violations" in m.content.lower() for m in tool_msgs)
+        assert mock_llm.invoke.call_count == 4
+
+        fourth_call_messages = mock_llm.invoke.call_args_list[3].args[0]
+        assert any(
+            "THINKING BREAK" in getattr(m, "content", "")
+            for m in fourth_call_messages
+            if isinstance(m, HumanMessage)
+        )
+        assert any(
+            "Recovered after thinking break" in getattr(m, "content", "")
+            for m in result["messages"]
+            if isinstance(m, AIMessage)
+        )
+
+
 # ── extend_run wiring ─────────────────────────────────────────────────────────
 
 

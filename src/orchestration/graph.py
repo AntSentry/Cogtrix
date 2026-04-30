@@ -1171,6 +1171,8 @@ def build_agent_graph(
     _STUCK_THRESHOLD_CALIBRATED = [False]
     _consecutive_errors = [0]
     _force_thinking_break = [False]
+    _last_identical_error_signature: list[tuple[str, str] | None] = [None]
+    _consecutive_identical_error_count = [0]
     _last_checkpoint_count = [0]
     _rounds_since_checkpoint = [0]
     _calls_since_last_checkpoint = [0]  # tool calls since last checkpoint
@@ -1529,6 +1531,8 @@ def build_agent_graph(
         if _force_thinking_break[0]:
             _force_thinking_break[0] = False
             _consecutive_errors[0] = 0
+            _consecutive_identical_error_count[0] = 0
+            _last_identical_error_signature[0] = None
             _graph_log.info("Stuck detected — forcing thinking break (no tools for this round)")
             msgs.append(
                 HumanMessage(
@@ -1814,6 +1818,105 @@ def build_agent_graph(
         except (TypeError, ValueError):
             return None
 
+    def _identical_error_signature(call: dict) -> str | None:
+        """Return a stable signature for repeated identical-error detection.
+
+        Uses the tool name plus the first meaningful argument so that retry
+        loops on the same action are grouped together without requiring the
+        full argument payload to match byte-for-byte.
+        """
+        tool_name = call.get("name", "")
+        if not tool_name:
+            return None
+        args = call.get("args", {})
+        if not isinstance(args, dict):
+            return None
+        primary_keys = (
+            "pull_number",
+            "path",
+            "url",
+            "query",
+            "command",
+            "name",
+            "text",
+            "repo",
+            "email",
+            "username",
+            "branch",
+        )
+        primary_key = next(
+            (
+                key
+                for key in primary_keys
+                if key in args and args.get(key) not in (None, "", [], {})
+            ),
+            None,
+        )
+        if primary_key is None:
+            if not args:
+                return None
+            primary_key = next(iter(sorted(args.keys())))
+        try:
+            primary_value = _json.dumps(args.get(primary_key), sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            primary_value = str(args.get(primary_key))
+        return f"{tool_name}:{primary_key}={primary_value}"
+
+    def _tool_error_class(content: str) -> str | None:
+        """Normalize an error ToolMessage into a coarse error class."""
+        normalized = content.strip()
+        if normalized.lower().startswith("[duplicate call"):
+            normalized = normalized.split("\n\n", 1)[-1]
+        content_lower = _stuck_detection_headline(normalized).lower()
+        if "repository rule violations" in content_lower:
+            return "repository_rule_violations"
+        if "permission denied" in content_lower or "forbidden" in content_lower:
+            return "permission_denied"
+        if "timed out" in content_lower or "timeout" in content_lower:
+            return "timeout"
+        if (
+            "not found" in content_lower
+            or "404" in content_lower
+            or "no such file" in content_lower
+            or "cannot open" in content_lower
+        ):
+            return "not_found"
+        if (
+            content_lower.startswith("error")
+            or "error executing" in content_lower
+            or "traceback" in content_lower
+            or "failed" in content_lower
+        ):
+            return "generic_error"
+        return None
+
+    def _tool_error_guidance(error_class: str, tool_name: str) -> str:
+        """Return short guidance tailored to the repeated error class."""
+        if error_class == "repository_rule_violations":
+            return (
+                f"'{_safe_tool_name(tool_name)}' hit repository rule violations. "
+                "Stop retrying and verify CI/branch protections or ask a maintainer to merge."
+            )
+        if error_class == "permission_denied":
+            return (
+                f"'{_safe_tool_name(tool_name)}' was denied. Stop retrying and verify "
+                "authentication or permissions before trying again."
+            )
+        if error_class == "timeout":
+            return (
+                f"'{_safe_tool_name(tool_name)}' timed out repeatedly. Stop retrying and "
+                "switch to a different approach or inspect the service health."
+            )
+        if error_class == "not_found":
+            return (
+                f"'{_safe_tool_name(tool_name)}' cannot find the target repeatedly. "
+                "Verify the identifier or path before trying again."
+            )
+        return (
+            f"'{_safe_tool_name(tool_name)}' has returned the same error repeatedly. "
+            "Stop retrying and inspect the last failure before continuing."
+        )
+
     def _check_duplicate(call: dict, key: str | None = None) -> ToolMessage | None:
         """Return a cached ToolMessage if this exact call was seen before."""
         tool_name = call["name"]
@@ -1988,6 +2091,47 @@ def build_agent_graph(
         tools_released: list[str] = []
         guidance_lines: list[str] = []
         saw_request_tools = False
+
+        def _record_identical_error(call: dict, tool_msg: ToolMessage) -> None:
+            content = tool_msg.content if isinstance(tool_msg.content, str) else ""
+            error_class = _tool_error_class(content)
+            if error_class is None:
+                _last_identical_error_signature[0] = None
+                _consecutive_identical_error_count[0] = 0
+                return
+            signature = _identical_error_signature(call)
+            if signature is None:
+                _last_identical_error_signature[0] = None
+                _consecutive_identical_error_count[0] = 0
+                return
+            current = (signature, error_class)
+            if _last_identical_error_signature[0] == current:
+                _consecutive_identical_error_count[0] += 1
+            else:
+                _last_identical_error_signature[0] = current
+                _consecutive_identical_error_count[0] = 1
+            _count = _consecutive_identical_error_count[0]
+            if _count == 2:
+                result_msgs.append(
+                    ToolMessage(
+                        content=(
+                            f"You've tried this exact action {_count} times and received the "
+                            "same error. Stop retrying. Instead: "
+                            f"{_tool_error_guidance(error_class, tool_msg.name or call['name'])}"
+                        ),
+                        tool_call_id=tool_msg.tool_call_id,
+                        name=tool_msg.name or call["name"],
+                    )
+                )
+            if _count >= 3:
+                _force_thinking_break[0] = True
+                _graph_log.info(
+                    "Identical error threshold reached (%d consecutive %s errors for %s) — "
+                    "will force thinking break on next call_model",
+                    _count,
+                    error_class,
+                    signature,
+                )
 
         # ── Classification pass ──────────────────────────────────
         if parallel_tool_execution and len(last.tool_calls) > 1:
@@ -2165,25 +2309,24 @@ def build_agent_graph(
 
         if cancel_requested:
             for call in parallel_calls:
-                result_msgs.append(
-                    ToolMessage(
-                        content="User cancelled agent workflow",
-                        tool_call_id=call["id"],
-                        name=call["name"],
-                    )
+                _cancel_msg = ToolMessage(
+                    content="User cancelled agent workflow",
+                    tool_call_id=call["id"],
+                    name=call["name"],
                 )
+                result_msgs.append(_cancel_msg)
         elif len(parallel_calls) == 1:
             try:
-                result_msgs.append(_invoke_one(parallel_calls[0], config))
+                _single_result = _invoke_one(parallel_calls[0], config)
+                result_msgs.append(_single_result)
             except UserCancelledRun:
                 cancel_requested = True
-                result_msgs.append(
-                    ToolMessage(
-                        content="User cancelled agent workflow",
-                        tool_call_id=parallel_calls[0]["id"],
-                        name=parallel_calls[0]["name"],
-                    )
+                _cancel_msg = ToolMessage(
+                    content="User cancelled agent workflow",
+                    tool_call_id=parallel_calls[0]["id"],
+                    name=parallel_calls[0]["name"],
                 )
+                result_msgs.append(_cancel_msg)
         elif parallel_calls:
             pool = _get_tool_executor()
             futures = [(call, pool.submit(_invoke_one, call, config)) for call in parallel_calls]
@@ -2193,37 +2336,35 @@ def build_agent_graph(
                     # tool calls (BUG-202).  On timeout, produce an error
                     # ToolMessage so LangGraph's 1:1 tool_call_id mapping
                     # is preserved.
-                    result_msgs.append(future.result(timeout=600))
+                    _result = future.result(timeout=600)
+                    result_msgs.append(_result)
                 except (TimeoutError, concurrent.futures.TimeoutError):
                     log.warning("Tool '%s' timed out after 600s", call["name"])
                     # Cancel the future to prevent zombie threads
                     future.cancel()
-                    result_msgs.append(
-                        ToolMessage(
-                            content=f"Error: tool '{call['name']}' timed out after 10 minutes",
-                            tool_call_id=call["id"],
-                            name=call["name"],
-                        )
+                    _timeout_msg = ToolMessage(
+                        content=f"Error: tool '{call['name']}' timed out after 10 minutes",
+                        tool_call_id=call["id"],
+                        name=call["name"],
                     )
+                    result_msgs.append(_timeout_msg)
                 except UserCancelledRun:
                     cancel_requested = True
-                    result_msgs.append(
-                        ToolMessage(
-                            content="User cancelled agent workflow",
-                            tool_call_id=call["id"],
-                            name=call["name"],
-                        )
+                    _cancel_msg = ToolMessage(
+                        content="User cancelled agent workflow",
+                        tool_call_id=call["id"],
+                        name=call["name"],
                     )
+                    result_msgs.append(_cancel_msg)
                     break
                 except Exception as exc:
                     log.error("Unexpected future exception: %s", exc, exc_info=True)
-                    result_msgs.append(
-                        ToolMessage(
-                            content=f"Error executing {call['name']}: {exc}",
-                            tool_call_id=call["id"],
-                            name=call["name"],
-                        )
+                    _exc_msg = ToolMessage(
+                        content=f"Error executing {call['name']}: {exc}",
+                        tool_call_id=call["id"],
+                        name=call["name"],
                     )
+                    result_msgs.append(_exc_msg)
 
             if cancel_requested:
                 # Note: future.cancel() only prevents not-yet-started futures.
@@ -2421,6 +2562,61 @@ def build_agent_graph(
                 HumanMessage(content=" ".join(guidance_lines) + " Continue with your task.")
             )
 
+        # ── Identical-error stuck detection ───────────────────────────
+        # Detect repeated calls to the same tool with the same primary
+        # argument when they keep returning the same error class.
+        _tool_call_map: dict[str, dict] = {}
+        for _call in getattr(state["messages"][-1], "tool_calls", None) or []:
+            if isinstance(_call, dict) and _call.get("id"):
+                _tool_call_map[_call["id"]] = _call
+
+        _tool_result_msgs = [m for m in result_msgs if isinstance(m, ToolMessage)]
+        for _tool_msg in _tool_result_msgs:
+            _tool_error = _tool_error_class(
+                _tool_msg.content if isinstance(_tool_msg.content, str) else ""
+            )
+            if _tool_error is None:
+                _last_identical_error_signature[0] = None
+                _consecutive_identical_error_count[0] = 0
+                continue
+            _tool_call = _tool_call_map.get(
+                getattr(_tool_msg, "tool_call_id", ""),
+                {"name": getattr(_tool_msg, "name", ""), "args": {}},
+            )
+            _signature = _identical_error_signature(_tool_call)
+            if _signature is None:
+                _last_identical_error_signature[0] = None
+                _consecutive_identical_error_count[0] = 0
+                continue
+            _current = (_signature, _tool_error)
+            if _last_identical_error_signature[0] == _current:
+                _consecutive_identical_error_count[0] += 1
+            else:
+                _last_identical_error_signature[0] = _current
+                _consecutive_identical_error_count[0] = 1
+            _identical_count = _consecutive_identical_error_count[0]
+            if _identical_count == 2:
+                result_msgs.append(
+                    ToolMessage(
+                        content=(
+                            f"You've tried this exact action {_identical_count} times and "
+                            "received the same error. Stop retrying. Instead: "
+                            f"{_tool_error_guidance(_tool_error, getattr(_tool_msg, 'name', '') or _tool_call.get('name', ''))}"
+                        ),
+                        tool_call_id=getattr(_tool_msg, "tool_call_id", ""),
+                        name=getattr(_tool_msg, "name", "") or _tool_call.get("name", ""),
+                    )
+                )
+            if _identical_count >= 3:
+                _force_thinking_break[0] = True
+                _graph_log.info(
+                    "Identical error threshold reached (%d consecutive %s errors for %s) — "
+                    "will force thinking break on next call_model",
+                    _identical_count,
+                    _tool_error,
+                    _signature,
+                )
+
         # ── Track tool calls since last checkpoint ─────────────────
         _calls_since_last_checkpoint[0] += len(
             [m for m in result_msgs if isinstance(m, ToolMessage)]
@@ -2590,6 +2786,8 @@ def build_agent_graph(
         request_tools_noop_count[0] = 0
         _consecutive_errors[0] = 0
         _force_thinking_break[0] = False
+        _consecutive_identical_error_count[0] = 0
+        _last_identical_error_signature[0] = None
         _last_reflection_at[0] = 0
         _rounds_since_checkpoint[0] = 0
         _last_checkpoint_count[0] = 0
