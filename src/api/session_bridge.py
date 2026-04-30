@@ -285,6 +285,7 @@ def _build_run_config(
     parallel = _cfg_get("parallel_tool_execution", True)
     context_compression = _cfg_get("context_compression", True)
     context_max_messages = _cfg_get("context_max_messages", 200)
+    context_max_tokens = _cfg_get("context_max_tokens", 40_000)
 
     # Build system prompt: use session override if set, otherwise construct
     # from DEFAULT_SYSTEM_PROMPT with model and tool context — matching CLI behavior.
@@ -352,6 +353,7 @@ def _build_run_config(
         active_tools_list=active_tools_list,
         max_context_tokens=max_context_tokens,
         context_max_messages=context_max_messages,
+        context_max_tokens=context_max_tokens,
         context_compression=bool(context_compression),
         parallel_tool_execution=bool(parallel),
         tier_cache_enabled=bool(tier_cache_enabled),

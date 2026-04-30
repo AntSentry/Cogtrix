@@ -921,6 +921,24 @@ class TestContextMessageCapConfig:
         finally:
             Path(config_path).unlink()
 
+    def test_context_max_tokens_top_level_key(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from src.config import Config, _apply_config_file
+
+        data = {"context_max_tokens": 4096}
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+            config_path = f.name
+        try:
+            config = Config()
+            _apply_config_file(config, Path(config_path))
+            assert config.context_max_tokens == 4096
+        finally:
+            Path(config_path).unlink()
+
 
 class TestConfigureRagVectordbDir:
     """Tests for configure_rag() vectordb_dir support."""

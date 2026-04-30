@@ -31,6 +31,7 @@ class AgentRunConfig:
     available_tools: dict[str, Any] | None = None
     active_tools_list: list[Any] | None = None
     max_context_tokens: int | None = None
+    context_max_tokens: int = 40_000
     preset_tools: set[str] | None = None
     context_compression: bool = True
     compression_min_age: int | None = None
