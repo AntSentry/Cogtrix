@@ -81,6 +81,7 @@ class ReasoningMemoryManager(BaseMemoryManager):
         "max_alternatives": 10,
         "prefix_max_stale_turns": 3,
         "summary_max_age_hours": 24,
+        "summary_max_uncovered_tokens": 32_000,
     }
 
     def __init__(
@@ -297,6 +298,7 @@ class ReasoningMemoryManager(BaseMemoryManager):
         self._messages = self.sanitize_history(self._messages)
         self._load_hybrid_meta()
         self._check_summary_ttl()
+        self._check_summary_token_ttl()
         self._load_tier_cache()
         self._load_mode_meta()
         self._clamp_summary_idx()
@@ -560,6 +562,16 @@ class ReasoningMemoryManager(BaseMemoryManager):
                 ai_msg = {"type": "ai", "content": ai_response}
             self._set_msg_ts(ai_msg)
             self._messages.append(ai_msg)
+
+        # Layer-1a: accumulate tokens since last summary update
+        from src.memory.manager import _msg_tokens
+
+        self._tokens_since_summary += _msg_tokens(human_msg)
+        if agent_messages is not None:
+            self._tokens_since_summary += _msg_tokens(agent_messages[-1])
+        else:
+            self._tokens_since_summary += _msg_tokens(ai_msg)
+        self._check_summary_token_ttl()
 
         # Incrementally summarize messages outside the sliding window
         window_size = self._mode_config["working_memory_size"]

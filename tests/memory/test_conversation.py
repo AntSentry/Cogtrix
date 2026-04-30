@@ -430,3 +430,60 @@ class TestTimestamps:
             ts = m2._get_msg_ts(msg)
             assert ts is not None
             datetime.fromisoformat(ts)
+
+    # --- Layer-1a: token-based summary TTL (#380) ------------------------
+
+    def test_tokens_since_summary_increments_on_update(self):
+        """Each update() call adds tokens from human + ai messages."""
+        manager = ConversationMemoryManager(MockStore(), "test")
+        manager.load()
+        assert manager._tokens_since_summary == 0
+
+        manager.update("Hello there", "Hi!")
+        # "Hello there" = 11 chars → 5 tokens; "Hi!" = 3 chars → 1 token
+        expected = 5 + 1
+        assert manager._tokens_since_summary == expected
+
+        manager.update("How are you today?", "I am fine, thanks.")
+        # "How are you today?" = 18 chars → 9 tokens; "I am fine, thanks." = 18 chars → 9 tokens
+        expected += 9 + 9
+        assert manager._tokens_since_summary == expected
+
+    def test_token_ttl_resets_summary_at_threshold(self):
+        """When _tokens_since_summary reaches threshold, summary resets."""
+        manager = ConversationMemoryManager(MockStore(), "test")
+        manager.load()
+        manager._mode_config["summary_max_uncovered_tokens"] = 10
+        manager._summary = "Old summary"
+        manager._summary_last_updated_at = datetime.now()
+
+        # One large message pushes us over the 10-token threshold
+        manager.update("x" * 40, "y" * 40)  # 20 + 20 = 40 tokens
+        assert manager._summary is None
+        assert manager._tokens_since_summary == 0
+
+    def test_token_ttl_does_not_reset_below_threshold(self):
+        """Summary survives when token churn is below threshold."""
+        manager = ConversationMemoryManager(MockStore(), "test")
+        manager.load()
+        manager._mode_config["summary_max_uncovered_tokens"] = 100
+        manager._summary = "Old summary"
+        manager._summary_last_updated_at = datetime.now()
+
+        manager.update("Hello", "Hi!")  # 2 + 1 = 3 tokens
+        assert manager._summary == "Old summary"
+        assert manager._tokens_since_summary == 3
+
+    def test_reset_summary_state_clears_token_counter(self):
+        """_reset_summary_state() must zero _tokens_since_summary."""
+        manager = ConversationMemoryManager(MockStore(), "test")
+        manager.load()
+        manager.update("Hello", "Hi!")
+        assert manager._tokens_since_summary > 0
+        manager._reset_summary_state()
+        assert manager._tokens_since_summary == 0
+
+    def test_default_config_includes_summary_max_uncovered_tokens(self):
+        """DEFAULT_CONFIG includes summary_max_uncovered_tokens."""
+        manager = ConversationMemoryManager(MockStore(), "test")
+        assert manager._mode_config["summary_max_uncovered_tokens"] == 16_000

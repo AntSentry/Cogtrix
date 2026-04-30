@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +11,7 @@ import pytest
 from src.memory.manager import (
     _coerce_content,
     _is_bad_ai_content,
+    _msg_tokens,
     _sanitize_session_id,
 )
 
@@ -258,3 +260,68 @@ class TestBaseMemoryManagerHelpers:
         result = mgr._build_hybrid_prefix("what is going on?")
         assert result is not None
         assert "Old conversation context." in result
+
+    def test_check_summary_token_ttl_fires_at_threshold(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._mode_config["summary_max_uncovered_tokens"] = 100
+        mgr._summary = "existing summary"
+        mgr._summary_last_updated_at = datetime.now(UTC)
+        mgr._tokens_since_summary = 100
+        mgr._check_summary_token_ttl()
+        assert mgr._summary is None  # reset fired
+        assert mgr._tokens_since_summary == 0
+
+    def test_check_summary_token_ttl_does_not_fire_below_threshold(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._mode_config["summary_max_uncovered_tokens"] = 100
+        mgr._summary = "existing summary"
+        mgr._summary_last_updated_at = datetime.now(UTC)
+        mgr._tokens_since_summary = 99
+        mgr._check_summary_token_ttl()
+        assert mgr._summary == "existing summary"  # not reset
+        assert mgr._tokens_since_summary == 99
+
+    def test_check_summary_token_ttl_disabled_when_none(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._mode_config["summary_max_uncovered_tokens"] = None
+        mgr._summary = "existing summary"
+        mgr._tokens_since_summary = 999_999
+        mgr._check_summary_token_ttl()
+        assert mgr._summary == "existing summary"  # not reset
+
+    def test_reset_summary_state_clears_token_counter(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._tokens_since_summary = 500
+        mgr._reset_summary_state()
+        assert mgr._tokens_since_summary == 0
+
+
+# ---------------------------------------------------------------------------
+# _msg_tokens
+# ---------------------------------------------------------------------------
+
+
+class TestMsgTokens:
+    def test_string_content(self):
+        msg = MagicMock()
+        msg.content = "a" * 100
+        assert _msg_tokens(msg) == 50  # 100 // 2
+
+    def test_list_content(self):
+        msg = MagicMock()
+        msg.content = ["a" * 40, "b" * 60]
+        assert _msg_tokens(msg) == 50  # (40+60) // 2
+
+    def test_empty_string_returns_one(self):
+        msg = MagicMock()
+        msg.content = ""
+        assert _msg_tokens(msg) == 1
+
+    def test_none_content_returns_one(self):
+        msg = MagicMock()
+        msg.content = None
+        assert _msg_tokens(msg) == 1
+
+    def test_dict_content(self):
+        msg = {"content": "a" * 80}
+        assert _msg_tokens(msg) == 40  # 80 // 2
