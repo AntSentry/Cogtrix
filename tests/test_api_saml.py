@@ -370,3 +370,75 @@ class TestSAMLRoutesConfigured:
             r = configured_client.post("/api/v1/saml/acs", data={"SAMLResponse": "bm90dmFsaWQ="})
         assert r.status_code == 503
         assert r.json()["error"]["code"] == "SAML_NOT_INSTALLED"
+
+
+# ---------------------------------------------------------------------------
+# Security regression — Host header injection (#285)
+# ---------------------------------------------------------------------------
+
+
+class TestBuildRequestDataHostPinning:
+    """_build_request_data must derive http_host from sp_acs_url, not from
+    the incoming request Host header (CVE class: Host header injection)."""
+
+    def test_http_host_comes_from_config_not_request_header(self):
+        """http_host is pinned to sp_acs_url even when a spoofed Host header is present."""
+        from unittest.mock import MagicMock
+
+        from src.api.routes.saml import _build_request_data
+
+        config = _make_config(sp_acs_url="https://sp.example.com/api/v1/saml/acs")
+
+        request = MagicMock()
+        request.headers = {"host": "attacker.evil.com"}
+        request.url.path = "/api/v1/saml/acs"
+        request.url.port = None
+        request.url.scheme = "https"
+        request.query_params = {}
+
+        data = _build_request_data(request, config)
+
+        assert data["http_host"] == "sp.example.com"
+        assert data["https"] == "on"
+        assert data["server_port"] == "443"
+
+    def test_http_host_includes_nonstandard_port(self):
+        """Non-standard port in sp_acs_url is included in http_host."""
+        from unittest.mock import MagicMock
+
+        from src.api.routes.saml import _build_request_data
+
+        config = _make_config(sp_acs_url="https://sp.example.com:8443/api/v1/saml/acs")
+
+        request = MagicMock()
+        request.headers = {"host": "attacker.evil.com:9999"}
+        request.url.path = "/api/v1/saml/acs"
+        request.url.port = 9999
+        request.url.scheme = "http"
+        request.query_params = {}
+
+        data = _build_request_data(request, config)
+
+        assert data["http_host"] == "sp.example.com:8443"
+        assert data["https"] == "on"
+        assert data["server_port"] == "8443"
+
+    def test_http_scheme_from_config_not_request(self):
+        """https flag is derived from sp_acs_url scheme, not the request scheme."""
+        from unittest.mock import MagicMock
+
+        from src.api.routes.saml import _build_request_data
+
+        config = _make_config(sp_acs_url="https://sp.example.com/api/v1/saml/acs")
+
+        request = MagicMock()
+        request.headers = {"host": "sp.example.com"}
+        request.url.path = "/api/v1/saml/acs"
+        request.url.port = None
+        request.url.scheme = "http"  # attacker-downgraded scheme
+        request.query_params = {}
+
+        data = _build_request_data(request, config)
+
+        # Must use config's https, not the request's http
+        assert data["https"] == "on"

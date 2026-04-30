@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.db.engine import get_db
-from src.api.saml.config import get_saml_config
+from src.api.saml.config import SAMLConfig, get_saml_config
 
 log = logging.getLogger("cogtrix.api.saml")
 
@@ -52,16 +53,29 @@ def _saml_not_installed() -> HTTPException:
 
 
 def _build_request_data(
-    request: Request, post_data: dict[str, Any] | None = None
+    request: Request,
+    config: SAMLConfig,
+    post_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the request context dict expected by python3-saml."""
+    """Build the request context dict expected by python3-saml.
+
+    http_host, server_port, and https are derived from the configured
+    sp_acs_url rather than from the incoming request headers — preventing
+    Host header injection attacks where an attacker supplies a spoofed
+    Host header to manipulate python3-saml's URL construction.
+    """
+    parsed = urlparse(config.sp_acs_url)
+    is_https = parsed.scheme == "https"
+    # netloc includes port when non-standard (e.g. "example.com:8443")
+    http_host = parsed.netloc or parsed.hostname or ""
+    port = parsed.port or (443 if is_https else 80)
     return {
-        "http_host": request.headers.get("host", request.url.hostname),
+        "http_host": http_host,
         "script_name": request.url.path,
-        "server_port": str(request.url.port or (443 if request.url.scheme == "https" else 80)),
+        "server_port": str(port),
         "get_data": dict(request.query_params),
         "post_data": post_data or {},
-        "https": "on" if request.url.scheme == "https" else "off",
+        "https": "on" if is_https else "off",
     }
 
 
@@ -115,7 +129,7 @@ async def saml_sso(request: Request) -> RedirectResponse:
     try:
         from src.api.saml.provider import get_sso_redirect_url
 
-        redirect_url = get_sso_redirect_url(config, _build_request_data(request))
+        redirect_url = get_sso_redirect_url(config, _build_request_data(request, config))
         return RedirectResponse(url=redirect_url, status_code=302)
     except ImportError:
         raise _saml_not_installed() from None
@@ -154,7 +168,7 @@ async def saml_acs(
         post_data["RelayState"] = str(relay_state)
 
     try:
-        assertion = process_saml_response(config, _build_request_data(request, post_data))
+        assertion = process_saml_response(config, _build_request_data(request, config, post_data))
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
