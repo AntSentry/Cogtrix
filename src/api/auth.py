@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -42,6 +43,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.db import get_db
 
 log = logging.getLogger("cogtrix.api.auth")
+
+# In-process debounce for API key last_used_at writes.
+# Maps key_id -> monotonic timestamp of the last DB write.
+_API_KEY_LAST_USED: dict[str, float] = {}
+_API_KEY_DEBOUNCE_SECONDS = 60.0
 
 
 def _hash_api_key(token: str) -> str:
@@ -369,10 +375,13 @@ async def validate_api_key(api_key: str, db: AsyncSession) -> TokenData:
         )
 
     # Update last_used_at only after confirming the user exists.
-    # Explicit commit ensures the timestamp persists even for read-only endpoints
-    # where the route handler never calls db.commit().
-    await repo.update_last_used(key_record.id, datetime.now(UTC))
-    await db.commit()
+    # Debounce in-process to avoid write amplification at high QPS.
+    now_mono = time.monotonic()
+    last_written = _API_KEY_LAST_USED.get(key_record.id, 0)
+    if now_mono - last_written >= _API_KEY_DEBOUNCE_SECONDS:
+        await repo.update_last_used(key_record.id, datetime.now(UTC))
+        await db.commit()
+        _API_KEY_LAST_USED[key_record.id] = now_mono
 
     return TokenData(
         user_id=user.id,

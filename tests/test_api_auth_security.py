@@ -46,6 +46,7 @@ os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 from src.api.auth import validate_api_key  # noqa: E402
 from src.api.db import models as _models  # noqa: E402, F401
 from src.api.db.engine import Base  # noqa: E402
+from src.api.db.models import ApiKey  # noqa: E402
 from src.api.db.repositories.api_keys import ApiKeyRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 
@@ -351,6 +352,84 @@ class TestApiKeyAuth:
                 updated = await key_repo.get_by_id(key_record.id)
                 assert updated is not None
                 assert updated.last_used_at is not None
+
+            await engine.dispose()
+
+        _asyncio.run(_run())
+
+    def test_api_key_debounce_skips_immediate_revalidation(self, test_app) -> None:
+        """validate_api_key debounces last_used_at writes within 60 s."""
+        import asyncio as _asyncio
+
+        from src.api.auth import _API_KEY_LAST_USED
+
+        engine = create_async_engine(
+            "sqlite+aiosqlite:///:memory:",
+            echo=False,
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        async def _run():
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            session_factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with session_factory() as db:
+                user_repo = UserRepository(db)
+                user = await user_repo.create(
+                    user_id=str(uuid.uuid4()),
+                    username="ak_debounce",
+                    email="ak_debounce@test.com",
+                    password_hash="x",
+                    role="user",
+                )
+                await db.commit()
+
+                raw_key = "cgx_live_" + secrets.token_urlsafe(32)
+                from src.api.auth import _hash_api_key
+
+                key_hash = _hash_api_key(raw_key)
+                key_repo = ApiKeyRepository(db)
+                key_record = await key_repo.create(
+                    key_id=str(uuid.uuid4()),
+                    user_id=user.id,
+                    key_hash=key_hash,
+                    key_prefix=raw_key[:12],
+                    label="test",
+                )
+                await db.commit()
+
+                # First call updates last_used_at.
+                await validate_api_key(raw_key, db)
+                await db.commit()
+                first = await key_repo.get_by_id(key_record.id)
+                assert first is not None
+                assert first.last_used_at is not None
+                first_ts = first.last_used_at
+
+                # Reset last_used_at in DB to detect whether second call writes.
+                from sqlalchemy import update
+
+                await db.execute(
+                    update(ApiKey).where(ApiKey.id == key_record.id).values(last_used_at=None)
+                )
+                await db.commit()
+
+                # Second call within debounce window should NOT write.
+                await validate_api_key(raw_key, db)
+                await db.commit()
+                second = await key_repo.get_by_id(key_record.id)
+                assert second is not None
+                assert second.last_used_at is None
+
+                # Clear debounce cache and call again — should write.
+                _API_KEY_LAST_USED.pop(key_record.id, None)
+                await validate_api_key(raw_key, db)
+                await db.commit()
+                third = await key_repo.get_by_id(key_record.id)
+                assert third is not None
+                assert third.last_used_at is not None
+                assert third.last_used_at > first_ts
 
             await engine.dispose()
 
