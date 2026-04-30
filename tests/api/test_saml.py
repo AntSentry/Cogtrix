@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from unittest.mock import Mock
 
 import pytest
 
@@ -197,6 +198,93 @@ class TestProvisionUserExistingUser:
                 assert user.email == "existingsame@example.com"
                 assert user.org_id == org_id
                 assert token != ""
+
+        asyncio.run(_run())
+
+
+class TestProvisionUserUsernameCollisions:
+    """_provision_user retries username collisions and fails cleanly after exhaustion."""
+
+    def test_username_collision_retries_with_fresh_suffix(self, sf, monkeypatch):
+        async def _run():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+
+                org_id = _uid()
+                await org_repo.create(org_id=org_id, name="Collision Org", slug="collision-org")
+                await session.commit()
+
+                from src.api.auth import hash_password
+
+                await user_repo.create(
+                    user_id=_uid(),
+                    username="takenname",
+                    email="taken@example.com",
+                    password_hash=hash_password("irrelevant"),
+                    role="user",
+                    org_id=org_id,
+                )
+                await session.commit()
+
+                username_gen = Mock(side_effect=["takenname", "takenname_2"])
+                monkeypatch.setattr("src.api.routes.saml._unique_username", username_gen)
+
+                config = _make_config(org_id=org_id)
+                assertion = _make_assertion(
+                    email="collision@example.com",
+                    username="takenname",
+                )
+
+                user, token = await _provision_user(session, assertion, config)
+
+                assert user.email == "collision@example.com"
+                assert user.username == "takenname_2"
+                assert token != ""
+                assert username_gen.call_count == 2
+
+        asyncio.run(_run())
+
+    def test_username_collision_exhausts_retries_with_409(self, sf, monkeypatch):
+        async def _run():
+            from fastapi import HTTPException
+
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+
+                org_id = _uid()
+                await org_repo.create(org_id=org_id, name="Retry Org", slug="retry-org")
+                await session.commit()
+
+                from src.api.auth import hash_password
+
+                await user_repo.create(
+                    user_id=_uid(),
+                    username="takenname",
+                    email="taken@example.com",
+                    password_hash=hash_password("irrelevant"),
+                    role="user",
+                    org_id=org_id,
+                )
+                await session.commit()
+
+                username_gen = Mock(return_value="takenname")
+                monkeypatch.setattr("src.api.routes.saml._unique_username", username_gen)
+
+                config = _make_config(org_id=org_id)
+                assertion = _make_assertion(
+                    email="collision@example.com",
+                    username="takenname",
+                )
+
+                with pytest.raises(HTTPException) as exc_info:
+                    await _provision_user(session, assertion, config)
+
+                assert exc_info.value.status_code == 409
+                assert exc_info.value.detail["code"] == "VALIDATION_ERROR"
+                assert username_gen.call_count == 3
+                assert await user_repo.get_by_email("collision@example.com") is None
 
         asyncio.run(_run())
 
