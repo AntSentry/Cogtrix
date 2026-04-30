@@ -13,11 +13,15 @@ import logging
 import ssl
 import uuid
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import certifi
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.ldap.config import LDAPConfig
+
+if TYPE_CHECKING:
+    from ldap3 import Connection  # type: ignore[import]
 
 log = logging.getLogger("cogtrix.api.ldap")
 
@@ -75,10 +79,19 @@ def _build_tls(config: LDAPConfig):
     return Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, tls
 
 
-def _fetch_ldap_users(config: LDAPConfig) -> list[dict[str, str]]:
+def _fetch_ldap_users(
+    config: LDAPConfig, *, conn: Connection | None = None
+) -> list[dict[str, str]]:
     """Connect to LDAP and return a list of user attribute dicts.
 
     This is a synchronous function — call it via ``asyncio.to_thread``.
+
+    Args:
+        config: Active LDAP configuration.
+        conn:    Optional existing ``ldap3.Connection``.  When provided the
+                 caller is responsible for lifecycle (pool borrow, manual
+                 creation, etc.).  When omitted a one-shot connection is
+                 created and closed automatically.
 
     Returns:
         List of dicts with keys from ``config.attribute_map`` values.
@@ -88,16 +101,25 @@ def _fetch_ldap_users(config: LDAPConfig) -> list[dict[str, str]]:
         ImportError: when ldap3 is not installed.
         RuntimeError: when the LDAP bind or search fails.
     """
-    Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, tls = _build_tls(config)
+    from ldap3 import SUBTREE, Connection  # type: ignore[import]
 
     attr_map = config.attribute_map
     ldap_attrs = list(attr_map.values())
 
-    server = Server(config.server_url, use_ssl=config.use_ssl, tls=tls, get_info=None)
-    conn = Connection(server, user=config.bind_dn, password=config.bind_password, auto_bind=True)
-
-    if not conn.bind():
-        raise RuntimeError(f"LDAP bind failed: {conn.result}")
+    one_shot = conn is None
+    if one_shot:
+        Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, tls = _build_tls(config)
+        server = Server(config.server_url, use_ssl=config.use_ssl, tls=tls, get_info=None)
+        conn = Connection(
+            server, user=config.bind_dn, password=config.bind_password, auto_bind=True
+        )
+        if not conn.bind():
+            raise RuntimeError(f"LDAP bind failed: {conn.result}")
+    else:
+        # Re-bind in case the pooled connection timed out on the server side.
+        if conn.closed:
+            conn.open()
+            conn.bind()
 
     results: list[dict[str, str]] = []
     page_cookie: bytes | None = None
@@ -131,7 +153,11 @@ def _fetch_ldap_users(config: LDAPConfig) -> list[dict[str, str]]:
             break
         page_cookie = cookie
 
-    conn.unbind()
+    if one_shot:
+        try:
+            conn.unbind()
+        except Exception:
+            pass
     log.info("LDAP: fetched %d users from %s", len(results), config.server_url)
     return results
 
@@ -169,8 +195,13 @@ async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
         org_id = default_org.id
 
     # Fetch LDAP entries in a thread to avoid blocking the event loop.
+    # Use the connection pool when ldap3 is available for re-use.
     try:
-        entries = await asyncio.to_thread(_fetch_ldap_users, config)
+        from src.api.ldap.pool import get_pool
+
+        pool = get_pool(config)
+        with pool.borrow() as conn:
+            entries = await asyncio.to_thread(_fetch_ldap_users, config, conn=conn)
     except ImportError:
         raise
     except Exception as exc:
@@ -223,3 +254,96 @@ async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
         len(result.errors),
     )
     return result
+
+
+# ---------------------------------------------------------------------------
+# Group search (AD/LDAP) — used for group-to-role mapping (Phase 2.1.5)
+# ---------------------------------------------------------------------------
+
+
+def search_groups(
+    config: LDAPConfig,
+    *,
+    group_filter: str = "(objectClass=group)",
+    conn: Connection | None = None,
+) -> list[dict[str, str]]:
+    """Search LDAP/AD for group entries.
+
+    Args:
+        config:       LDAP configuration.
+        group_filter: LDAP filter for selecting groups.
+                      Default ``(objectClass=group)`` works for Active
+                      Directory; OpenLDAP may need ``(objectClass=groupOfNames)``.
+        conn:         Optional existing connection (pool borrow).
+
+    Returns:
+        List of group dicts with keys: ``dn``, ``name``, ``description``.
+    """
+    from ldap3 import SUBTREE  # type: ignore[import]
+
+    one_shot = conn is None
+    if one_shot:
+        Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, tls = _build_tls(config)
+        server = Server(config.server_url, use_ssl=config.use_ssl, tls=tls, get_info=None)
+        conn = Connection(
+            server, user=config.bind_dn, password=config.bind_password, auto_bind=True
+        )
+        if not conn.bind():
+            raise RuntimeError(f"LDAP bind failed: {conn.result}")
+
+    results: list[dict[str, str]] = []
+    page_cookie: bytes | None = None
+
+    while True:
+        conn.search(
+            search_base=config.search_base,
+            search_filter=group_filter,
+            search_scope=SUBTREE,
+            attributes=["cn", "description", "distinguishedName"],
+            paged_size=config.page_size,
+            paged_cookie=page_cookie,
+        )
+
+        for entry in conn.entries:
+            dn = str(entry.entry_dn) if hasattr(entry, "entry_dn") else ""
+            name = str(entry.cn.value) if "cn" in entry else ""
+            description = str(entry.description.value) if "description" in entry else ""
+            results.append(
+                {
+                    "dn": dn,
+                    "name": name,
+                    "description": description,
+                }
+            )
+
+        cookie = (
+            conn.result.get("controls", {})
+            .get("1.2.840.113556.1.4.319", {})
+            .get("value", {})
+            .get("cookie")
+        )
+        if not cookie:
+            break
+        page_cookie = cookie
+
+    if one_shot:
+        try:
+            conn.unbind()
+        except Exception:
+            pass
+
+    log.info("LDAP: fetched %d groups from %s", len(results), config.server_url)
+    return results
+
+
+async def search_groups_async(
+    config: LDAPConfig, group_filter: str = "(objectClass=group)"
+) -> list[dict[str, str]]:
+    """Async wrapper around ``search_groups`` using the connection pool."""
+    import asyncio
+
+    from src.api.ldap.pool import get_pool
+
+    pool = get_pool(config)
+    with pool.borrow() as conn:
+        return await asyncio.to_thread(search_groups, config, group_filter=group_filter, conn=conn)
