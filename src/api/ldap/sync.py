@@ -101,7 +101,13 @@ def _fetch_ldap_users(
         ImportError: when ldap3 is not installed.
         RuntimeError: when the LDAP bind or search fails.
     """
-    from ldap3 import SUBTREE, Connection  # type: ignore[import]
+    try:
+        from ldap3 import SUBTREE, Connection  # type: ignore[import]
+    except ImportError as exc:
+        raise ImportError(
+            "The [ldap] optional extra is required for LDAP/AD sync. "
+            "Install with: pip install cogtrix[ldap]"
+        ) from exc
 
     attr_map = config.attribute_map
     ldap_attrs = list(attr_map.values())
