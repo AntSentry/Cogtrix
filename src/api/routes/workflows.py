@@ -354,12 +354,12 @@ async def upload_workflow_document(
 
         reg: WorkflowRegistry = registry  # type: ignore[assignment]
         docs_dir = reg._workflows_dir / workflow_id / "docs" / doc_id
+        resolved_docs_dir = docs_dir.resolve()
+        # BUG-331: path containment — reject symlink escapes before creating dirs.
+        if not resolved_docs_dir.is_relative_to(reg._data_dir):
+            raise ValueError("filename escapes workflow directory")
         docs_dir.mkdir(parents=True, exist_ok=True)
         file_path = docs_dir / filename
-        # BUG-216: path containment — ensure resolved path stays inside data_dir.
-        resolved_fp = file_path.resolve()
-        if not resolved_fp.is_relative_to(reg._data_dir):
-            raise ValueError("filename escapes workflow directory")
         file_path.write_bytes(data)
         log.info(
             "workflow_doc_upload: workflow=%s doc_id=%s file=%s size=%d",
