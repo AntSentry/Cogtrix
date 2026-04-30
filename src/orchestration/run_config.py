@@ -60,3 +60,5 @@ class AgentRunConfig:
     task_ownership_ambiguous_action: str = "ask"
     # Pre-action confirmation gate (populated from app Config)
     pre_action_confirmation_enabled: bool = False
+    # Layer-4: periodic tool-state verification interval (turns); 0 disables
+    tool_health_check_interval: int = 20

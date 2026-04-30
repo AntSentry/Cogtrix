@@ -1541,3 +1541,154 @@ class TestExtendRunWiring:
         available["extend_run"].invoke({"mode": "continue"})
         assert state2.requested is True
         assert state1.requested is False
+
+
+# ---------------------------------------------------------------------------
+# TestToolHealthCheck
+# ---------------------------------------------------------------------------
+
+
+class TestToolHealthCheck:
+    """Tests for Layer-4 periodic tool-state verification (#383)."""
+
+    def _recording_mock_llm(self, responses: list):
+        """Return a mock LLM and a list that records every (messages,) call."""
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = mock_llm
+        recorded: list[list] = []
+
+        def _invoke(messages, config=None):
+            recorded.append(list(messages))
+            return responses.pop(0)
+
+        mock_llm.invoke.side_effect = _invoke
+        return mock_llm, recorded
+
+    def test_injects_at_configured_interval(self):
+        """Tool-state verification SystemMessage is injected every N turns."""
+        responses = [AIMessage(content="ok", id=f"m{i}") for i in range(22)]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_health_check_interval=5),
+        )
+
+        for i in range(22):
+            graph.invoke({"messages": [HumanMessage(content=f"turn {i}", id=f"h{i}")]})
+
+        # Interval=5, so injection happens at call_count 5, 10, 15, 20
+        # (call_count>1 and call_count%5==0)
+        injection_turns = []
+        for idx, msgs in enumerate(recorded):
+            for m in msgs:
+                if getattr(m, "type", None) == "system" and "Tool-state verification" in getattr(
+                    m, "content", ""
+                ):
+                    injection_turns.append(idx + 1)  # call_count is 1-based
+                    break
+
+        assert injection_turns == [5, 10, 15, 20]
+
+    def test_disabled_when_interval_is_zero(self):
+        """When tool_health_check_interval=0, no verification messages are injected."""
+        responses = [AIMessage(content="ok", id=f"m{i}") for i in range(10)]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_health_check_interval=0),
+        )
+
+        for i in range(10):
+            graph.invoke({"messages": [HumanMessage(content=f"turn {i}", id=f"h{i}")]})
+
+        for msgs in recorded:
+            for m in msgs:
+                assert "Tool-state verification" not in getattr(m, "content", "")
+
+    def test_message_lists_active_tools_from_registry(self):
+        """The injected message enumerates active tool names from the registry."""
+        mock_tool_a = MagicMock()
+        mock_tool_a.name = "search_web"
+        mock_tool_b = MagicMock()
+        mock_tool_b.name = "write_file"
+
+        responses = [AIMessage(content="ok", id=f"m{i}") for i in range(6)]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[mock_tool_a, mock_tool_b],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_health_check_interval=5),
+        )
+
+        for i in range(6):
+            graph.invoke({"messages": [HumanMessage(content=f"turn {i}", id=f"h{i}")]})
+
+        # Turn 5 should have the injection
+        msgs_turn_5 = recorded[4]
+        verification_msgs = [
+            m
+            for m in msgs_turn_5
+            if getattr(m, "type", None) == "system"
+            and "Tool-state verification" in getattr(m, "content", "")
+        ]
+        assert len(verification_msgs) == 1
+        content = verification_msgs[0].content
+        assert "search_web" in content
+        assert "write_file" in content
+        assert "enumerated from the system registry" in content
+
+    def test_counter_resets_on_new_run(self):
+        """_reset_for_new_run clears the tool-health-check counter."""
+        responses = [AIMessage(content="ok", id=f"m{i}") for i in range(12)]
+        mock_llm, recorded = self._recording_mock_llm(responses)
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(tool_health_check_interval=5),
+        )
+
+        # 4 turns — no injection yet (need 5)
+        for i in range(4):
+            graph.invoke({"messages": [HumanMessage(content=f"turn {i}", id=f"h{i}")]})
+
+        # Reset — counter should go back to 0
+        graph._reset_for_new_run({}, {}, {})
+
+        # 5 more turns — injection should fire on the 5th turn after reset
+        for i in range(4, 9):
+            graph.invoke({"messages": [HumanMessage(content=f"turn {i}", id=f"h{i}")]})
+
+        injection_turns = []
+        for idx, msgs in enumerate(recorded):
+            for m in msgs:
+                if getattr(m, "type", None) == "system" and "Tool-state verification" in getattr(
+                    m, "content", ""
+                ):
+                    injection_turns.append(idx + 1)
+                    break
+
+        # Without reset, injection would have fired at turn 5.
+        # With reset, first injection should be at turn 9 (4 before reset + 5 after).
+        assert injection_turns == [9]

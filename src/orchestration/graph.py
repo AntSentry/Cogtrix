@@ -1160,6 +1160,10 @@ def build_agent_graph(
     _last_tool_version = [-1]
     _REFLECTION_INTERVAL = 10  # inject reflection every N call_model cycles
     _last_reflection_at = [0]
+    _TOOL_HEALTH_CHECK_INTERVAL = (
+        getattr(config, "tool_health_check_interval", 20) if config is not None else 20
+    )
+    _last_tool_health_check_at = [0]
 
     # ── Stuck detection ───────────────────────────────────────────────
     # Tracks consecutive tool calls that produce errors.  When the count
@@ -1614,6 +1618,39 @@ def build_agent_graph(
                     (time.monotonic() - _cm_t1) * 1000,
                 )
             return {"messages": [response]}
+
+        # ── Periodic tool-state verification (Layer 4) ────────────────
+        # Every _TOOL_HEALTH_CHECK_INTERVAL call_model cycles, inject a
+        # hidden SystemMessage listing the currently active tools from the
+        # registry. This prevents context-collapse amnesia where the agent
+        # forgets which tools are actually loaded.
+        if (
+            _TOOL_HEALTH_CHECK_INTERVAL > 0
+            and call_count[0] > 1
+            and call_count[0] % _TOOL_HEALTH_CHECK_INTERVAL == 0
+            and call_count[0] != _last_tool_health_check_at[0]
+        ):
+            _last_tool_health_check_at[0] = call_count[0]
+            _active_tool_names = sorted(_active_names)
+            if _active_tool_names:
+                _tool_verification_msg = (
+                    "[Tool-state verification] Confirm your current tool inventory. "
+                    "You currently have access to the following tools (enumerated from the "
+                    "system registry — do not rely on memory):\n"
+                    + "\n".join(f"  • {name}" for name in _active_tool_names)
+                    + "\n\nIf a task requires a tool not listed above, use request_tools() to load it."
+                )
+            else:
+                _tool_verification_msg = (
+                    "[Tool-state verification] You currently have NO tools loaded. "
+                    "Use request_tools() to load tools before attempting actions."
+                )
+            msgs.append(SystemMessage(content=_tool_verification_msg))
+            _graph_log.info(
+                "Tool-state verification injected at turn %d (interval=%d)",
+                call_count[0],
+                _TOOL_HEALTH_CHECK_INTERVAL,
+            )
 
         # ── Periodic reflection (Chain of Thought) ────────────────────
         # Every _REFLECTION_INTERVAL tool-call cycles, inject a prompt
@@ -2836,6 +2873,7 @@ def build_agent_graph(
         _consecutive_identical_error_count[0] = 0
         _last_identical_error_signature[0] = None
         _last_reflection_at[0] = 0
+        _last_tool_health_check_at[0] = 0
         _rounds_since_checkpoint[0] = 0
         _last_checkpoint_count[0] = 0
         _calls_since_last_checkpoint[0] = 0
