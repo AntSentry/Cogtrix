@@ -15,4 +15,4 @@ def test_mcp_filesystem_bridge_exposes_workspace_roots() -> None:
         r'--stdio\s+"npx -y @modelcontextprotocol/server-filesystem /data /workspace"',
         text,
     ), "MCP filesystem bridge must expose both /data and /workspace"
-    assert "../:/workspace:ro" in text, "Docker compose must mount the repo at /workspace"
+    assert "./workspace:/workspace:ro" in text, "Docker compose must mount workspace subdir, not repo parent"
