@@ -75,6 +75,11 @@ def _scim_uniqueness_error() -> JSONResponse:
     return _scim_error(409, "User already exists.", scim_type="uniqueness")
 
 
+def _scim_cross_org_error() -> JSONResponse:
+    """Opaque error for cross-org conflicts — same body as 409, different status."""
+    return _scim_error(422, "User already exists.", scim_type="uniqueness")
+
+
 def _parse_scim_bool(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
@@ -191,14 +196,23 @@ async def scim_create_user(
         )
     repo = UserRepository(db)
 
-    existing = await repo.get_by_username(body.userName)
+    # Same-org conflict → 409 (normal SCIM behaviour).
+    existing = await repo.get_by_username(body.userName, org_id=ctx.org_id)
     if existing is not None:
         return _scim_uniqueness_error()
 
     email = body.emails[0].value if body.emails else f"{body.userName}@scim.local"
-    existing_email = await repo.get_by_email(email)
+    existing_email = await repo.get_by_email(email, org_id=ctx.org_id)
     if existing_email is not None:
         return _scim_uniqueness_error()
+
+    # Cross-org conflict → 422 with identical opaque body (prevents enumeration).
+    cross = await repo.get_by_username(body.userName)
+    if cross is not None:
+        return _scim_cross_org_error()
+    cross_email = await repo.get_by_email(email)
+    if cross_email is not None:
+        return _scim_cross_org_error()
 
     from src.api.auth import hash_password
 
@@ -290,15 +304,21 @@ async def scim_replace_user(
 
     # Check userName uniqueness if it changed.
     if body.userName != user.username:
-        conflict = await repo.get_by_username(body.userName)
+        conflict = await repo.get_by_username(body.userName, org_id=ctx.org_id)
         if conflict is not None:
             return _scim_uniqueness_error()
+        cross = await repo.get_by_username(body.userName)
+        if cross is not None:
+            return _scim_cross_org_error()
 
     email = body.emails[0].value if body.emails else user.email
     if email.lower() != user.email.lower():
-        conflict = await repo.get_by_email(email)
+        conflict = await repo.get_by_email(email, org_id=ctx.org_id)
         if conflict is not None:
             return _scim_uniqueness_error()
+        cross = await repo.get_by_email(email)
+        if cross is not None:
+            return _scim_cross_org_error()
 
     # Apply updates via direct ORM mutation (no dedicated replace method needed).
     user.username = body.userName
@@ -344,13 +364,19 @@ async def scim_patch_user(
         return _scim_error(400, str(exc), scim_type="invalidValue")
 
     if target_username != user.username:
-        conflict = await repo.get_by_username(target_username)
+        conflict = await repo.get_by_username(target_username, org_id=ctx.org_id)
         if conflict is not None and conflict.id != user.id:
             return _scim_uniqueness_error()
+        cross = await repo.get_by_username(target_username)
+        if cross is not None and cross.id != user.id:
+            return _scim_cross_org_error()
     if target_email.lower() != user.email.lower():
-        conflict = await repo.get_by_email(target_email)
+        conflict = await repo.get_by_email(target_email, org_id=ctx.org_id)
         if conflict is not None and conflict.id != user.id:
             return _scim_uniqueness_error()
+        cross = await repo.get_by_email(target_email)
+        if cross is not None and cross.id != user.id:
+            return _scim_cross_org_error()
 
     # Now that uniqueness is verified, apply mutations.
     try:

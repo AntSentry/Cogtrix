@@ -297,17 +297,18 @@ class TestSCIMCreateUser:
         assert r.headers["Location"] == data["meta"]["location"]
         assert "attacker.evil.com" not in data["meta"]["location"]
 
-    def test_create_user_checks_uniqueness_globally(self, scim_setup):
-        client, _org_id, admin_id = scim_setup
+    def test_create_user_checks_uniqueness_per_org_first(self, scim_setup):
+        """Same-org lookup is scoped by org_id; global lookup follows for cross-org guard."""
+        client, org_id, admin_id = scim_setup
 
-        seen = {"username_org_id": None, "email_org_id": None}
+        calls = {"username": [], "email": []}
 
         async def _username_lookup(self, username, org_id=None):
-            seen["username_org_id"] = org_id
+            calls["username"].append(org_id)
             return None
 
         async def _email_lookup(self, email, org_id=None):
-            seen["email_org_id"] = org_id
+            calls["email"].append(org_id)
             return None
 
         payload = {
@@ -323,8 +324,11 @@ class TestSCIMCreateUser:
             r = client.post("/scim/v2/Users", json=payload, headers=_admin_header(admin_id))
 
         assert r.status_code == 201
-        assert seen["username_org_id"] is None
-        assert seen["email_org_id"] is None
+        # First lookup is same-org scoped; second is global.
+        assert calls["username"][0] == org_id
+        assert calls["email"][0] == org_id
+        assert calls["username"][1] is None
+        assert calls["email"][1] is None
 
     def test_create_user(self, scim_setup):
         client, _, admin_id = scim_setup
@@ -353,6 +357,66 @@ class TestSCIMCreateUser:
         }
         r = client.post("/scim/v2/Users", json=payload, headers=_admin_header(admin_id))
         assert r.status_code == 409
+
+    def test_cross_org_username_returns_422_opaque_body(self, scim_setup):
+        """Cross-org conflict must return 422 (not 409) with identical opaque body."""
+        client, org_id, admin_id = scim_setup
+
+        class _FakeUser:
+            id = "other-user-id"
+
+        # Same-org lookup returns None; global lookup returns a conflict.
+        async def _username_lookup(self, username, org_id=None):
+            return None if org_id else _FakeUser()
+
+        async def _email_lookup(self, email, org_id=None):
+            return None
+
+        payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "crossuser",
+            "emails": [{"value": "new@example.com", "primary": True}],
+        }
+
+        with (
+            patch.object(UserRepository, "get_by_username", _username_lookup),
+            patch.object(UserRepository, "get_by_email", _email_lookup),
+        ):
+            r = client.post("/scim/v2/Users", json=payload, headers=_admin_header(admin_id))
+
+        assert r.status_code == 422
+        body = r.json()
+        assert body["scimType"] == "uniqueness"
+        assert "already exists" in body["detail"].lower()
+
+    def test_cross_org_email_returns_422_opaque_body(self, scim_setup):
+        """Cross-org email conflict must return 422 (not 409) with identical opaque body."""
+        client, org_id, admin_id = scim_setup
+
+        class _FakeUser:
+            id = "other-user-id"
+
+        async def _username_lookup(self, username, org_id=None):
+            return None
+
+        async def _email_lookup(self, email, org_id=None):
+            return None if org_id else _FakeUser()
+
+        payload = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "newuser2",
+            "emails": [{"value": "cross2@example.com", "primary": True}],
+        }
+
+        with (
+            patch.object(UserRepository, "get_by_username", _username_lookup),
+            patch.object(UserRepository, "get_by_email", _email_lookup),
+        ):
+            r = client.post("/scim/v2/Users", json=payload, headers=_admin_header(admin_id))
+
+        assert r.status_code == 422
+        body = r.json()
+        assert body["scimType"] == "uniqueness"
 
 
 class TestSCIMGetUser:

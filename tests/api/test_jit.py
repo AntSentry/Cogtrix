@@ -184,8 +184,8 @@ class TestProvisionJITUserExisting:
 
         asyncio.run(_run())
 
-    def test_existing_user_different_org_raises_409(self, sf):
-        """Cross-org conflict: user in org A must not be re-assigned to org B via JIT."""
+    def test_existing_user_different_org_raises_422(self, sf):
+        """Cross-org conflict returns 422 (not 409) to prevent user enumeration."""
 
         async def _run():
             from fastapi import HTTPException
@@ -223,7 +223,8 @@ class TestProvisionJITUserExisting:
                         db=session,
                     )
 
-                assert exc_info.value.status_code == 409
+                # 422 (not 409) prevents an attacker from confirming the user exists.
+                assert exc_info.value.status_code == 422
 
                 # Verify the user was NOT moved to org B.
                 untouched = await user_repo.get_by_email("jitcross@example.com")
