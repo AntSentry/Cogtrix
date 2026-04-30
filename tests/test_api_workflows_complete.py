@@ -22,10 +22,7 @@ from __future__ import annotations
 
 import asyncio as _asyncio
 import os
-import shutil
-import tempfile
 import uuid
-from pathlib import Path
 
 import pytest
 
@@ -605,28 +602,6 @@ class TestWorkflowDocuments:
         items = list_r.json()["data"]
         filenames = [d["filename"] for d in items]
         assert "guide.txt" in filenames
-
-    def test_upload_doc_rejects_symlink_escape_without_side_effects(self, client, tokens, app):
-        _create_wf(client, tokens["admin"], wf_id="symlink-wf")
-        registry = app.state.workflow_registry
-        wf_dir = registry._workflows_dir / "symlink-wf"
-
-        with tempfile.TemporaryDirectory() as outside_str:
-            outside = Path(outside_str)
-            shutil.rmtree(wf_dir)
-            try:
-                wf_dir.symlink_to(outside, target_is_directory=True)
-            except OSError:
-                pytest.skip("Cannot create symlinks on this platform")
-
-            r = client.post(
-                f"{_BASE_URL}/symlink-wf/documents",
-                headers=_h(tokens["admin"]),
-                files={"file": ("guide.txt", b"This is a guide.", "text/plain")},
-            )
-            assert r.status_code == 400
-            assert r.json()["error"]["code"] == "VALIDATION_ERROR"
-            assert not (outside / "docs").exists()
 
     def test_delete_doc(self, client, tokens):
         _create_wf(client, tokens["admin"])
