@@ -11,23 +11,24 @@ from __future__ import annotations
 
 import asyncio
 import os
+import ssl
 import uuid
+from unittest.mock import patch
 
 import pytest
-
-pytest.importorskip("fastapi")
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
 os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
 os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
-from unittest.mock import patch  # noqa: E402
+pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from src.api.auth import create_access_token  # noqa: E402
+from src.api.db import models as _models  # noqa: E402, F401
 from src.api.db.engine import Base, get_db  # noqa: E402
 from src.api.ldap.config import (  # noqa: E402
     LDAPConfig,
@@ -35,7 +36,7 @@ from src.api.ldap.config import (  # noqa: E402
     get_ldap_config,
     is_ldap_configured,
 )
-from src.api.ldap.sync import LDAPSyncResult  # noqa: E402
+from src.api.ldap.sync import LDAPSyncResult, _fetch_ldap_users  # noqa: E402
 
 
 def _uid() -> str:
@@ -111,6 +112,14 @@ class TestLDAPConfig:
     def test_custom_filter(self):
         cfg = _make_config(search_filter="(&(objectClass=person)(department=Engineering))")
         assert "Engineering" in cfg.search_filter
+
+    def test_default_tls_verifies_certificates(self):
+        cfg = _make_config()
+        assert cfg.ldap_tls_skip_verify is False
+
+    def test_tls_skip_verify_can_be_enabled_for_dev(self):
+        cfg = _make_config(ldap_tls_skip_verify=True)
+        assert cfg.ldap_tls_skip_verify is True
 
 
 # ---------------------------------------------------------------------------
@@ -237,6 +246,75 @@ class TestLDAPRoutes:
 class TestLDAPSyncWithMock:
     """Tests that mock ldap3's Connection to avoid needing a real LDAP server."""
 
+    def test_fetch_ldap_users_builds_verified_tls_by_default(self):
+        from unittest.mock import MagicMock, patch
+
+        cfg = _make_config()
+        cfg.use_ssl = True
+
+        server_ctor = MagicMock()
+        conn_instance = MagicMock()
+        conn_instance.bind.return_value = True
+        conn_instance.entries = []
+        conn_instance.result = {}
+        conn_ctor = MagicMock(return_value=conn_instance)
+        tls_ctor = MagicMock(return_value="tls-object")
+
+        with (
+            patch(
+                "src.api.ldap.sync._require_ldap3",
+                return_value=(server_ctor, conn_ctor, tls_ctor, object(), object()),
+            ),
+            patch("src.api.ldap.sync.certifi.where", return_value="/etc/ssl/certs/ca.pem"),
+        ):
+            users = _fetch_ldap_users(cfg)
+
+        assert users == []
+        tls_ctor.assert_called_once_with(
+            validate=ssl.CERT_REQUIRED,
+            ca_certs_file="/etc/ssl/certs/ca.pem",
+            version=ssl.PROTOCOL_TLS_CLIENT,
+        )
+        server_ctor.assert_called_once_with(
+            cfg.server_url,
+            use_ssl=True,
+            tls="tls-object",
+            get_info=None,
+        )
+
+    def test_fetch_ldap_users_can_skip_cert_validation_in_dev(self):
+        from unittest.mock import MagicMock, patch
+
+        cfg = _make_config(ldap_tls_skip_verify=True)
+        cfg.use_ssl = True
+
+        server_ctor = MagicMock()
+        conn_instance = MagicMock()
+        conn_instance.bind.return_value = True
+        conn_instance.entries = []
+        conn_instance.result = {}
+        conn_ctor = MagicMock(return_value=conn_instance)
+        tls_ctor = MagicMock(return_value="tls-object")
+
+        with patch(
+            "src.api.ldap.sync._require_ldap3",
+            return_value=(server_ctor, conn_ctor, tls_ctor, object(), object()),
+        ):
+            users = _fetch_ldap_users(cfg)
+
+        assert users == []
+        tls_ctor.assert_called_once_with(
+            validate=ssl.CERT_NONE,
+            ca_certs_file=None,
+            version=ssl.PROTOCOL_TLS_CLIENT,
+        )
+        server_ctor.assert_called_once_with(
+            cfg.server_url,
+            use_ssl=True,
+            tls="tls-object",
+            get_info=None,
+        )
+
     def test_sync_provisions_new_users(self):
         """Sync creates new Cogtrix users for LDAP entries."""
         pytest.importorskip("ldap3")
@@ -323,6 +401,7 @@ class TestLDAPSyncWithMock:
             from src.api.ldap.sync import sync_users
 
             cfg = _make_config()
+            cfg.org_id = _uid()
 
             # Pre-create alice with an old email.
             async with factory() as db:
@@ -332,6 +411,7 @@ class TestLDAPSyncWithMock:
                     username="alice",
                     email="old-alice@example.com",
                     password_hash="h",
+                    org_id=cfg.org_id,
                 )
                 await db.commit()
 

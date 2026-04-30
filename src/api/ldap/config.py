@@ -37,6 +37,8 @@ class LDAPConfig:
                         Required keys: ``username``, ``email``.
                         Optional: ``display_name``.
         use_ssl:        Enforce TLS/SSL (recommended for production).
+        ldap_tls_skip_verify: Disable certificate verification for local/dev
+                              LDAP servers only.
         org_id:         Cogtrix org that synced users are assigned to.
         default_role:   Role assigned to provisioned users.
         page_size:      Number of results per LDAP paged-results request.
@@ -55,6 +57,7 @@ class LDAPConfig:
         }
     )
     use_ssl: bool = field(default=True)
+    ldap_tls_skip_verify: bool = field(default=False)
     org_id: str | None = field(default=None)
     default_role: str = field(default="user")
     page_size: int = field(default=200)
