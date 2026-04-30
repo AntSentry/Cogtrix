@@ -43,6 +43,13 @@ class UserRepository:
         result = await self._db.execute(select(User).where(User.id == user_id))
         return result.scalar_one_or_none()
 
+    async def get_by_id_and_org(self, user_id: str, org_id: str) -> User | None:
+        """Return the user with the given UUID scoped to an org, or None."""
+        result = await self._db.execute(
+            select(User).where(User.id == user_id, User.org_id == org_id)
+        )
+        return result.scalar_one_or_none()
+
     async def get_by_username(self, username: str, org_id: str | None = None) -> User | None:
         """Return the user with the given username (case-sensitive), or None."""
         stmt = select(User).where(User.username == username)
