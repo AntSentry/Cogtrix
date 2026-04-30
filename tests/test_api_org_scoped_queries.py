@@ -22,6 +22,7 @@ pytest.importorskip("fastapi")
 os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
 os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
+from sqlalchemy import create_engine, inspect  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
 
@@ -414,4 +415,41 @@ class TestMigration0004:
             cwd=str(_PROJECT_ROOT),
         )
         assert result.returncode == 0, f"downgrade failed:\n{result.stderr}"
+        db_path.unlink(missing_ok=True)
+
+
+class TestMigration0014:
+    def test_upgrade_and_downgrade(self):
+        """Migration 0014 adds org_id to rag_documents and removes it cleanly."""
+        db_path = _PROJECT_ROOT / "data" / "api" / "cogtrix_migration_0014_test.db"
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        db_path.unlink(missing_ok=True)
+        env = os.environ.copy()
+        env["COGTRIX_DB_URL"] = f"sqlite+aiosqlite:///{db_path}"
+
+        result = subprocess.run(
+            ["uv", "run", "alembic", "upgrade", "head"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(_PROJECT_ROOT),
+        )
+        assert result.returncode == 0, f"upgrade failed:\n{result.stderr}"
+
+        sync_engine = create_engine(f"sqlite:///{db_path}")
+        columns = [col["name"] for col in inspect(sync_engine).get_columns("rag_documents")]
+        assert "org_id" in columns
+
+        result = subprocess.run(
+            ["uv", "run", "alembic", "downgrade", "0013"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(_PROJECT_ROOT),
+        )
+        assert result.returncode == 0, f"downgrade failed:\n{result.stderr}"
+
+        columns_after = [col["name"] for col in inspect(sync_engine).get_columns("rag_documents")]
+        assert "org_id" not in columns_after
+        sync_engine.dispose()
         db_path.unlink(missing_ok=True)
