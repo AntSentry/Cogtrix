@@ -107,8 +107,21 @@ def _urlopen_for_jwks(private_key: Any, kid: str):
     return _urlopen_returning(_jwks_body(private_key, kid))
 
 
-def _make_validator(*, jwks_uri: str = "https://auth.example.com/jwks") -> OIDCValidator:
-    return OIDCValidator(OIDCConfig(issuer=_ISSUER, audience=_AUDIENCE, jwks_uri=jwks_uri))
+def _make_validator(
+    *,
+    jwks_uri: str = "https://auth.example.com/jwks",
+    allow_insecure_oidc: bool = False,
+    production_mode: bool = True,
+) -> OIDCValidator:
+    return OIDCValidator(
+        OIDCConfig(
+            issuer=_ISSUER,
+            audience=_AUDIENCE,
+            jwks_uri=jwks_uri,
+            allow_insecure_oidc=allow_insecure_oidc,
+            production_mode=production_mode,
+        )
+    )
 
 
 # ===========================================================================
@@ -173,6 +186,23 @@ class TestValidate:
         with patch(_PATCH_URLOPEN, _urlopen_for_jwks(_RSA_KEY_2, _KID)):
             with pytest.raises(jwt.InvalidTokenError):
                 validator.validate(token)
+
+    def test_http_jwks_uri_rejected_by_default(self) -> None:
+        token = _make_token(_RSA_KEY)
+        validator = _make_validator(jwks_uri="http://auth.example.com/jwks")
+        with pytest.raises(ValueError, match="JWKS URI uses disallowed scheme 'http'"):
+            validator.validate(token)
+
+    def test_http_jwks_uri_allowed_only_in_non_production_when_explicitly_enabled(self) -> None:
+        token = _make_token(_RSA_KEY)
+        validator = _make_validator(
+            jwks_uri="http://auth.example.com/jwks",
+            allow_insecure_oidc=True,
+            production_mode=False,
+        )
+        with patch(_PATCH_URLOPEN, _urlopen_for_jwks(_RSA_KEY, _KID)):
+            claims = validator.validate(token)
+        assert claims["sub"] == "user-123"
 
 
 # ===========================================================================
@@ -294,6 +324,25 @@ class TestDiscovery:
         with patch(_PATCH_URLOPEN, _urlopen_returning(doc)):
             with pytest.raises(RuntimeError, match="missing 'jwks_uri'"):
                 validator.discover_jwks_uri(_ISSUER)
+
+    def test_http_issuer_rejected_by_default(self) -> None:
+        validator = OIDCValidator(OIDCConfig(issuer="http://auth.example.com", audience=_AUDIENCE))
+        with pytest.raises(ValueError, match="OIDC issuer uses disallowed scheme 'http'"):
+            validator.discover_jwks_uri("http://auth.example.com")
+
+    def test_http_issuer_allowed_only_in_non_production_when_explicitly_enabled(self) -> None:
+        doc = json.dumps({"jwks_uri": "https://auth.example.com/jwks"}).encode()
+        validator = OIDCValidator(
+            OIDCConfig(
+                issuer="http://auth.example.com",
+                audience=_AUDIENCE,
+                allow_insecure_oidc=True,
+                production_mode=False,
+            )
+        )
+        with patch(_PATCH_URLOPEN, _urlopen_returning(doc)):
+            uri = validator.discover_jwks_uri("http://auth.example.com")
+        assert uri == "https://auth.example.com/jwks"
 
     def test_discovery_cache_reused_within_ttl(self) -> None:
         """_resolve_jwks_uri calls discover_jwks_uri at most once per TTL."""
@@ -428,6 +477,7 @@ class TestConfigOIDCParsing:
         assert cfg.oidc_issuer == "https://auth.example.com"
         assert cfg.oidc_audience == "my-app"
         assert cfg.oidc_jwks_uri == "https://auth.example.com/jwks"
+        assert cfg.oidc_allow_insecure_oidc is False
         assert cfg.oidc_role_claim == "grp"
         assert cfg.oidc_default_role == "admin"
 
@@ -437,6 +487,7 @@ class TestConfigOIDCParsing:
         assert cfg.oidc_issuer is None
         assert cfg.oidc_audience is None
         assert cfg.oidc_jwks_uri is None
+        assert cfg.oidc_allow_insecure_oidc is False
         assert cfg.oidc_role_claim == "roles"
         assert cfg.oidc_default_role == "user"
 
@@ -451,6 +502,18 @@ class TestConfigOIDCParsing:
         assert cfg.oidc_issuer is None
         assert cfg.oidc_audience is None
         assert cfg.oidc_jwks_uri is None
+
+    def test_allow_insecure_oidc_parsed_from_config(self, tmp_path: Path) -> None:
+        cfg = self._load_from_yaml(
+            tmp_path,
+            "oidc:\n"
+            "  enabled: true\n"
+            "  issuer: http://auth.example.com\n"
+            "  audience: my-app\n"
+            "  allow_insecure_oidc: true\n",
+        )
+        assert cfg.oidc_enabled is True
+        assert cfg.oidc_allow_insecure_oidc is True
 
 
 # ===========================================================================
