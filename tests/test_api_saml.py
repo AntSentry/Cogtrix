@@ -388,6 +388,28 @@ class TestSAMLRoutesConfigured:
         assert r.status_code == 503
         assert r.json()["error"]["code"] == "SAML_NOT_INSTALLED"
 
+    def test_acs_is_rate_limited_after_five_requests(self, configured_client):
+        """POST /acs should reject brute-force traffic after the 5/minute route limit."""
+        from unittest.mock import patch
+
+        with patch("src.api.routes.saml._provision_user", return_value=(object(), "token")):
+            with patch(
+                "src.api.saml.provider.process_saml_response",
+                return_value=object(),
+            ):
+                for _ in range(5):
+                    r = configured_client.post(
+                        "/api/v1/saml/acs",
+                        data={"SAMLResponse": "bm90dmFsaWQ="},
+                    )
+                    assert r.status_code == 200, r.text
+
+                r = configured_client.post(
+                    "/api/v1/saml/acs",
+                    data={"SAMLResponse": "bm90dmFsaWQ="},
+                )
+                assert r.status_code == 429, r.text
+
 
 # ---------------------------------------------------------------------------
 # Security regression — Host header injection (#285)

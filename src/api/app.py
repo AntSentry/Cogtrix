@@ -12,6 +12,7 @@ Usage:
 
 Environment variables:
     COGTRIX_JWT_SECRET       — required; JWT signing secret (min 32 chars)
+    COGTRIX_TRUSTED_PROXY_CIDRS — optional comma-separated reverse-proxy CIDR allowlist
     COGTRIX_CORS_ORIGINS     — comma-separated allowed origins (overrides defaults)
     COGTRIX_API_HOST         — bind host (default 0.0.0.0)
     COGTRIX_API_PORT         — bind port (default 8000)
@@ -31,11 +32,11 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from slowapi.util import get_remote_address
 
+from src.api.rate_limit import configure_trusted_proxy_cidrs, limiter
 from src.api.routes import (
     agents,
     assistant,
@@ -149,6 +150,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             'Generate one with: python -c "import secrets; print(secrets.token_hex(32))"'
         )
     log.info("JWT secret validated")
+
+    try:
+        configure_trusted_proxy_cidrs(os.environ.get("COGTRIX_TRUSTED_PROXY_CIDRS"))
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
     # Safety check: STRIPE_ALLOW_UNSIGNED must not be enabled in production.
     _env = os.environ.get("COGTRIX_ENV", "development").lower()
@@ -517,7 +523,7 @@ def create_app() -> FastAPI:
     )
 
     # Rate limiting — 120 requests/minute per IP (blunt DDoS/budget guard)
-    limiter = Limiter(key_func=get_remote_address, default_limits=["120/minute"])
+    limiter.reset()
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     app.add_middleware(SlowAPIMiddleware)

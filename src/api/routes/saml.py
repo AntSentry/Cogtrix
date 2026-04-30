@@ -25,6 +25,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.db.engine import get_db
+from src.api.rate_limit import limiter
 from src.api.saml.config import SAMLConfig, get_saml_config
 
 log = logging.getLogger("cogtrix.api.saml")
@@ -148,6 +149,7 @@ async def saml_sso(request: Request) -> RedirectResponse:
         "provisions or retrieves the user, and issues a Cogtrix JWT."
     ),
 )
+@limiter.limit("5/minute")
 async def saml_acs(
     request: Request,
     SAMLResponse: str = Form(..., description="Base64-encoded SAMLResponse from the IdP."),

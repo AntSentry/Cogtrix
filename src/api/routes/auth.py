@@ -19,7 +19,7 @@ import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +37,7 @@ from src.api.db.repositories.api_keys import ApiKeyRepository
 from src.api.db.repositories.tokens import RefreshTokenRepository
 from src.api.db.repositories.users import UserRepository
 from src.api.pagination import decode_cursor, encode_cursor
+from src.api.rate_limit import limiter
 from src.api.schemas.auth import (
     APIKeyCreateRequest,
     APIKeyOut,
@@ -174,8 +175,10 @@ async def register(
         401: {"description": "Invalid credentials (UNAUTHORIZED)."},
     },
 )
+@limiter.limit("5/minute")
 async def login(
     body: LoginRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[TokenPair]:
     """Authenticate with username/email + password and return a token pair.
@@ -221,8 +224,10 @@ async def login(
         401: {"description": "Refresh token invalid or expired (TOKEN_EXPIRED)."},
     },
 )
+@limiter.limit("5/minute")
 async def refresh(
     body: RefreshRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[TokenPair]:
     """Rotate the refresh token and issue a new access + refresh token pair.

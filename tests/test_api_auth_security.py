@@ -235,6 +235,30 @@ class TestRefreshTokenSecurity:
         assert resp.status_code == 401
 
 
+class TestAuthRateLimits:
+    """Auth-sensitive endpoints should be rate-limited more aggressively."""
+
+    def test_login_is_rate_limited_after_five_attempts(self, client: TestClient) -> None:
+        payload = {"username": "missing-user", "password": "Password1!"}
+        for _ in range(5):
+            resp = client.post("/api/v1/auth/login", json=payload)
+            assert resp.status_code == 401, resp.text
+
+        resp = client.post("/api/v1/auth/login", json=payload)
+        assert resp.status_code == 429, resp.text
+
+    def test_refresh_is_rate_limited_after_five_requests(self, client: TestClient) -> None:
+        _, refresh = _register(client, "rl_refresh", "rl_refresh@test.com")
+
+        for _ in range(5):
+            resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
+            assert resp.status_code == 200, resp.text
+            refresh = resp.json()["data"]["refresh_token"]
+
+        resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
+        assert resp.status_code == 429, resp.text
+
+
 # ---------------------------------------------------------------------------
 # 3. TestApiKeyAuth
 # ---------------------------------------------------------------------------
