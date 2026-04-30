@@ -9,10 +9,13 @@ discovered at connection time and exposed as LangChain StructuredTool objects.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
+import socket
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
+from urllib.parse import urlparse
 
 from src.logging_config import get_logger
 
@@ -69,6 +72,78 @@ class MCPServerConfig:
     requires_confirmation: bool = True
     timeout: int = 30
     pin: bool = True
+    allow_insecure: bool = False
+
+
+# ── SSRF validation helpers ───────────────────────────────────────────────────
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    """Return True if *ip_str* resolves to a non-public address."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _validate_mcp_url(url: str, allow_insecure: bool = False) -> None:
+    """Raise ValueError if *url* is unsafe for MCP SSE connections.
+
+    Checks:
+      1. Scheme must be ``https`` (``http`` only when *allow_insecure* is True).
+      2. Host must not resolve to loopback, RFC1918, link-local, or multicast.
+    """
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.netloc:
+        raise ValueError(f"Invalid MCP SSE URL: {url}")
+
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"MCP SSE URL scheme must be http or https, got: {parsed.scheme}")
+
+    if parsed.scheme == "http" and not allow_insecure:
+        raise ValueError(
+            f"Insecure MCP SSE URL ({url}) rejected. "
+            "Set allow_insecure=True to permit http:// connections."
+        )
+
+    hostname = parsed.hostname or ""
+    if not hostname:
+        raise ValueError(f"Invalid MCP SSE URL (no host): {url}")
+
+    # Block well-known internal hostnames by name (defense-in-depth).
+    blocked_hosts = {
+        "localhost",
+        "metadata.google.internal",
+        "instance-data",
+        "169.254.169.254",
+    }
+    if hostname.lower() in blocked_hosts:
+        raise ValueError(f"MCP SSE URL points to internal host: {hostname}")
+
+    # If hostname is already a raw IP literal, validate it directly.
+    if _is_blocked_ip(hostname):
+        raise ValueError(f"MCP SSE URL resolves to blocked IP: {hostname}")
+
+    # Resolve hostname and validate returned addresses.
+    try:
+        addrinfo = socket.getaddrinfo(hostname, None)
+    except socket.gaierror as exc:
+        raise ValueError(f"MCP SSE URL host cannot be resolved: {hostname}") from exc
+
+    for _family, _socktype, _proto, _canonname, sockaddr in addrinfo:
+        ip_str = str(sockaddr[0])
+        if _is_blocked_ip(ip_str):
+            raise ValueError(f"MCP SSE URL resolves to blocked IP: {ip_str}")
 
 
 # ── Schema conversion ─────────────────────────────────────────────────────────
@@ -276,6 +351,8 @@ class MCPConnection:
 
         cfg = self._config
         if cfg.url is not None:
+            # Prevent SSRF via admin-controlled MCP config.
+            _validate_mcp_url(cfg.url, allow_insecure=cfg.allow_insecure)
             # sse_client(timeout=N) sets the connect/write/pool timeout.
             # sse_client(sse_read_timeout=X) controls how long to wait between
             # 3600s balances two failure modes: the default 300s fires on

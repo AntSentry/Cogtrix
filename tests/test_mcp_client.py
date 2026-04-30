@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.mcp_client import (
     MCPConnection,
     MCPManager,
@@ -76,7 +78,7 @@ class TestMCPServerConfig:
         import contextlib
         from unittest.mock import patch
 
-        cfg = MCPServerConfig(name="s", url="http://localhost:9999/sse")
+        cfg = MCPServerConfig(name="s", url="https://example.com:9999/sse")
         conn = MCPConnection(cfg)
 
         captured_kwargs: dict = {}
@@ -1158,3 +1160,85 @@ class TestCallToolErrorEnrichment:
         mgr = self._make_manager_with_failing_conn(ConnectionResetError())
         result = mgr.call_tool("test-server", "some_tool", {})
         assert "ConnectionResetError" in result
+
+
+# ── MCP SSE URL SSRF validation (#302) ───────────────────────────────────────
+
+
+class TestMCPUrlValidation:
+    """SSRF guards for MCP SSE URLs (issue #302)."""
+
+    def test_https_url_accepted(self):
+        from src.mcp_client import _validate_mcp_url
+
+        # Should not raise for a public HTTPS URL.
+        _validate_mcp_url("https://example.com/sse")
+
+    def test_http_rejected_by_default(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="Insecure MCP SSE URL"):
+            _validate_mcp_url("http://example.com/sse")
+
+    def test_http_allowed_when_allow_insecure_true(self):
+        from src.mcp_client import _validate_mcp_url
+
+        _validate_mcp_url("http://example.com/sse", allow_insecure=True)
+
+    def test_localhost_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="internal host"):
+            _validate_mcp_url("https://localhost/sse")
+
+    def test_loopback_ip_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="blocked IP"):
+            _validate_mcp_url("https://127.0.0.1/sse")
+
+    def test_rfc1918_ip_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="blocked IP"):
+            _validate_mcp_url("https://192.168.1.1/sse")
+
+    def test_link_local_ip_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="internal host"):
+            _validate_mcp_url("https://169.254.169.254/latest/meta-data/")
+
+    def test_aws_metadata_host_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="internal host"):
+            _validate_mcp_url("https://169.254.169.254/")
+
+    def test_invalid_url_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="Invalid MCP SSE URL"):
+            _validate_mcp_url("not-a-url")
+
+    def test_unsupported_scheme_rejected(self):
+        from src.mcp_client import _validate_mcp_url
+
+        with pytest.raises(ValueError, match="scheme must be http or https"):
+            _validate_mcp_url("ftp://example.com/sse")
+
+    def test_allow_insecure_false_by_default(self):
+        cfg = MCPServerConfig(name="test", url="https://example.com/sse")
+        assert cfg.allow_insecure is False
+
+    def test_connect_raises_for_blocked_url(self):
+        """MCPConnection.connect() rejects a blocked URL before opening SSE."""
+        from src.mcp_client import MCPConnection
+
+        cfg = MCPServerConfig(name="bad-server", url="https://127.0.0.1:9000/sse")
+        conn = MCPConnection(cfg)
+
+        import asyncio
+
+        with pytest.raises(ValueError, match="blocked IP"):
+            asyncio.run(conn.connect())
