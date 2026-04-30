@@ -356,6 +356,13 @@ class ConversationMemoryManager(BaseMemoryManager):
             "topics": self._topics,
         }
 
+    def _mode_state_dict(self) -> dict[str, Any]:
+        """Persist conversation-specific state without messages or hybrid data."""
+        return {
+            "entities": self._entities,
+            "topics": self._topics,
+        }
+
     def from_dict(self, data: dict[str, Any]) -> None:
         """Restore conversation state from dictionary."""
         from src.memory.json_store import _dict_to_message

@@ -66,6 +66,10 @@ def test_shutdown_suppresses_system_exit_from_save():
 def test_shutdown_skips_save_when_background_job_is_still_running():
     manager = _make_manager()
     manager.save = MagicMock()
+    manager.save_messages_only = MagicMock()
+    manager._save_hybrid_meta = MagicMock()
+    manager._save_mode_meta = MagicMock()
+    manager._save_tier_cache = MagicMock()
     bg_future = MagicMock()
     bg_future.running.return_value = True
     bg_future.done.return_value = False
@@ -74,5 +78,9 @@ def test_shutdown_skips_save_when_background_job_is_still_running():
     manager.shutdown()
 
     manager.save.assert_not_called()
+    manager.save_messages_only.assert_called_once_with()
+    manager._save_hybrid_meta.assert_called_once_with(block=False)
+    manager._save_mode_meta.assert_called_once_with()
+    manager._save_tier_cache.assert_called_once_with(block=False)
     bg_future.cancel.assert_called_once_with()
     assert manager._bg_future is None

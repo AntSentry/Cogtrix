@@ -26,7 +26,7 @@ from src.api.auth import TokenData, require_admin
 from src.api.db.engine import get_db
 from src.api.db.repositories.teams import TeamRepository
 from src.api.db.repositories.users import UserRepository
-from src.api.org_context import OrgContext, get_org_context, require_org_context
+from src.api.org_context import OrgContext, require_org_context
 from src.api.schemas.common import APIResponse
 from src.api.schemas.team import AddMemberRequest, MemberOut, TeamCreate, TeamOut, TeamUpdate
 
@@ -49,7 +49,7 @@ def _team_to_out(team, member_count: int = 0) -> TeamOut:
 async def _get_team_in_org(team_id: str, ctx: OrgContext, repo: TeamRepository) -> object:
     """Load a team, enforcing org-scope. Raises 404 if missing or wrong org."""
     team = await repo.get_by_id(team_id)
-    if team is None or (ctx.org_id is not None and team.org_id != ctx.org_id):
+    if team is None or ctx.org_id is None or team.org_id != ctx.org_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "Team not found."},
@@ -107,7 +107,7 @@ async def create_team(
 @router.get("/{team_id}", response_model=APIResponse[TeamOut], summary="Get team")
 async def get_team(
     team_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> APIResponse[TeamOut]:
@@ -167,7 +167,7 @@ async def delete_team(
 )
 async def list_members(
     team_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> APIResponse[list[MemberOut]]:

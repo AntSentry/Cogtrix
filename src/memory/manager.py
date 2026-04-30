@@ -337,12 +337,11 @@ class BaseMemoryManager(ABC):
             ) from None
         return result
 
-    def _save_hybrid_meta(self) -> None:
+    def _save_hybrid_meta(self, *, block: bool = True, timeout: float = 0.0) -> None:
         """Persist summary state and vector store metadata to a file."""
-        with self._hybrid_lock:
-            summary = self._summary
-            summary_idx = self._summary_msg_idx
-            summary_updated_at = self._summary_last_updated_at
+        summary, summary_idx, summary_updated_at = self._get_hybrid_snapshot(
+            block=block, timeout=timeout
+        )
 
         if summary is None and summary_idx == 0:
             meta_path = self._hybrid_meta_path()
@@ -410,25 +409,43 @@ class BaseMemoryManager(ABC):
             )
             self._reset_summary_state()
 
+    def _get_hybrid_snapshot(
+        self, *, block: bool = True, timeout: float = 0.0
+    ) -> tuple[str | None, int, datetime | None]:
+        """Return a snapshot of the summary state.
+
+        ``block=False`` is used during shutdown to avoid deadlocking on the
+        background summarizer's lock while still persisting the most recent
+        state we can observe.
+        """
+        if block:
+            with self._hybrid_lock:
+                return self._summary, self._summary_msg_idx, self._summary_last_updated_at
+
+        if self._hybrid_lock.acquire(timeout=timeout):
+            try:
+                return self._summary, self._summary_msg_idx, self._summary_last_updated_at
+            finally:
+                self._hybrid_lock.release()
+
+        return self._summary, self._summary_msg_idx, self._summary_last_updated_at
+
     def _mode_meta_path(self) -> Path:
         """Return the path for mode-specific state."""
         hybrid = self._hybrid_meta_path()
         return hybrid.parent / hybrid.name.replace("_hybrid.json", "_mode_state.json")
 
+    def _mode_state_dict(self) -> dict[str, Any]:
+        """Return mode-specific state for persistence.
+
+        Subclasses override this to persist their own fields while keeping the
+        messages, summary, and base config out of the mode metadata file.
+        """
+        return {}
+
     def _save_mode_meta(self) -> None:
-        """Persist mode-specific state (from to_dict) to a file."""
-        data = self.to_dict()
-        for key in (
-            "mode",
-            "version",
-            "session_id",
-            "config",
-            "_summary",
-            "_summary_msg_idx",
-            "_summary_last_updated_at",
-        ):
-            data.pop(key, None)
-        data.pop("messages", None)
+        """Persist mode-specific state to a file."""
+        data = self._mode_state_dict()
         if not data:
             meta_path = self._mode_meta_path()
             if meta_path.exists():
@@ -507,13 +524,28 @@ class BaseMemoryManager(ABC):
                 self._tier_cache = None
                 self._tier_cache_ready = False
 
-    def _save_tier_cache(self) -> None:
+    def _get_tier_cache_snapshot(
+        self, *, block: bool = True, timeout: float = 0.0
+    ) -> tuple[Any | None, bool]:
+        """Return a snapshot of the tier cache state."""
+        if block:
+            with self._hybrid_lock:
+                return self._tier_cache, self._tier_cache_ready
+
+        if self._hybrid_lock.acquire(timeout=timeout):
+            try:
+                return self._tier_cache, self._tier_cache_ready
+            finally:
+                self._hybrid_lock.release()
+
+        return self._tier_cache, self._tier_cache_ready
+
+    def _save_tier_cache(self, *, block: bool = True, timeout: float = 0.0) -> None:
         """Persist the tier cache to disk atomically.
 
         No-op when ``_tier_cache`` is ``None``.  Called from ``save()``.
         """
-        with self._hybrid_lock:
-            snapshot = self._tier_cache
+        snapshot, _ = self._get_tier_cache_snapshot(block=block, timeout=timeout)
 
         if snapshot is None:
             return
@@ -1174,6 +1206,15 @@ class BaseMemoryManager(ABC):
         except Exception:
             pass
 
+    def save_messages_only(self) -> None:
+        """Persist only the message history.
+
+        This path intentionally avoids the hybrid-lock protected summary and
+        tier-cache state so shutdown can salvage the latest turn even when the
+        background summarizer is mid-flight.
+        """
+        self.store.save_history(self.session_id, getattr(self, "_messages", []))
+
     def shutdown(self) -> None:
         """Cancel background work and save final state.
 
@@ -1187,11 +1228,15 @@ class BaseMemoryManager(ABC):
             fut.cancel()
         self._bg_future = None
         if bg_still_running:
-            # The background thread holds _hybrid_lock while performing an
-            # LLM/embedding call.  Calling save() here would deadlock waiting
-            # for that lock.  Skip the save — os._exit(0) is called by the
-            # caller immediately after, so the state will not be lost beyond
-            # the current in-flight background job.
+            # The background thread may be holding _hybrid_lock while doing
+            # summarization or embedding work.  A full save() would block on
+            # that lock and risk losing the latest turn.  Save the messages
+            # immediately, then best-effort snapshot the hybrid, mode, and
+            # tier-cache state without waiting for the background job.
+            self.save_messages_only()
+            self._save_hybrid_meta(block=False)
+            self._save_mode_meta()
+            self._save_tier_cache(block=False)
             return
         try:
             self.save()

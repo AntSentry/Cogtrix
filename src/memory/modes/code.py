@@ -498,6 +498,35 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
             "changes_made": self._changes_made,
         }
 
+    def _mode_state_dict(self) -> dict[str, Any]:
+        """Persist code-specific state without messages or hybrid data."""
+        task_data = None
+        if self._current_task:
+            task_data = {
+                "description": self._current_task.description,
+                "started_at": self._current_task.started_at.isoformat(),
+                "steps_completed": self._current_task.steps_completed,
+                "current_step": self._current_task.current_step,
+                "blockers": self._current_task.blockers,
+            }
+
+        files_data = {}
+        for path, fc in self._files.items():
+            files_data[path] = {
+                "path": fc.path,
+                "last_accessed": fc.last_accessed.isoformat(),
+                "snippet": fc.snippet,
+                "line_range": list(fc.line_range) if fc.line_range else None,
+            }
+
+        return {
+            "task": task_data,
+            "files": files_data,
+            "current_file": self._current_file,
+            "recent_errors": self._recent_errors,
+            "changes_made": self._changes_made,
+        }
+
     def from_dict(self, data: dict[str, Any]) -> None:
         """Restore code development state."""
         from src.memory.json_store import _dict_to_message

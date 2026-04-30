@@ -7,6 +7,7 @@ import os
 import pathlib
 import subprocess
 import uuid
+from dataclasses import dataclass
 
 import pytest
 
@@ -49,6 +50,21 @@ def _make_engine():
     )
 
 
+@dataclass(frozen=True)
+class _WorkspaceSetup:
+    client: TestClient
+    org_id: str
+    admin_id: str
+    member_id: str
+    null_admin_id: str
+
+    def __iter__(self):
+        yield self.client
+        yield self.org_id
+        yield self.admin_id
+        yield self.member_id
+
+
 @pytest.fixture()
 def ws_setup():
     engine = _make_engine()
@@ -56,6 +72,7 @@ def ws_setup():
     org_id = _uid()
     admin_id = _uid()
     member_id = _uid()
+    null_admin_id = _uid()
 
     async def _seed():
         async with engine.begin() as conn:
@@ -79,6 +96,14 @@ def ws_setup():
                 password_hash="h",
                 org_id=org_id,
             )
+            await user_repo.create(
+                user_id=null_admin_id,
+                username="nulladmin",
+                email="nulladmin@example.com",
+                password_hash="h",
+                role="admin",
+                org_id=None,
+            )
             await session.commit()
 
     asyncio.run(_seed())
@@ -99,7 +124,7 @@ def ws_setup():
 
         app.dependency_overrides[get_db] = _override
         with TestClient(app, raise_server_exceptions=False) as client:
-            yield client, org_id, admin_id, member_id
+            yield _WorkspaceSetup(client, org_id, admin_id, member_id, null_admin_id)
 
     asyncio.run(engine.dispose())
 
@@ -230,6 +255,17 @@ class TestWorkspaceMembers:
         )
         r = client.get(f"/api/v1/workspaces/{ws_id}", headers=_admin_header(admin_id))
         assert r.json()["data"]["member_count"] == 1
+
+    @pytest.mark.parametrize("suffix", ["", "/members", "/config"])
+    def test_null_org_admin_cannot_read_workspace_scoped_endpoints(self, ws_setup, suffix):
+        client, _, admin_id, __ = ws_setup
+        ws_id = self._create_ws(client, admin_id, "Null Org WS")
+        r = client.get(
+            f"/api/v1/workspaces/{ws_id}{suffix}",
+            headers=_admin_header(ws_setup.null_admin_id),
+        )
+        assert r.status_code == 403
+        assert r.json()["error"]["code"] == "ORG_REQUIRED"
 
 
 class TestMigration0007:

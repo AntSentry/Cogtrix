@@ -684,6 +684,51 @@ class ReasoningMemoryManager(BaseMemoryManager):
         data["_section_ts"] = dict(self._section_ts)
         return data
 
+    def _mode_state_dict(self) -> dict[str, Any]:
+        """Persist reasoning-specific state without messages or hybrid data."""
+        goals_data = []
+        for g in self._goals:
+            goals_data.append(
+                {
+                    "id": g.id,
+                    "description": g.description,
+                    "status": g.status,
+                    "parent_id": g.parent_id,
+                    "success_criteria": g.success_criteria,
+                }
+            )
+
+        decisions_data = []
+        for d in self._decisions:
+            decisions_data.append(
+                {
+                    "id": d.id,
+                    "timestamp": d.timestamp.isoformat(),
+                    "decision": d.decision,
+                    "rationale": d.rationale,
+                    "alternatives_rejected": d.alternatives_rejected,
+                    "trade_offs": d.trade_offs,
+                }
+            )
+
+        data = {
+            "current_problem": self._current_problem,
+            "active_hypothesis": self._active_hypothesis,
+            "reasoning_chain": self._reasoning_chain,
+            "open_questions": self._open_questions,
+            "alternatives": self._alternatives,
+            "dead_ends": self._dead_ends,
+            "assumptions": self._assumptions,
+            "primary_objective": self._primary_objective,
+            "goals": goals_data,
+            "current_phase": self._current_phase,
+            "decisions": decisions_data,
+            "constraints": self._constraints,
+        }
+        data["_turn_count"] = self._turn_count
+        data["_section_ts"] = dict(self._section_ts)
+        return data
+
     def from_dict(self, data: dict[str, Any]) -> None:
         """Restore reasoning state."""
         from src.memory.json_store import _dict_to_message

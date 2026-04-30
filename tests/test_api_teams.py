@@ -15,6 +15,7 @@ import os
 import pathlib
 import subprocess
 import uuid
+from dataclasses import dataclass
 
 import pytest
 
@@ -61,6 +62,21 @@ def _make_engine():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+
+@dataclass(frozen=True)
+class _TeamSetup:
+    client: TestClient
+    org_id: str
+    admin_id: str
+    member_id: str
+    null_admin_id: str
+
+    def __iter__(self):
+        yield self.client
+        yield self.org_id
+        yield self.admin_id
+        yield self.member_id
 
 
 @pytest.fixture()
@@ -230,6 +246,7 @@ def team_setup():
     org_id = _uid()
     admin_id = _uid()
     member_id = _uid()
+    null_admin_id = _uid()
 
     async def _seed():
         async with engine.begin() as conn:
@@ -254,6 +271,14 @@ def team_setup():
                 role="user",
                 org_id=org_id,
             )
+            await user_repo.create(
+                user_id=null_admin_id,
+                username="nulladmin",
+                email="nulladmin@example.com",
+                password_hash="h",
+                role="admin",
+                org_id=None,
+            )
             await session.commit()
 
     asyncio.run(_seed())
@@ -274,7 +299,7 @@ def team_setup():
 
         app.dependency_overrides[get_db] = _override
         with TestClient(app, raise_server_exceptions=False) as client:
-            yield client, org_id, admin_id, member_id
+            yield _TeamSetup(client, org_id, admin_id, member_id, null_admin_id)
 
     asyncio.run(engine.dispose())
 
@@ -412,6 +437,17 @@ class TestTeamMembersAPI:
         )
         r = client.get(f"/api/v1/teams/{tid}", headers=_admin_header(admin_id))
         assert r.json()["data"]["member_count"] == 1
+
+    @pytest.mark.parametrize("suffix", ["", "/members"])
+    def test_null_org_admin_cannot_read_team_scoped_endpoints(self, team_setup, suffix):
+        client, _, admin_id, __ = team_setup
+        tid = self._create_team(client, admin_id, "Null Org Team")
+        r = client.get(
+            f"/api/v1/teams/{tid}{suffix}",
+            headers=_admin_header(team_setup.null_admin_id),
+        )
+        assert r.status_code == 403
+        assert r.json()["error"]["code"] == "ORG_REQUIRED"
 
 
 # ---------------------------------------------------------------------------

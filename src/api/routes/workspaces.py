@@ -19,7 +19,7 @@ from src.api.auth import TokenData, require_admin
 from src.api.db.engine import get_db
 from src.api.db.repositories.users import UserRepository
 from src.api.db.repositories.workspaces import WorkspaceRepository
-from src.api.org_context import OrgContext, get_org_context, require_org_context
+from src.api.org_context import OrgContext, require_org_context
 from src.api.plan_enforcement import PlanLimitSnapshot, require_workspace_capacity
 from src.api.schemas.common import APIResponse
 from src.api.schemas.workspace import (
@@ -104,7 +104,7 @@ async def create_workspace(
 @router.get("/{workspace_id}", response_model=APIResponse[WorkspaceOut], summary="Get workspace")
 async def get_workspace(
     workspace_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> APIResponse[WorkspaceOut]:
@@ -166,7 +166,7 @@ async def delete_workspace(
 )
 async def list_ws_members(
     workspace_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> APIResponse[list[WorkspaceMemberOut]]:
@@ -270,7 +270,7 @@ async def remove_ws_member(
 )
 async def get_ws_config(
     workspace_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
 ) -> APIResponse[dict]:
