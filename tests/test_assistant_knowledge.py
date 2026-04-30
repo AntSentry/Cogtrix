@@ -670,3 +670,113 @@ class TestBug112DeadPoolShutdown:
 
             # Must not raise
             store.extract_and_store("test input", "test response")
+
+
+# ---------------------------------------------------------------------------
+# TestScoreThreshold
+# ---------------------------------------------------------------------------
+
+
+class TestScoreThreshold:
+    """Tests for _recall_semantic score_threshold filtering (#388)."""
+
+    def _make_store_with_vectorstore(self, threshold: float = 0.25) -> SharedKnowledgeStore:
+        """Return a store with a mocked _vectorstore and a configured threshold."""
+        config = _make_config()
+        config.services["assistant"]["knowledge"]["recall_threshold"] = threshold
+        store = _make_store(config=config)
+        store._vectorstore = MagicMock()
+        store._embeddings_ready.set()
+        return store
+
+    def _mock_doc(self, fhash: str) -> MagicMock:
+        """Return a mock Document with the given fact_hash in metadata."""
+        doc = MagicMock()
+        doc.metadata = {"fact_hash": fhash}
+        return doc
+
+    def test_filters_by_threshold_using_with_score(self):
+        """When threshold > 0, similarity_search_with_score is used and low-score docs are dropped."""
+        store = self._make_store_with_vectorstore(threshold=0.25)
+
+        # Add facts to the store
+        fact_high = _add_fact(store, "Alice", "Is a veterinarian")
+        fact_low = _add_fact(store, "Bob", "Is a developer")
+
+        # similarity_search_with_score returns (doc, L2_distance)
+        # L2 distance 0.0 -> similarity 1.0 (above 0.25)
+        # L2 distance 5.0 -> similarity 1/6 = 0.166 (below 0.25)
+        store._vectorstore.similarity_search_with_score.return_value = [
+            (self._mock_doc(fact_high.fact_hash), 0.0),
+            (self._mock_doc(fact_low.fact_hash), 5.0),
+        ]
+
+        results = store._recall_semantic("query", 5, list(store._facts), score_threshold=0.25)
+        assert len(results) == 1
+        assert results[0].entity == "Alice"
+        store._vectorstore.similarity_search_with_score.assert_called_once_with("query", k=5)
+        store._vectorstore.similarity_search.assert_not_called()
+
+    def test_no_threshold_uses_plain_similarity_search(self):
+        """When threshold is 0 or None, plain similarity_search is used (no filtering)."""
+        store = self._make_store_with_vectorstore(threshold=0.0)
+
+        fact = _add_fact(store, "Alice", "Is a veterinarian")
+        store._vectorstore.similarity_search.return_value = [self._mock_doc(fact.fact_hash)]
+
+        results = store._recall_semantic("query", 5, list(store._facts), score_threshold=0.0)
+        assert len(results) == 1
+        store._vectorstore.similarity_search.assert_called_once_with("query", k=5)
+        store._vectorstore.similarity_search_with_score.assert_not_called()
+
+    def test_recall_uses_instance_default_threshold(self):
+        """recall() with no explicit score_threshold uses the instance default."""
+        store = self._make_store_with_vectorstore(threshold=0.30)
+
+        fact = _add_fact(store, "Alice", "Is a veterinarian")
+        store._vectorstore.similarity_search_with_score.return_value = [
+            (self._mock_doc(fact.fact_hash), 0.0),
+        ]
+
+        result = store.recall("query", k=5)
+        assert result is not None
+        assert "Alice" in result
+        store._vectorstore.similarity_search_with_score.assert_called_once_with("query", k=5)
+
+    def test_recall_override_threshold(self):
+        """recall() explicit score_threshold overrides the instance default."""
+        store = self._make_store_with_vectorstore(threshold=0.30)
+
+        fact = _add_fact(store, "Alice", "Is a veterinarian")
+        store._vectorstore.similarity_search.return_value = [self._mock_doc(fact.fact_hash)]
+
+        result = store.recall("query", k=5, score_threshold=0.0)
+        assert result is not None
+        store._vectorstore.similarity_search.assert_called_once_with("query", k=5)
+        store._vectorstore.similarity_search_with_score.assert_not_called()
+
+    def test_faiss_exception_falls_back_to_keyword(self):
+        """If similarity_search_with_score raises, _recall_keyword is used as fallback."""
+        store = self._make_store_with_vectorstore(threshold=0.25)
+
+        _add_fact(store, "Alice", "Is a veterinarian in Portland")
+        store._vectorstore.similarity_search_with_score.side_effect = RuntimeError("FAISS broken")
+
+        result = store.recall("Portland veterinarian", k=5)
+        assert result is not None
+        assert "Alice" in result
+
+    def test_threshold_default_from_config(self):
+        """Default threshold is read from config and falls back to 0.25."""
+        config = _make_config()
+        config.services["assistant"]["knowledge"]["recall_threshold"] = 0.40
+        store = _make_store(config=config)
+        assert store._recall_threshold == 0.40
+
+    def test_threshold_default_when_not_in_config(self):
+        """When recall_threshold is absent from config, default is 0.25."""
+        config = _make_config()
+        # Ensure no recall_threshold key is present
+        config.services["assistant"]["knowledge"].pop("recall_threshold", None)
+        store = _make_store(config=config)
+        assert store._recall_threshold == 0.25
