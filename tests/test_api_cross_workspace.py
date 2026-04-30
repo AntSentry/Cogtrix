@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -42,6 +44,25 @@ def _header(user_id: str, role: str = "user") -> dict:
     with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": _TEST_JWT_SECRET}):
         token = create_access_token(user_id=user_id, role=role)
     return {"Authorization": f"Bearer {token}"}
+
+
+@dataclass
+class CWSetup:
+    client: TestClient
+    org_id: str
+    user_id: str
+    ws_a: str
+    ws_b: str
+    tmp_path: Path
+    free_user_id: str
+
+    def __iter__(self):
+        yield self.client
+        yield self.org_id
+        yield self.user_id
+        yield self.ws_a
+        yield self.ws_b
+        yield self.tmp_path
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +171,7 @@ def cw_setup(tmp_path):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     org_id = _uid()
     user_id = _uid()
+    free_user_id = _uid()
     ws_a = _uid()
     ws_b = _uid()
 
@@ -168,8 +190,21 @@ def cw_setup(tmp_path):
                 password_hash="h",
                 org_id=org_id,
             )
+            await user_repo.create(
+                user_id=free_user_id,
+                username="free_cw_user",
+                email="free-cw@example.com",
+                password_hash="h",
+                org_id=None,
+            )
             await ws_repo.create(workspace_id=ws_a, org_id=org_id, name="WS-A")
             await ws_repo.create(workspace_id=ws_b, org_id=org_id, name="WS-B")
+            await ws_repo.add_member(
+                membership_id=_uid(),
+                workspace_id=ws_a,
+                user_id=user_id,
+                role="member",
+            )
             await session.commit()
 
     asyncio.run(_seed())
@@ -200,7 +235,7 @@ def cw_setup(tmp_path):
 
         app.dependency_overrides[get_db] = _override
         with TestClient(app, raise_server_exceptions=False) as client:
-            yield client, org_id, user_id, ws_a, ws_b, tmp_path
+            yield CWSetup(client, org_id, user_id, ws_a, ws_b, tmp_path, free_user_id)
 
     asyncio.run(engine.dispose())
 
@@ -215,6 +250,42 @@ class TestCrossWorkspaceRoutes:
         )
         assert r.status_code == 201
         assert r.json()["data"]["subject"] == "Hi"
+
+    @pytest.mark.parametrize(
+        "method,path,kwargs",
+        [
+            (
+                "post",
+                "/api/v1/cross-workspace/messages",
+                {"json": {"from_workspace_id": "ws-a", "to_workspace_id": "ws-b", "subject": "x"}},
+            ),
+            ("get", "/api/v1/cross-workspace/inbox/ws-b", {}),
+            ("delete", "/api/v1/cross-workspace/inbox/ws-b/msg-1", {}),
+        ],
+    )
+    def test_null_org_user_is_rejected(self, cw_setup, method, path, kwargs):
+        client = cw_setup.client
+        headers = _header(cw_setup.free_user_id)
+        payload = kwargs.copy()
+        if method == "post":
+            payload["json"] = {
+                "from_workspace_id": cw_setup.ws_a,
+                "to_workspace_id": cw_setup.ws_b,
+                "subject": "x",
+            }
+        resp = getattr(client, method)(path, headers=headers, **payload)
+        assert resp.status_code == 403
+        assert resp.json()["error"]["code"] == "ORG_REQUIRED"
+
+    def test_sender_must_belong_to_source_workspace(self, cw_setup):
+        client, _, user_id, ws_a, ws_b, tmp_path = cw_setup
+        resp = client.post(
+            "/api/v1/cross-workspace/messages",
+            json={"from_workspace_id": ws_b, "to_workspace_id": ws_a, "subject": "Denied"},
+            headers=_header(user_id),
+        )
+        assert resp.status_code == 403
+        assert resp.json()["error"]["code"] == "FORBIDDEN"
 
     def test_read_inbox(self, cw_setup):
         client, _, user_id, ws_a, ws_b, tmp_path = cw_setup

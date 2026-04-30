@@ -24,7 +24,7 @@ from src.api.cross_workspace import (
 )
 from src.api.db.engine import get_db
 from src.api.db.repositories.workspaces import WorkspaceRepository
-from src.api.org_context import OrgContext, get_org_context
+from src.api.org_context import OrgContext, require_org_context
 from src.api.schemas.common import APIResponse
 
 log = logging.getLogger("cogtrix.api.cross_workspace")
@@ -70,7 +70,7 @@ class SendMessageRequest(BaseModel):
 )
 async def send_message(
     body: SendMessageRequest,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     current_user: TokenData = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[dict]:
@@ -107,12 +107,22 @@ async def send_message(
         )
 
     # Both workspaces must belong to the caller's org.
-    if ctx.org_id is not None and from_ws.org_id != ctx.org_id:
+    if from_ws.org_id != ctx.org_id or to_ws.org_id != ctx.org_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
                 "code": "CROSS_ORG_BLOCKED",
                 "message": "Workspace does not belong to your org.",
+            },
+        )
+
+    sender_membership = await repo.get_membership(body.from_workspace_id, current_user.user_id)
+    if sender_membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "FORBIDDEN",
+                "message": "You must belong to the source workspace to send messages.",
             },
         )
 
@@ -145,13 +155,13 @@ async def send_message(
 async def get_inbox(
     workspace_id: str,
     limit: int = Query(default=50, ge=1, le=200),
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[list[dict]]:
     """Return messages in the target workspace's inbox (newest first)."""
     repo = WorkspaceRepository(db)
     ws = await repo.get_by_id(workspace_id)
-    if ws is None or (ctx.org_id is not None and ws.org_id != ctx.org_id):
+    if ws is None or ws.org_id != ctx.org_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "Workspace not found."},
@@ -168,13 +178,13 @@ async def get_inbox(
 async def remove_message(
     workspace_id: str,
     message_id: str,
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[None]:
     """Delete a message from the workspace inbox."""
     repo = WorkspaceRepository(db)
     ws = await repo.get_by_id(workspace_id)
-    if ws is None or (ctx.org_id is not None and ws.org_id != ctx.org_id):
+    if ws is None or ws.org_id != ctx.org_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "Workspace not found."},
