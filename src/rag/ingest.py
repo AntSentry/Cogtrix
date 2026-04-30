@@ -17,6 +17,7 @@ from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from src.api.rag_index import save_faiss_store
 from src.utils.atomic_write import atomic_write_json
 
 _entity_index_lock = threading.Lock()
@@ -300,9 +301,8 @@ def ingest_documents(config: IngestConfig) -> IngestResult:
     try:
         vector_store = FAISS.from_documents(chunks, embeddings)
 
-        config.vectordb_dir.mkdir(parents=True, exist_ok=True)
         persist_path = config.vectordb_dir / "faiss_index"
-        vector_store.save_local(str(persist_path))
+        save_faiss_store(vector_store, persist_path)
 
         result.vector_store_path = persist_path
         result.success = True
@@ -347,9 +347,8 @@ def _ingest_one_file(path: Path, config: IngestConfig) -> bool:
         _, chunks = prepared
         embeddings = _create_embeddings(config)
         vector_store = FAISS.from_documents(chunks, embeddings)
-        config.vectordb_dir.mkdir(parents=True, exist_ok=True)
         persist_path = config.vectordb_dir / "faiss_index"
-        vector_store.save_local(str(persist_path))
+        save_faiss_store(vector_store, persist_path)
         return True
     except Exception:
         return False
@@ -402,9 +401,8 @@ def ingest_many(
     try:
         embeddings = _create_embeddings(config)
         vector_store = FAISS.from_documents(prepared_chunks, embeddings)
-        config.vectordb_dir.mkdir(parents=True, exist_ok=True)
         persist_path = config.vectordb_dir / "faiss_index"
-        vector_store.save_local(str(persist_path))
+        save_faiss_store(vector_store, persist_path)
     except Exception:
         for path_str in successful_paths:
             results[path_str] = False
