@@ -36,7 +36,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
-from src.api.rate_limit import configure_trusted_proxy_cidrs, limiter
+from src.api.rate_limit import configure_trusted_proxy_cidrs, limiter, reset_rate_limits
 from src.api.routes import (
     agents,
     assistant,
@@ -522,8 +522,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Rate limiting — 120 requests/minute per IP (blunt DDoS/budget guard)
-    limiter.reset()
+    # Rate limiting — reset counters on startup; keep SlowAPI for global 120/min guard
+    reset_rate_limits()
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     app.add_middleware(SlowAPIMiddleware)
