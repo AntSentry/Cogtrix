@@ -106,7 +106,9 @@ services:
   # admin panel on all network interfaces.
   # ----------------------------------------------------------
   waha:
-    image: devlikeapro/waha
+    # Pinned to a specific version for reproducible builds and supply-chain
+    # auditability. Update intentionally after reviewing release notes.
+    image: devlikeapro/waha:gows-2026.4.2
     container_name: waha-gateway
     restart: unless-stopped
     env_file:

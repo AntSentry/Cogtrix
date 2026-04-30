@@ -521,7 +521,33 @@ class TestWAHA:
         names = [c["name"] for c in containers]
         assert "waha" in names
         waha = next(c for c in containers if c["name"] == "waha")
-        assert waha["image"] == "devlikeapro/waha:latest"
+        assert waha["image"] == "devlikeapro/waha:gows-2026.4.2"
+
+    def test_digest_pinning(self):
+        docs = _helm_template(
+            "--set",
+            "waha.enabled=true",
+            "--set",
+            "waha.image.digest=sha256:abc123",
+        )
+        deploy = _find(docs, "Deployment")
+        waha = next(
+            c for c in deploy["spec"]["template"]["spec"]["containers"] if c["name"] == "waha"
+        )
+        assert waha["image"] == "devlikeapro/waha@sha256:abc123"
+
+    def test_custom_tag(self):
+        docs = _helm_template(
+            "--set",
+            "waha.enabled=true",
+            "--set",
+            "waha.image.tag=custom-tag",
+        )
+        deploy = _find(docs, "Deployment")
+        waha = next(
+            c for c in deploy["spec"]["template"]["spec"]["containers"] if c["name"] == "waha"
+        )
+        assert waha["image"] == "devlikeapro/waha:custom-tag"
 
 
 class TestLinkerd:
