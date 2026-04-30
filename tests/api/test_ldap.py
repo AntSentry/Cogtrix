@@ -25,6 +25,7 @@ os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00"
 os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
 pytest.importorskip("fastapi")
+pytest.importorskip("ldap3")
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 from sqlalchemy.pool import StaticPool  # noqa: E402
