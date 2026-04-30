@@ -201,6 +201,48 @@ class TestContextMessageCapInvocation:
         assert isinstance(invoked[2], HumanMessage)
         assert invoked[2].content == "latest"
 
+    def test_cap_uses_configured_token_budget(self):
+        from src.orchestration.graph import build_agent_graph
+        from src.orchestration.run_config import AgentRunConfig
+
+        seen_messages = []
+
+        class RecordingLLM:
+            def bind_tools(self, tools):
+                return self
+
+            def invoke(self, messages, config=None):
+                seen_messages.append(messages)
+                return AIMessage(content="final answer")
+
+        graph = build_agent_graph(
+            config=AgentRunConfig(
+                llm=RecordingLLM(),
+                system_prompt="",
+                active_tools_list=[],
+                available_tools={},
+                context_max_messages=10,
+                context_max_tokens=1,
+                context_compression=False,
+            ),
+        )
+
+        graph.invoke(
+            {
+                "messages": [
+                    HumanMessage(content="oldest"),
+                    HumanMessage(content="middle"),
+                    HumanMessage(content="latest"),
+                ]
+            }
+        )
+
+        assert len(seen_messages) == 1
+        invoked = seen_messages[0]
+        assert len(invoked) == 1
+        assert isinstance(invoked[0], HumanMessage)
+        assert invoked[0].content == "latest"
+
 
 # ---------------------------------------------------------------------------
 # Layer 3 — TinyContextLLM integration

@@ -623,15 +623,19 @@ def _repair_tool_message_pairs(messages: list) -> list:
     return repaired
 
 
-def _apply_context_message_cap(messages: list, max_messages: int | None) -> list:
-    """Trim oldest message pairs when history exceeds *max_messages*.
+def _apply_context_message_cap(
+    messages: list,
+    max_messages: int | None,
+    max_tokens: int | None = None,
+) -> list:
+    """Trim oldest message pairs when history exceeds the configured cap(s).
 
-    Groups consecutive AIMessage + its ToolMessages as a single logical unit
-    so pairs are never split.  Drops oldest units until the total count fits.
-    Returns the original list unchanged when max_messages is 0/None or
-    len(messages) is already within the cap.
+    Consecutive AIMessage + ToolMessage runs are treated as a single logical
+    chunk so tool-call pairs are never split.  Oldest chunks are dropped until
+    both the message-count and token budgets fit.  The newest chunk is always
+    preserved even if it exceeds the configured budget on its own.
     """
-    if not max_messages or max_messages <= 0 or len(messages) <= max_messages:
+    if (not max_messages or max_messages <= 0) and (not max_tokens or max_tokens <= 0):
         return messages
 
     from langchain_core.messages import AIMessage, ToolMessage
@@ -644,14 +648,23 @@ def _apply_context_message_cap(messages: list, max_messages: int | None) -> list
                 ids.add(tcid)
         return ids
 
-    chunks: list[list] = []
+    def _msg_tokens(msg: Any) -> int:
+        content = getattr(msg, "content", None)
+        if isinstance(content, str):
+            return max(1, len(content) // _CHARS_PER_TOKEN)
+        if isinstance(content, list):
+            chars = sum(len(item) for item in content if isinstance(item, str))
+            return max(1, chars // _CHARS_PER_TOKEN)
+        return 1
+
+    chunks: list[list[Any]] = []
     i = 0
     while i < len(messages):
         msg = messages[i]
         if isinstance(msg, AIMessage):
             tc_ids = _tool_ids(msg)
             if tc_ids:
-                chunk = [msg]
+                chunk: list[Any] = [msg]
                 j = i + 1
                 while j < len(messages):
                     nxt = messages[j]
@@ -667,13 +680,24 @@ def _apply_context_message_cap(messages: list, max_messages: int | None) -> list
         chunks.append([msg])
         i += 1
 
-    kept: list[list] = []
+    kept: list[list[Any]] = []
     kept_count = 0
+    kept_tokens = 0
     for chunk in reversed(chunks):
-        if kept_count + len(chunk) > max_messages:
+        chunk_count = len(chunk)
+        chunk_tokens = sum(_msg_tokens(msg) for msg in chunk)
+        if not kept:
+            kept.append(chunk)
+            kept_count += chunk_count
+            kept_tokens += chunk_tokens
+            continue
+        if max_messages and max_messages > 0 and kept_count + chunk_count > max_messages:
+            break
+        if max_tokens and max_tokens > 0 and kept_tokens + chunk_tokens > max_tokens:
             break
         kept.append(chunk)
-        kept_count += len(chunk)
+        kept_count += chunk_count
+        kept_tokens += chunk_tokens
 
     if not kept:
         return messages
@@ -685,8 +709,9 @@ def _apply_context_message_cap(messages: list, max_messages: int | None) -> list
         import logging as _log_mod
 
         _log_mod.getLogger("cogtrix.orchestration.graph").warning(
-            "context_max_messages=%d: dropped %d oldest message(s)",
-            max_messages,
+            "context_max_messages=%s context_max_tokens=%s: dropped %d oldest message(s)",
+            max_messages if max_messages is not None else 0,
+            max_tokens if max_tokens is not None else 0,
             dropped,
         )
     return truncated
@@ -935,6 +960,7 @@ def build_agent_graph(
     compression_min_chars: int = COMPRESSION_MIN_CHARS,
     compression_llm: Any = None,
     context_max_messages: int = 200,
+    context_max_tokens: int = 40_000,
     tool_call_guard: Any | None = None,
     session_state: SessionState | None = None,
     confirmation_ui: Any | None = None,
@@ -995,6 +1021,7 @@ def build_agent_graph(
         git_native = config.git_native
         context_compression = config.context_compression
         _context_max_messages = getattr(config, "context_max_messages", context_max_messages) or 0
+        _context_max_tokens = getattr(config, "context_max_tokens", context_max_tokens) or 0
         _model_timeout = getattr(config, "llm_timeout", 180)
         if config.compression_llm is not None:
             compression_llm = config.compression_llm
@@ -1013,6 +1040,7 @@ def build_agent_graph(
         _da_min_confidence = getattr(config, "decision_accountability_min_confidence", 7.0)
     else:
         _context_max_messages = context_max_messages or 0
+        _context_max_tokens = context_max_tokens or 0
         tools_ready = None
         _tier_cache_enabled = False
         _da_enabled = False
@@ -1489,8 +1517,12 @@ def build_agent_graph(
         _comp_llm = compression_llm or llm
         # Hard cap: drop oldest pairs before compression so the compressor
         # never sees more than context_max_messages messages at once.
-        if _context_max_messages > 0:
-            msgs = _apply_context_message_cap(msgs, _context_max_messages)
+        if _context_max_messages > 0 or _context_max_tokens > 0:
+            msgs = _apply_context_message_cap(
+                msgs,
+                _context_max_messages,
+                _context_max_tokens,
+            )
         # Pre-invoke compression: char-based estimate fires at 60% threshold
         # before every model.invoke() — catches mid-turn context growth that
         # the previous token-based check (using stale _last_input_tokens) would miss.

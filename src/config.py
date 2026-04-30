@@ -293,6 +293,8 @@ class Config:
     context_compression_model: str | None = None  # model name or "provider/model"
     context_max_messages: int = 200
     """Maximum retained message count before oldest-end truncation. 0 = disabled."""
+    context_max_tokens: int = 40_000
+    """Maximum retained context token budget for oldest-end truncation. 0 = disabled."""
 
     # Tiered Context Cache (TCC) — pre-compressed tier snapshots for accurate
     # context size tracking and O(1) context assembly.
@@ -494,6 +496,7 @@ class Config:
             f"    min_age:            {self.context_compression_min_age}",
             f"    min_chars:          {self.context_compression_min_chars}",
             f"    max_messages:       {self.context_max_messages}",
+            f"    max_tokens:         {self.context_max_tokens}",
             f"    model:              {self.context_compression_model or '(default)'}",
             f"  delegate_enabled:     {self.delegate_enabled}",
             f"    timeout:            {self.delegate_default_timeout}",
@@ -1213,6 +1216,16 @@ def _apply_config_file(config: Config, path: Path) -> None:
             _log.warning(
                 "context_max_messages must be >= 0, using default %d",
                 config.context_max_messages,
+            )
+
+    if "context_max_tokens" in data:
+        val = _safe_int(data["context_max_tokens"], "context_max_tokens")
+        if val is not None and val >= 0:
+            config.context_max_tokens = val
+        elif val is not None:
+            _log.warning(
+                "context_max_tokens must be >= 0, using default %d",
+                config.context_max_tokens,
             )
 
     # ── MCP servers ──────────────────────────────────────────────

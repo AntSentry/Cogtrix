@@ -59,3 +59,35 @@ class TestContextMessageCap:
         result = _apply_context_message_cap(msgs, 0)
 
         assert result == msgs
+
+    def test_trims_by_token_budget(self) -> None:
+        msgs = [
+            HumanMessage(content="oldest message"),
+            HumanMessage(content="middle message"),
+            HumanMessage(content="latest"),
+        ]
+
+        result = _apply_context_message_cap(msgs, max_messages=10, max_tokens=3)
+
+        assert result == [msgs[-1]]
+
+    def test_combined_caps_use_stricter_limit(self) -> None:
+        msgs = [
+            HumanMessage(content="oldest"),
+            HumanMessage(content="middle"),
+            HumanMessage(content="latest"),
+        ]
+
+        result = _apply_context_message_cap(msgs, max_messages=2, max_tokens=100)
+
+        assert result == msgs[-2:]
+
+    def test_oversized_latest_message_is_preserved(self) -> None:
+        msgs = [
+            HumanMessage(content="oldest"),
+            HumanMessage(content="x" * 100),
+        ]
+
+        result = _apply_context_message_cap(msgs, max_messages=10, max_tokens=1)
+
+        assert result == [msgs[-1]]
