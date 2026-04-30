@@ -303,7 +303,7 @@ class TestSubscriptionDeleted:
 # ---------------------------------------------------------------------------
 
 
-def _make_app_for_billing(org: Organization, user_id: str):
+def _make_app_for_billing(org: Organization, user_id: str, role: str = "user"):
     """Build a minimal FastAPI test app that injects a fixed OrgContext."""
     from fastapi import FastAPI
 
@@ -315,7 +315,7 @@ def _make_app_for_billing(org: Organization, user_id: str):
     def _override_org_context():
         return OrgContext(
             user_id=user_id,
-            role="user",
+            role=role,
             org_id=org.id,
             org=org,
         )
@@ -323,7 +323,7 @@ def _make_app_for_billing(org: Organization, user_id: str):
     def _override_current_user():
         from src.api.auth import TokenData
 
-        return TokenData(user_id=user_id, role="user", raw_claims={"sub": user_id, "role": "user"})
+        return TokenData(user_id=user_id, role=role, raw_claims={"sub": user_id, "role": role})
 
     from src.api.auth import get_current_user
     from src.api.org_context import require_org_context
@@ -369,7 +369,7 @@ class TestPortalEndpoint:
             plan="free",
             stripe_customer_id=None,
         )
-        app = _make_app_for_billing(org, _uid())
+        app = _make_app_for_billing(org, _uid(), role="admin")
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.get("/billing/portal")
         assert resp.status_code == 400
@@ -379,6 +379,134 @@ class TestPortalEndpoint:
         detail = body.get("error") or body.get("detail") or {}
         code = detail.get("code") if isinstance(detail, dict) else None
         assert code == "NO_STRIPE_CUSTOMER"
+
+    def test_non_admin_gets_403(self):
+        from fastapi.testclient import TestClient
+
+        org = Organization(
+            id=_uid(),
+            name="User Org",
+            slug="user-org",
+            plan="free",
+            stripe_customer_id="cus_abc",
+        )
+        app = _make_app_for_billing(org, _uid(), role="user")
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/billing/portal")
+        assert resp.status_code == 403
+
+
+class TestCheckoutEndpoint:
+    def test_non_admin_gets_403(self):
+        from fastapi.testclient import TestClient
+
+        org = Organization(
+            id=_uid(),
+            name="User Org",
+            slug="user-org",
+            plan="free",
+            stripe_customer_id="cus_abc",
+        )
+        app = _make_app_for_billing(org, _uid(), role="user")
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/billing/checkout",
+            json={
+                "plan_slug": "pro",
+                "success_url": "https://example.com/s",
+                "cancel_url": "https://example.com/c",
+            },
+        )
+        assert resp.status_code == 403
+
+    def test_invalid_plan_returns_400(self, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        org = Organization(
+            id=_uid(),
+            name="Admin Org",
+            slug="admin-org",
+            plan="free",
+            stripe_customer_id="cus_abc",
+        )
+        app = _make_app_for_billing(org, _uid(), role="admin")
+        client = TestClient(app, raise_server_exceptions=False)
+
+        async def _fake_get_by_slug(_self, slug: str):
+            return None
+
+        monkeypatch.setattr(
+            "src.api.db.repositories.plans.PlanRepository.get_by_slug",
+            _fake_get_by_slug,
+        )
+
+        resp = client.post(
+            "/billing/checkout",
+            json={
+                "plan_slug": "nonexistent",
+                "success_url": "https://example.com/s",
+                "cancel_url": "https://example.com/c",
+            },
+        )
+        assert resp.status_code == 400
+        assert resp.json()["detail"]["code"] == "INVALID_PLAN"
+
+    def test_valid_plan_creates_checkout(self, monkeypatch):
+        from fastapi.testclient import TestClient
+
+        org = Organization(
+            id=_uid(),
+            name="Admin Org",
+            slug="admin-org",
+            plan="free",
+            stripe_customer_id="cus_abc",
+        )
+        app = _make_app_for_billing(org, _uid(), role="admin")
+        client = TestClient(app, raise_server_exceptions=False)
+
+        calls = []
+
+        class FakePlan:
+            is_active = True
+            stripe_price_id = "price_test"
+
+        async def _fake_get_by_slug(_self, slug: str):
+            return FakePlan()
+
+        monkeypatch.setattr(
+            "src.api.db.repositories.plans.PlanRepository.get_by_slug",
+            _fake_get_by_slug,
+        )
+
+        class FakeStripe:
+            class checkout:
+                class Session:
+                    @staticmethod
+                    def create(**kwargs):
+                        calls.append(kwargs)
+                        return {"url": "https://checkout.stripe.com/test", "id": "cs_test"}
+
+        def _fake_get_stripe_client():
+            return FakeStripe()
+
+        monkeypatch.setattr(
+            "src.api.routes.billing.get_stripe_client",
+            _fake_get_stripe_client,
+        )
+
+        resp = client.post(
+            "/billing/checkout",
+            json={
+                "plan_slug": "pro",
+                "success_url": "https://example.com/s",
+                "cancel_url": "https://example.com/c",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["checkout_url"] == "https://checkout.stripe.com/test"
+        # Verify the plan's stripe_price_id was used
+        assert calls[0]["line_items"] == [{"price": "price_test", "quantity": 1}]
 
 
 class TestWebhookEndpoint:
