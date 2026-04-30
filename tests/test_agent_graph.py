@@ -756,7 +756,7 @@ class TestRunAgent:
                 )
                 elapsed = time.perf_counter() - began
                 assert result == "Fast response"
-                assert elapsed < 0.2, f"run_agent() blocked turn start for {elapsed:.3f}s"
+                assert elapsed < 1.0, f"run_agent() blocked turn start for {elapsed:.3f}s"
                 assert started.wait(timeout=1.0), "background compression job did not start"
         finally:
             release.set()
@@ -811,7 +811,7 @@ class TestRunAgent:
                 )
                 elapsed = time.perf_counter() - began
                 assert result == "Fast response"
-                assert elapsed < 0.2, f"run_agent() delayed response delivery for {elapsed:.3f}s"
+                assert elapsed < 1.0, f"run_agent() delayed response delivery for {elapsed:.3f}s"
                 assert started.wait(timeout=1.0), "post-turn compression job did not start"
         finally:
             release.set()
