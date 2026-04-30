@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth import TokenData, get_current_user
+from src.api.auth import TokenData, get_current_user, require_admin
 from src.api.db.engine import get_db
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.plans import PlanRepository
@@ -48,7 +48,6 @@ class CheckoutRequest(BaseModel):
     """Body for POST /billing/checkout."""
 
     plan_slug: str
-    price_id: str | None = None
     success_url: str
     cancel_url: str
 
@@ -67,16 +66,27 @@ async def create_checkout_session(
     body: CheckoutRequest,
     ctx: OrgContext = Depends(require_org_context),
     db: AsyncSession = Depends(get_db),
-    _: TokenData = Depends(get_current_user),
+    _: TokenData = Depends(require_admin),
 ) -> APIResponse[dict]:
     """Create (or reuse) a Stripe Customer for the org, then open a Checkout Session.
 
-    The ``plan_slug`` is stored in the session metadata so the webhook handler
-    can look up the correct plan row when the checkout completes.  If a
-    ``price_id`` is supplied it is used directly; otherwise the caller must
-    configure the Stripe dashboard to redirect to the correct price.
+    The ``plan_slug`` is validated server-side against the Plan record and its
+    configured ``stripe_price_id`` is used for the Checkout Session line items.
+    Callers cannot supply an arbitrary Stripe price.
     """
     org = ctx.org  # guaranteed non-None by require_org_context
+
+    # ---- validate plan server-side ----
+    plan_repo = PlanRepository(db)
+    plan = await plan_repo.get_by_slug(body.plan_slug)
+    if plan is None or not plan.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_PLAN",
+                "message": f"Plan '{body.plan_slug}' not found or inactive.",
+            },
+        )
 
     stripe = get_stripe_client()
 
@@ -107,8 +117,8 @@ async def create_checkout_session(
             "plan_slug": body.plan_slug,
         },
     }
-    if body.price_id:
-        session_kwargs["line_items"] = [{"price": body.price_id, "quantity": 1}]
+    if plan.stripe_price_id:
+        session_kwargs["line_items"] = [{"price": plan.stripe_price_id, "quantity": 1}]
 
     checkout_session = await asyncio.to_thread(
         stripe.checkout.Session.create,
@@ -136,7 +146,7 @@ async def create_checkout_session(
 )
 async def create_portal_session(
     ctx: OrgContext = Depends(require_org_context),
-    _: TokenData = Depends(get_current_user),
+    _: TokenData = Depends(require_admin),
 ) -> APIResponse[dict]:
     """Return a one-time URL for the Stripe Customer Portal.
 

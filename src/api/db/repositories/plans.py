@@ -24,6 +24,7 @@ class PlanRepository:
         description: str | None = None,
         price_monthly_cents: int = 0,
         price_annual_cents: int = 0,
+        stripe_price_id: str | None = None,
         limits: dict[str, Any] | None = None,
         is_public: bool = True,
     ) -> Plan:
@@ -34,6 +35,7 @@ class PlanRepository:
             description=description,
             price_monthly_cents=price_monthly_cents,
             price_annual_cents=price_annual_cents,
+            stripe_price_id=stripe_price_id,
             limits=json.dumps(limits) if limits else None,
             is_public=is_public,
         )
@@ -69,6 +71,7 @@ class PlanRepository:
         description: str | None = None,
         price_monthly_cents: int | None = None,
         price_annual_cents: int | None = None,
+        stripe_price_id: str | None = None,
         limits: dict[str, Any] | None = None,
         is_active: bool | None = None,
         is_public: bool | None = None,
@@ -84,6 +87,8 @@ class PlanRepository:
             plan.price_monthly_cents = price_monthly_cents
         if price_annual_cents is not None:
             plan.price_annual_cents = price_annual_cents
+        if stripe_price_id is not None:
+            plan.stripe_price_id = stripe_price_id
         if limits is not None:
             plan.limits = json.dumps(limits)
         if is_active is not None:

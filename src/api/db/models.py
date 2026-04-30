@@ -208,6 +208,7 @@ class Plan(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     price_monthly_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     price_annual_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    stripe_price_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     limits: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
