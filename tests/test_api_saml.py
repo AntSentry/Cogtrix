@@ -100,6 +100,23 @@ class TestSAMLConfig:
         assert settings["idp"]["entityId"] == cfg.idp.entity_id
         assert settings["idp"]["singleSignOnService"]["url"] == cfg.idp.sso_url
 
+    def test_security_block_enforces_signed_assertions(self):
+        """python3-saml defaults wantAssertionsSigned/wantMessagesSigned to False.
+        strict:True alone does NOT enforce signatures — the security block is required.
+        Regression for #295 (unsigned SAMLResponse authenticated successfully)."""
+        cfg = _make_config()
+        settings = cfg.to_python3_saml_settings()
+        sec = settings.get("security", {})
+        assert (
+            sec.get("wantAssertionsSigned") is True
+        ), "wantAssertionsSigned must be True — unsigned assertions must be rejected"
+        assert (
+            sec.get("wantMessagesSigned") is True
+        ), "wantMessagesSigned must be True — unsigned messages must be rejected"
+        assert sec.get("rejectDeprecatedAlgorithm") is True
+        assert "sha256" in sec.get("signatureAlgorithm", "").lower()
+        assert "sha256" in sec.get("digestAlgorithm", "").lower()
+
     def test_sp_cert_included_when_set(self):
         cfg = _make_config(sp_certificate="mycert", sp_private_key="mykey")
         settings = cfg.to_python3_saml_settings()

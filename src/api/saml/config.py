@@ -76,6 +76,17 @@ class SAMLConfig:
         settings: dict[str, Any] = {
             "strict": True,
             "debug": False,
+            # Require signed assertions and messages; reject weak algorithms.
+            # python3-saml defaults wantAssertionsSigned/wantMessagesSigned to
+            # False — strict:True alone does NOT enforce signatures.
+            "security": {
+                "wantAssertionsSigned": True,
+                "wantMessagesSigned": True,
+                "signatureAlgorithm": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256",
+                "digestAlgorithm": "http://www.w3.org/2001/04/xmlenc#sha256",
+                "rejectDeprecatedAlgorithm": True,
+                "wantNameId": True,
+            },
             "sp": {
                 "entityId": self.sp_entity_id,
                 "assertionConsumerService": {
