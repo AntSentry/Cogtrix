@@ -1242,3 +1242,112 @@ class TestMCPUrlValidation:
 
         with pytest.raises(ValueError, match="blocked IP"):
             asyncio.run(conn.connect())
+
+
+# ── Regression: shutdown traceback suppression (#356) ─────────────────────────
+
+
+class TestMCPShutdownTraceback:
+    """Regression tests for issue #356 — MCP post_writer RuntimeError leak."""
+
+    def test_exception_handler_suppresses_shutdown_race(self) -> None:
+        """Fix A: custom loop exception handler must silence the shutdown RuntimeError."""
+        import io
+        import sys
+
+        manager = MCPManager()
+        manager._ensure_loop()
+        assert manager._loop is not None
+
+        captured_stderr = io.StringIO()
+        old_stderr = sys.stderr
+        sys.stderr = captured_stderr
+        try:
+            exc = RuntimeError("cannot schedule new futures after shutdown")
+            context = {"exception": exc, "message": str(exc)}
+            manager._loop.call_exception_handler(context)
+        finally:
+            sys.stderr = old_stderr
+
+        assert captured_stderr.getvalue() == ""
+        manager.close_all()
+
+    def test_exception_handler_passes_through_other_errors(self) -> None:
+        """Fix A: non-shutdown errors must still reach the default handler."""
+        manager = MCPManager()
+        manager._ensure_loop()
+        assert manager._loop is not None
+
+        default_called: list[dict] = []
+
+        manager._loop.set_exception_handler(
+            lambda loop, ctx: (
+                default_called.append(ctx)
+                if not (
+                    isinstance(ctx.get("exception"), RuntimeError)
+                    and "cannot schedule new futures after shutdown"
+                    in str(ctx.get("exception", ""))
+                )
+                else None
+            )
+        )
+
+        exc = RuntimeError("something else went wrong")
+        context = {"exception": exc, "message": str(exc)}
+        manager._loop.call_exception_handler(context)
+        assert len(default_called) == 1
+
+        manager.close_all()
+
+    def test_close_all_does_not_print_to_stderr(self) -> None:
+        """Fix B: MCP library's print() during teardown must not reach the terminal."""
+        import io
+        import sys
+
+        manager = MCPManager()
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            pass
+
+        async def noisy_close(_self_conn: MCPConnection) -> None:
+            import traceback as _tb
+
+            print("Error in post_writer", file=sys.stderr)
+            try:
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            except RuntimeError:
+                _tb.print_exc()
+
+        captured = io.StringIO()
+        old_stderr = sys.stderr
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                with patch.object(MCPConnection, "close", noisy_close):
+                    manager.connect_all([MCPServerConfig(name="noisy", command="cmd")])
+                    sys.stderr = captured
+                    try:
+                        manager.close_all()
+                    finally:
+                        sys.stderr = old_stderr
+
+        assert captured.getvalue() == ""
+
+    def test_close_all_idempotent(self) -> None:
+        """Fix C: close_all() called multiple times must not raise."""
+        manager = MCPManager()
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            pass
+
+        async def fake_close(_self_conn: MCPConnection) -> None:
+            pass
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                with patch.object(MCPConnection, "close", fake_close):
+                    manager.connect_all([MCPServerConfig(name="s", command="cmd")])
+
+        manager.close_all()
+        manager.close_all()
+        assert manager._connections == {}
