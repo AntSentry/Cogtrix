@@ -99,6 +99,7 @@ class SharedKnowledgeStore:
         )
         know_cfg: dict[str, Any] = asst_cfg.get("knowledge", {})
         self._max_facts: int = int(know_cfg.get("max_facts", 10000))
+        self._recall_threshold: float = float(know_cfg.get("recall_threshold", 0.25))
 
         knowledge_data_dir = know_cfg.get("data_dir")
         if knowledge_data_dir is not None:
@@ -191,7 +192,7 @@ class SharedKnowledgeStore:
             self._index_facts(added)
             self.save()
 
-    def recall(self, query: str, k: int = 5) -> str | None:
+    def recall(self, query: str, k: int = 5, score_threshold: float | None = None) -> str | None:
         """Retrieve relevant facts as a formatted string for context injection.
 
         Returns None if no relevant facts found.
@@ -202,8 +203,10 @@ class SharedKnowledgeStore:
         if not facts_snapshot:
             return None
 
+        _threshold = score_threshold if score_threshold is not None else self._recall_threshold
+
         if self._vectorstore is not None and self._embeddings_ready.is_set():
-            results = self._recall_semantic(query, k, facts_snapshot)
+            results = self._recall_semantic(query, k, facts_snapshot, score_threshold=_threshold)
         else:
             results = self._recall_keyword(query, k, facts_snapshot)
 
@@ -324,11 +327,18 @@ class SharedKnowledgeStore:
     # Recall helpers
     # ------------------------------------------------------------------
 
-    def _recall_semantic(self, query: str, k: int, facts_snapshot: list[Fact]) -> list[Fact]:
+    def _recall_semantic(
+        self, query: str, k: int, facts_snapshot: list[Fact], score_threshold: float | None = None
+    ) -> list[Fact]:
         """Semantic recall via FAISS."""
         with self._index_lock:
             try:
-                results = self._vectorstore.similarity_search(query, k=k)
+                if score_threshold is not None and score_threshold > 0.0:
+                    # Use L2 distance and convert: similarity = 1 / (1 + dist)
+                    scored = self._vectorstore.similarity_search_with_score(query, k=k)
+                    results = [doc for doc, dist in scored if 1.0 / (1.0 + dist) >= score_threshold]
+                else:
+                    results = self._vectorstore.similarity_search(query, k=k)
             except Exception as exc:
                 log.debug("FAISS recall failed: %s", exc)
                 return self._recall_keyword(query, k, facts_snapshot)
