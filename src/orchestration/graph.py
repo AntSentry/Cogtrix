@@ -1217,6 +1217,53 @@ def build_agent_graph(
 
     _graph_log = get_logger()
 
+    def _warm_bound_cache() -> None:
+        """Seed the bind_tools cache for the initial active tool set."""
+        if llm is None or not active_tools_list:
+            return
+        if tools_ready is not None and not tools_ready.is_set():
+            _graph_log.debug("Skipping bind_tools warm-up until MCP tools finish reconnecting")
+            return
+        tool_list = list(active_tools_list)
+        _seen_names_rev: set[str] = set()
+        deduped_rev: list[Any] = []
+        for _t in reversed(tool_list):
+            _tname = getattr(_t, "name", "")
+            if _tname not in _seen_names_rev:
+                _seen_names_rev.add(_tname)
+                deduped_rev.append(_t)
+        tool_list = list(reversed(deduped_rev))
+        normalized_tools: list[Any] = []
+        for tool_obj in tool_list:
+            if isinstance(tool_obj, _LazyToolProxy):
+                try:
+                    tool_obj = tool_obj._resolve()
+                except Exception as exc:
+                    _graph_log.warning(
+                        "bind_tools warm-up failed to resolve lazy tool %r: %s",
+                        getattr(tool_obj, "name", ""),
+                        exc,
+                    )
+                    continue
+                if tool_obj is None:
+                    continue
+            normalized_tools.append(tool_obj)
+        if not normalized_tools:
+            return
+        fingerprint = tuple(getattr(t, "name", "") for t in normalized_tools)
+        if fingerprint in _bound_cache:
+            return
+        try:
+            if len(_bound_cache) >= 8:
+                _bound_cache.popitem(last=False)
+            _bound_cache[fingerprint] = llm.bind_tools(normalized_tools)
+            _cached_fingerprint[0] = fingerprint
+            _graph_log.debug("⏱ bind_tools warm-up: %d tool(s)", len(normalized_tools))
+        except Exception as exc:
+            _graph_log.warning("Initial bind_tools warm-up failed: %s", exc)
+
+    _warm_bound_cache()
+
     def _maybe_compress(msgs: list) -> list:
         """Pre-invoke compression check (mid-turn guard).
 

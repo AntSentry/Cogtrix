@@ -110,6 +110,29 @@ class TestBuildAgentGraph:
         bound_tools = mock_llm.bind_tools.call_args[0][0]
         assert mock_tool in bound_tools
 
+    def test_bind_tools_is_warmed_during_graph_construction(self):
+        """Initial active tools should pre-warm bind_tools before the first turn."""
+        mock_tool = MagicMock()
+        mock_tool.name = "some_tool"
+
+        mock_llm = _make_mock_llm([AIMessage(content="Done", id="m1")])
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[mock_tool],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+
+        mock_llm.bind_tools.assert_called_once()
+        bound_tools = mock_llm.bind_tools.call_args[0][0]
+        assert mock_tool in bound_tools
+
+        graph.invoke({"messages": [HumanMessage(content="hi")]})
+        mock_llm.bind_tools.assert_called_once()
+
     def test_normal_response_flow(self):
         """LLM returning a plain AIMessage exits at END with that message."""
         mock_llm = _make_mock_llm([AIMessage(content="Hello world", id="m1")])
