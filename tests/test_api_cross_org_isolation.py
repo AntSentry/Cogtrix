@@ -25,18 +25,15 @@ import pytest
 pytest.importorskip("fastapi")
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
-os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
 from unittest.mock import patch  # noqa: E402
 
 from fastapi import Depends, HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
 from src.api.auth import create_access_token  # noqa: E402
-from src.api.db.engine import Base, get_db  # noqa: E402
+from src.api.db.engine import get_db  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 from src.api.org_context import (  # noqa: E402
@@ -137,19 +134,9 @@ class TestOrgContextProperties:
 # ---------------------------------------------------------------------------
 
 
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-
 @pytest.fixture()
-def two_org_setup():
+def two_org_setup(engine):
     """Seed two orgs (A and B) each with one user. Return TestClient + IDs."""
-    engine = _make_engine()
     factory = async_sessionmaker(engine, expire_on_commit=False)
 
     org_a_id = _uid()
@@ -159,8 +146,6 @@ def two_org_setup():
     user_admin_id = _uid()
 
     async def _seed():
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
         async with factory() as session:
             org_repo = OrganizationRepository(session)
             user_repo = UserRepository(session)
@@ -222,7 +207,7 @@ def two_org_setup():
         with TestClient(app, raise_server_exceptions=False) as client:
             yield client, org_a_id, org_b_id, user_a_id, user_b_id, user_admin_id
 
-    asyncio.run(engine.dispose())
+    app.dependency_overrides.clear()
 
 
 class TestCrossOrgIsolationIntegration:

@@ -19,14 +19,8 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
-
 from sqlalchemy import create_engine, inspect  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
 
-from src.api.db.engine import Base  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 
@@ -36,33 +30,6 @@ _PROJECT_ROOT = pathlib.Path(__file__).parent.parent
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-
-@pytest.fixture()
-def engine():
-    eng = _make_engine()
-
-    async def _setup():
-        async with eng.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-    asyncio.run(_setup())
-    yield eng
-    asyncio.run(eng.dispose())
-
-
-@pytest.fixture()
-def sf(engine):
-    return async_sessionmaker(engine, expire_on_commit=False)
 
 
 def _uid() -> str:

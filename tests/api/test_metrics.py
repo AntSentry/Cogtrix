@@ -9,12 +9,7 @@ Coverage:
 
 from __future__ import annotations
 
-import os
-
 import pytest
-
-os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
 pytest.importorskip("fastapi")
 

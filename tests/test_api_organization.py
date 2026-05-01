@@ -18,63 +18,15 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
-
 from pydantic import ValidationError  # noqa: E402
 from sqlalchemy.exc import IntegrityError  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
 
-from src.api.db.engine import Base  # noqa: E402
 from src.api.db.models import Organization  # noqa: E402
 from src.api.schemas.organization import (  # noqa: E402
     OrganizationCreate,
     OrganizationOut,
     OrganizationUpdate,
 )
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-
-async def _create_tables(engine):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
-
-async def _drop_tables(engine):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture()
-def engine():
-    eng = _make_engine()
-    asyncio.run(_create_tables(eng))
-    yield eng
-    asyncio.run(eng.dispose())
-
-
-@pytest.fixture()
-def session_factory(engine):
-    return async_sessionmaker(engine, expire_on_commit=False)
-
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy model tests

@@ -13,17 +13,14 @@ import pytest
 pytest.importorskip("fastapi")
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
-os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
 from unittest.mock import patch  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
 from src.api.auth import create_access_token  # noqa: E402
-from src.api.db.engine import Base, get_db  # noqa: E402
+from src.api.db.engine import get_db  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.plans import PlanRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
@@ -68,29 +65,6 @@ class TestPlanLimits:
 # ---------------------------------------------------------------------------
 # PlanRepository unit tests
 # ---------------------------------------------------------------------------
-
-
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-
-@pytest.fixture()
-def sf():
-    eng = _make_engine()
-
-    async def _setup():
-        async with eng.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-    asyncio.run(_setup())
-    factory = async_sessionmaker(eng, expire_on_commit=False)
-    yield factory
-    asyncio.run(eng.dispose())
 
 
 class TestPlanRepository:
@@ -156,16 +130,13 @@ class TestPlanRepository:
 
 
 @pytest.fixture()
-def plan_setup():
-    engine = _make_engine()
+def plan_setup(engine):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     admin_id = _uid()
     user_id = _uid()
     org_id = _uid()
 
     async def _seed():
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
         async with factory() as db:
             org_repo = OrganizationRepository(db)
             user_repo = UserRepository(db)
@@ -207,7 +178,7 @@ def plan_setup():
         with TestClient(app, raise_server_exceptions=False) as client:
             yield client, admin_id, user_id, org_id
 
-    asyncio.run(engine.dispose())
+    app.dependency_overrides.clear()
 
 
 class TestPlanAPI:

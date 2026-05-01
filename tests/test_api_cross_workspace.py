@@ -13,14 +13,11 @@ import pytest
 pytest.importorskip("fastapi")
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
-os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
 from unittest.mock import patch  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
 from src.api.auth import create_access_token  # noqa: E402
 from src.api.cross_workspace import (  # noqa: E402
@@ -155,19 +152,9 @@ class TestInboxHelpers:
 # ---------------------------------------------------------------------------
 
 
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-
 @pytest.fixture()
-def cw_setup(tmp_path):
+def cw_setup(tmp_path, engine):
     """Two workspaces (ws-a, ws-b) in the same org + a user."""
-    engine = _make_engine()
     factory = async_sessionmaker(engine, expire_on_commit=False)
     org_id = _uid()
     user_id = _uid()
@@ -176,8 +163,6 @@ def cw_setup(tmp_path):
     ws_b = _uid()
 
     async def _seed():
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
         async with factory() as session:
             org_repo = OrganizationRepository(session)
             user_repo = UserRepository(session)
@@ -237,7 +222,7 @@ def cw_setup(tmp_path):
         with TestClient(app, raise_server_exceptions=False) as client:
             yield CWSetup(client, org_id, user_id, ws_a, ws_b, tmp_path, free_user_id)
 
-    asyncio.run(engine.dispose())
+    app.dependency_overrides.clear()
 
 
 class TestCrossWorkspaceRoutes:
@@ -315,7 +300,15 @@ class TestCrossWorkspaceRoutes:
     def test_cross_org_blocked(self, cw_setup, tmp_path):
         client, _, user_id, ws_a, ws_b, _ = cw_setup
         # Create a workspace in a different org.
-        engine2 = _make_engine()
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from sqlalchemy.pool import StaticPool
+
+        engine2 = create_async_engine(
+            "sqlite+aiosqlite:///:memory:",
+            echo=False,
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
         factory2 = async_sessionmaker(engine2, expire_on_commit=False)
         other_ws_id = _uid()
         other_org_id = _uid()

@@ -15,23 +15,15 @@ Coverage:
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch  # type: ignore[attr-defined]
 
 import pytest
 
-os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
-
 pytest.importorskip("fastapi")
 pytest.importorskip("ldap3")
 
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
-
-from src.api.db.engine import Base  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 from src.api.ldap.config import (  # noqa: E402
@@ -47,15 +39,6 @@ from src.api.ldap.sync import LDAPSyncResult, _fetch_ldap_users, sync_users  # n
 # ---------------------------------------------------------------------------
 
 
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-
 def _uid() -> str:
     return str(uuid.uuid4())
 
@@ -69,24 +52,6 @@ def _make_ldap_config(org_id: str | None = None) -> LDAPConfig:
         org_id=org_id,
         use_ssl=False,
     )
-
-
-@pytest.fixture()
-def engine():
-    eng = _make_engine()
-
-    async def _setup():
-        async with eng.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-    asyncio.run(_setup())
-    yield eng
-    asyncio.run(eng.dispose())
-
-
-@pytest.fixture()
-def sf(engine):
-    return async_sessionmaker(engine, expire_on_commit=False)
 
 
 # ---------------------------------------------------------------------------

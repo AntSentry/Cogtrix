@@ -14,17 +14,14 @@ import pytest
 pytest.importorskip("fastapi")
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
-os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
 from unittest.mock import patch  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
 from src.api.auth import create_access_token  # noqa: E402
-from src.api.db.engine import Base, get_db  # noqa: E402
+from src.api.db.engine import get_db  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 
@@ -39,15 +36,6 @@ def _admin_header(user_id: str) -> dict:
     with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": _TEST_JWT_SECRET}):
         token = create_access_token(user_id=user_id, role="admin")
     return {"Authorization": f"Bearer {token}"}
-
-
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
 
 
 @dataclass(frozen=True)
@@ -66,8 +54,7 @@ class _WorkspaceSetup:
 
 
 @pytest.fixture()
-def ws_setup():
-    engine = _make_engine()
+def ws_setup(engine):
     factory = async_sessionmaker(engine, expire_on_commit=False)
     org_id = _uid()
     admin_id = _uid()
@@ -75,8 +62,6 @@ def ws_setup():
     null_admin_id = _uid()
 
     async def _seed():
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
         async with factory() as session:
             org_repo = OrganizationRepository(session)
             user_repo = UserRepository(session)
@@ -126,7 +111,7 @@ def ws_setup():
         with TestClient(app, raise_server_exceptions=False) as client:
             yield _WorkspaceSetup(client, org_id, admin_id, member_id, null_admin_id)
 
-    asyncio.run(engine.dispose())
+    app.dependency_overrides.clear()
 
 
 class TestWorkspacesCRUD:

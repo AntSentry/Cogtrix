@@ -10,57 +10,24 @@ Coverage:
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 
 import pytest
 
-os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
-
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
+from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
 from src.api.app import app  # noqa: E402
-from src.api.db.engine import Base  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.sessions import SessionRepository  # noqa: E402
 from src.api.db.repositories.usage import UsageRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 
 # ---------------------------------------------------------------------------
-# Infrastructure helpers
+# Fixtures
 # ---------------------------------------------------------------------------
-
-
-def _make_engine():
-    return create_async_engine(
-        "sqlite+aiosqlite:///:memory:",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-
-@pytest.fixture()
-def engine():
-    eng = _make_engine()
-
-    async def _setup():
-        async with eng.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-
-    asyncio.run(_setup())
-    yield eng
-    asyncio.run(eng.dispose())
-
-
-@pytest.fixture()
-def sf(engine):
-    return async_sessionmaker(engine, expire_on_commit=False)
 
 
 @pytest.fixture()
