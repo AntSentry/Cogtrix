@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.db.models import Organization, User
@@ -60,6 +60,69 @@ class OrganizationRepository:
             stmt = stmt.where(Organization.is_active.is_(True))
         result = await self._db.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_orgs(
+        self,
+        *,
+        after_id: str | None = None,
+        limit: int = 20,
+        name_filter: str | None = None,
+        status_filter: str | None = None,
+        plan_filter: str | None = None,
+    ) -> list[Organization]:
+        """Return organizations with optional filters and cursor pagination.
+
+        Args:
+            after_id:  Cursor — return rows after this org id (by created_at).
+            limit:     Maximum rows to return.
+            name_filter: Substring match on org name (case-insensitive).
+            status_filter: Exact match on status.
+            plan_filter: Exact match on plan.
+        """
+        stmt = select(Organization).order_by(Organization.id)
+
+        if after_id:
+            stmt = stmt.where(Organization.id > after_id)
+        if name_filter:
+            stmt = stmt.where(Organization.name.ilike(f"%{name_filter}%"))
+        if status_filter:
+            stmt = stmt.where(Organization.status == status_filter)
+        if plan_filter:
+            stmt = stmt.where(Organization.plan == plan_filter)
+
+        stmt = stmt.limit(limit + 1)
+        result = await self._db.execute(stmt)
+        return list(result.scalars().all())
+
+    async def count_orgs(
+        self,
+        *,
+        name_filter: str | None = None,
+        status_filter: str | None = None,
+        plan_filter: str | None = None,
+    ) -> int:
+        """Return total count of organizations matching the filters."""
+        stmt = select(func.count()).select_from(Organization)
+        if name_filter:
+            stmt = stmt.where(Organization.name.ilike(f"%{name_filter}%"))
+        if status_filter:
+            stmt = stmt.where(Organization.status == status_filter)
+        if plan_filter:
+            stmt = stmt.where(Organization.plan == plan_filter)
+        result = await self._db.execute(stmt)
+        return result.scalar_one()
+
+    async def count_users_per_org(self, org_ids: list[str]) -> dict[str, int]:
+        """Return a mapping org_id -> user count for the given org ids."""
+        if not org_ids:
+            return {}
+        stmt = (
+            select(User.org_id, func.count().label("cnt"))
+            .where(User.org_id.in_(org_ids))
+            .group_by(User.org_id)
+        )
+        result = await self._db.execute(stmt)
+        return {row[0]: row[1] for row in result.all()}
 
     async def update(
         self,

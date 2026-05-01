@@ -38,6 +38,7 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from src.api.rate_limit import configure_trusted_proxy_cidrs, limiter, reset_rate_limits
 from src.api.routes import (
+    admin,
     agents,
     assistant,
     auth,
@@ -582,6 +583,7 @@ def create_app() -> FastAPI:
     app.include_router(rag.router, prefix=api_prefix)
     app.include_router(system.router, prefix=api_prefix)
     app.include_router(users.router, prefix=api_prefix)
+    app.include_router(admin.router, prefix=api_prefix)
     app.include_router(workflows.router, prefix=api_prefix)
     app.include_router(saml.router, prefix=api_prefix)
     app.include_router(ldap.router, prefix=api_prefix)

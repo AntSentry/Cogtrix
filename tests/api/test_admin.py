@@ -1,0 +1,311 @@
+"""Tests for admin endpoints.
+
+Coverage:
+  - GET /api/v1/admin/orgs returns paginated org list for admin users.
+  - GET /api/v1/admin/orgs rejects non-admin users with 403.
+  - Filter by name (substring), status, and plan.
+  - Cursor pagination works correctly.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+
+import pytest
+
+os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
+os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
+
+from src.api.app import app  # noqa: E402
+from src.api.db.engine import Base  # noqa: E402
+from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
+from src.api.db.repositories.users import UserRepository  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# Infrastructure helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_engine():
+    return create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        echo=False,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+
+@pytest.fixture()
+def engine():
+    eng = _make_engine()
+
+    async def _setup():
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    asyncio.run(_setup())
+    yield eng
+    asyncio.run(eng.dispose())
+
+
+@pytest.fixture()
+def sf(engine):
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
+@pytest.fixture()
+def client(engine):
+    """Yield a TestClient with the async engine attached to app state."""
+    # Override get_db dependency to use our test engine
+    from src.api.db import get_db
+
+    async def _override_get_db():
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# Auth helpers
+# ---------------------------------------------------------------------------
+
+
+def _admin_token() -> str:
+    """Return a valid admin JWT for test requests."""
+    from src.api.auth import create_access_token
+
+    return create_access_token(
+        user_id=str(uuid.uuid4()),
+        role="admin",
+    )
+
+
+def _user_token() -> str:
+    """Return a valid non-admin JWT for test requests."""
+    from src.api.auth import create_access_token
+
+    return create_access_token(
+        user_id=str(uuid.uuid4()),
+        role="user",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+class TestAdminOrgListAuth:
+    def test_non_admin_gets_403(self, client):
+        response = client.get(
+            "/api/v1/admin/orgs",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    def test_admin_gets_200(self, client):
+        response = client.get(
+            "/api/v1/admin/orgs",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert "items" in data
+        assert "next_cursor" in data
+        assert "has_more" in data
+        assert "total" in data
+
+
+class TestAdminOrgListPagination:
+    def test_pagination_limits(self, client):
+        response = client.get(
+            "/api/v1/admin/orgs?limit=5",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+
+    def test_pagination_limit_too_high(self, client):
+        response = client.get(
+            "/api/v1/admin/orgs?limit=101",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 422
+
+    def test_cursor_pagination(self, client, sf):
+        async def _seed():
+            async with sf() as session:
+                repo = OrganizationRepository(session)
+                for i in range(5):
+                    await repo.create(
+                        org_id=str(uuid.uuid4()),
+                        name=f"Org {i}",
+                        slug=f"org-{i}",
+                        plan="free",
+                    )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        # First page with limit=2
+        r1 = client.get(
+            "/api/v1/admin/orgs?limit=2",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert r1.status_code == 200
+        data1 = r1.json()["data"]
+        assert len(data1["items"]) == 2
+        assert data1["has_more"] is True
+        assert data1["next_cursor"] is not None
+
+        # Second page
+        r2 = client.get(
+            f"/api/v1/admin/orgs?limit=2&cursor={data1['next_cursor']}",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert r2.status_code == 200
+        data2 = r2.json()["data"]
+        assert len(data2["items"]) == 2
+        assert data2["has_more"] is True
+
+        # Third page
+        r3 = client.get(
+            f"/api/v1/admin/orgs?limit=2&cursor={data2['next_cursor']}",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert r3.status_code == 200
+        data3 = r3.json()["data"]
+        assert len(data3["items"]) == 1
+        assert data3["has_more"] is False
+        assert data3["next_cursor"] is None
+
+    def test_invalid_cursor_returns_400(self, client):
+        response = client.get(
+            "/api/v1/admin/orgs?cursor=not-valid-base64!!!",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "INVALID_CURSOR"
+
+
+class TestAdminOrgListFilters:
+    def test_filter_by_name(self, client, sf):
+        async def _seed():
+            async with sf() as session:
+                repo = OrganizationRepository(session)
+                await repo.create(
+                    org_id=str(uuid.uuid4()), name="Alpha Corp", slug="alpha", plan="free"
+                )
+                await repo.create(
+                    org_id=str(uuid.uuid4()), name="Beta Inc", slug="beta", plan="pro"
+                )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        response = client.get(
+            "/api/v1/admin/orgs?name=Alpha",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data["items"]) == 1
+        assert data["items"][0]["name"] == "Alpha Corp"
+
+    def test_filter_by_status(self, client, sf):
+        async def _seed():
+            async with sf() as session:
+                repo = OrganizationRepository(session)
+                o1 = await repo.create(
+                    org_id=str(uuid.uuid4()), name="Active Org", slug="active-org", plan="free"
+                )
+                o1.status = "active"
+                o2 = await repo.create(
+                    org_id=str(uuid.uuid4()), name="Inactive Org", slug="inactive-org", plan="free"
+                )
+                o2.status = "inactive"
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        response = client.get(
+            "/api/v1/admin/orgs?status=inactive",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data["items"]) == 1
+        assert data["items"][0]["name"] == "Inactive Org"
+
+    def test_filter_by_plan(self, client, sf):
+        async def _seed():
+            async with sf() as session:
+                repo = OrganizationRepository(session)
+                await repo.create(
+                    org_id=str(uuid.uuid4()), name="Free Org", slug="free-org", plan="free"
+                )
+                await repo.create(
+                    org_id=str(uuid.uuid4()), name="Pro Org", slug="pro-org", plan="pro"
+                )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        response = client.get(
+            "/api/v1/admin/orgs?plan=pro",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data["items"]) == 1
+        assert data["items"][0]["name"] == "Pro Org"
+
+
+class TestAdminOrgListMemberCount:
+    def test_member_count_computed(self, client, sf):
+        async def _seed():
+            async with sf() as session:
+                from src.api.auth import hash_password
+
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Member Test Org",
+                    slug="member-test",
+                    plan="free",
+                )
+                await session.commit()
+
+                for i in range(3):
+                    await user_repo.create(
+                        user_id=str(uuid.uuid4()),
+                        username=f"user{i}",
+                        email=f"user{i}@example.com",
+                        password_hash=hash_password("secret"),
+                        role="user",
+                        org_id=org.id,
+                    )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        response = client.get(
+            "/api/v1/admin/orgs?name=Member Test",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data["items"]) == 1
+        assert data["items"][0]["member_count"] == 3
