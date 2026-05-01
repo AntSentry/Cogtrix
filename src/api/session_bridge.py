@@ -103,69 +103,74 @@ async def warm_session(record: ApiSessionRecord, app_state: Any) -> ApiSession:
     5. Build ``AgentRunConfig`` with tools from ``app.state.tool_registry``.
     6. Return a populated ``ApiSession``.
     """
+    from src.logging_config import clear_session_id, set_session_id
     from src.orchestration.session_state import SessionState
 
-    # 1. Parse session config
+    set_session_id(record.id)
     try:
-        config = json.loads(record.config_json) if record.config_json else {}
-    except (json.JSONDecodeError, TypeError):
-        config = {}
+        # 1. Parse session config
+        try:
+            config = json.loads(record.config_json) if record.config_json else {}
+        except (json.JSONDecodeError, TypeError):
+            config = {}
 
-    # 2. Session state — API sessions never use CLI confirmation
-    session_state = SessionState(no_confirm=True)
-    # Deny shell/exec tools unless explicitly enabled in config
-    app_config = getattr(app_state, "config", None)
-    if not getattr(app_config, "api_dangerous_tools", False):
-        for _t in ("shell", "bash", "python_exec"):
-            session_state.deny_tool(_t)
+        # 2. Session state — API sessions never use CLI confirmation
+        session_state = SessionState(no_confirm=True)
+        # Deny shell/exec tools unless explicitly enabled in config
+        app_config = getattr(app_state, "config", None)
+        if not getattr(app_config, "api_dangerous_tools", False):
+            for _t in ("shell", "bash", "python_exec"):
+                session_state.deny_tool(_t)
 
-    # 3 & 4. Build memory manager and LLM concurrently — both are I/O-bound and independent.
-    memory_manager, llm = await asyncio.gather(
-        asyncio.to_thread(_build_memory_manager, record.id, config, app_state),
-        asyncio.to_thread(_build_llm, config, app_state),
-    )
-
-    if llm is None:
-        log.error(
-            "LLM could not be created for session %s — check provider config and API keys",
-            record.id,
+        # 3 & 4. Build memory manager and LLM concurrently — both are I/O-bound and independent.
+        memory_manager, llm = await asyncio.gather(
+            asyncio.to_thread(_build_memory_manager, record.id, config, app_state),
+            asyncio.to_thread(_build_llm, config, app_state),
         )
 
-    # 5. Build AgentRunConfig
-    run_config = _build_run_config(llm, session_state, memory_manager, config, app_state)
+        if llm is None:
+            log.error(
+                "LLM could not be created for session %s — check provider config and API keys",
+                record.id,
+            )
 
-    # Wire TCC helper attributes onto the memory manager so that background
-    # roll-forward jobs use the correct context budget and compression LLM.
-    if memory_manager is not None:
-        memory_manager._max_context_tokens = run_config.max_context_tokens  # type: ignore[attr-defined]
-        memory_manager._compression_llm = run_config.compression_llm  # type: ignore[attr-defined]
-        if llm is not None:
-            memory_manager.set_llm(llm)
+        # 5. Build AgentRunConfig
+        run_config = _build_run_config(llm, session_state, memory_manager, config, app_state)
 
-    # 6. Parse token counts
-    try:
-        token_counts = json.loads(record.token_counts_json) if record.token_counts_json else {}
-    except (json.JSONDecodeError, TypeError):
-        token_counts = {}
-    token_counts.setdefault("input_tokens", 0)
-    token_counts.setdefault("output_tokens", 0)
-    token_counts.setdefault("context_window", 0)
+        # Wire TCC helper attributes onto the memory manager so that background
+        # roll-forward jobs use the correct context budget and compression LLM.
+        if memory_manager is not None:
+            memory_manager._max_context_tokens = run_config.max_context_tokens  # type: ignore[attr-defined]
+            memory_manager._compression_llm = run_config.compression_llm  # type: ignore[attr-defined]
+            if llm is not None:
+                memory_manager.set_llm(llm)
 
-    session = ApiSession(
-        id=record.id,
-        user_id=record.user_id,
-        name=record.name,
-        config=config,
-        session_state=session_state,
-        memory_manager=memory_manager,
-        llm=llm,
-        run_config=run_config,
-        registry=getattr(app_state, "tool_registry", None),
-        agent_state=record.state or "idle",
-        token_counts=token_counts,
-    )
-    log.debug("Warmed session %s for user %s", record.id, record.user_id)
-    return session
+        # 6. Parse token counts
+        try:
+            token_counts = json.loads(record.token_counts_json) if record.token_counts_json else {}
+        except (json.JSONDecodeError, TypeError):
+            token_counts = {}
+        token_counts.setdefault("input_tokens", 0)
+        token_counts.setdefault("output_tokens", 0)
+        token_counts.setdefault("context_window", 0)
+
+        session = ApiSession(
+            id=record.id,
+            user_id=record.user_id,
+            name=record.name,
+            config=config,
+            session_state=session_state,
+            memory_manager=memory_manager,
+            llm=llm,
+            run_config=run_config,
+            registry=getattr(app_state, "tool_registry", None),
+            agent_state=record.state or "idle",
+            token_counts=token_counts,
+        )
+        log.debug("Warmed session %s for user %s", record.id, record.user_id)
+        return session
+    finally:
+        clear_session_id()
 
 
 def _build_memory_manager(session_id: str, config: dict, app_state: Any) -> Any:

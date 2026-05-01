@@ -27,11 +27,12 @@ import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -565,6 +566,19 @@ def create_app() -> FastAPI:
 
     # Prometheus request metrics — must wrap all HTTP requests
     app.add_middleware(metrics.PrometheusMiddleware)
+
+    @app.middleware("http")
+    async def _request_context_middleware(request: Request, call_next: Any) -> Response:
+        """Attach a request-scoped logging context to each HTTP request."""
+        from src.logging_config import clear_request_id, new_request_id
+
+        request_id = new_request_id()
+        try:
+            response = await call_next(request)
+            response.headers.setdefault("X-Request-ID", request_id)
+            return response
+        finally:
+            clear_request_id()
 
     # Exception handlers
     app.add_exception_handler(HTTPException, _http_exception_handler)  # type: ignore[arg-type]
