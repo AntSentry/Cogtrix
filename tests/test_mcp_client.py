@@ -1023,8 +1023,15 @@ class TestConfigMcpServers:
         the value is not stripped when building MCPServerConfig from config dict."""
         srv = {"url": "http://mcp-internal:8001/sse", "allow_insecure": True}
         _KNOWN_MCP_FIELDS = {
-            "command", "args", "env", "url", "headers",
-            "requires_confirmation", "timeout", "pin", "allow_insecure",
+            "command",
+            "args",
+            "env",
+            "url",
+            "headers",
+            "requires_confirmation",
+            "timeout",
+            "pin",
+            "allow_insecure",
         }
         filtered = {k: v for k, v in srv.items() if k in _KNOWN_MCP_FIELDS}
         cfg = MCPServerConfig(name="internal", **filtered)
@@ -1035,8 +1042,14 @@ class TestConfigMcpServers:
         set silently drops the value and the server stays http-blocked."""
         srv = {"url": "http://mcp-internal:8001/sse", "allow_insecure": True}
         _KNOWN_MCP_FIELDS_OLD = {
-            "command", "args", "env", "url", "headers",
-            "requires_confirmation", "timeout", "pin",
+            "command",
+            "args",
+            "env",
+            "url",
+            "headers",
+            "requires_confirmation",
+            "timeout",
+            "pin",
         }
         filtered = {k: v for k, v in srv.items() if k in _KNOWN_MCP_FIELDS_OLD}
         cfg = MCPServerConfig(name="internal", **filtered)
