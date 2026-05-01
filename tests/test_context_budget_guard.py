@@ -22,21 +22,48 @@ def _make_ai_message(tool_calls=None, content="", input_tokens=None):
 
 def test_guard_not_triggered_when_under_threshold():
     """Tool calls proceed normally when context usage is below threshold."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
     from src.orchestration.graph import build_agent_graph
 
-    mock_llm = MagicMock()
-    mock_response = _make_ai_message(
-        tool_calls=[{"name": "search_web", "args": {}, "id": "c1", "type": "tool_call"}],
-        input_tokens=5_000,  # 50% of 10k — under 80%
+    mock_tool = MagicMock()
+    mock_tool.name = "search_web"
+    mock_tool.invoke.side_effect = lambda payload, _cfg=None: ToolMessage(
+        content=f"result-{payload['args']['query']}",
+        tool_call_id=payload["id"],
+        name="search_web",
     )
-    mock_llm.bind_tools.return_value.invoke.return_value = mock_response
+
+    mock_llm = MagicMock()
+    mock_llm.bind_tools.return_value = mock_llm
+    mock_llm.invoke.side_effect = [
+        _make_ai_message(
+            tool_calls=[
+                {"name": "search_web", "args": {"query": "q1"}, "id": "c1", "type": "tool_call"}
+            ],
+            input_tokens=5_000,  # 50% of 10k — under 80%
+        ),
+        AIMessage(content="Done", id="final"),
+    ]
 
     graph = build_agent_graph(
         llm=mock_llm,
         max_context_tokens=10_000,
         tool_context_limit_pct=0.80,
+        active_tools_list=[mock_tool],
+        available_tools={},
+        registry=MagicMock(),
+        approvals=set(),
     )
-    assert graph is not None
+
+    result = graph.invoke({"messages": [HumanMessage(content="search once")]})
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+
+    assert mock_tool.invoke.call_count == 1
+    assert tool_messages
+    assert not any(
+        "Context budget reached" in (getattr(m, "content", "") or "") for m in result["messages"]
+    )
 
 
 def test_guard_triggered_when_over_threshold():
@@ -121,45 +148,99 @@ def test_guard_not_triggered_at_exact_threshold():
 
 def test_guard_skipped_when_no_usage_metadata():
     """Guard is a no-op when usage_metadata is absent (graceful degradation)."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
     from src.orchestration.graph import build_agent_graph
 
+    mock_tool = MagicMock()
+    mock_tool.name = "search_web"
+    mock_tool.invoke.side_effect = lambda payload, _cfg=None: ToolMessage(
+        content=f"result-{payload['args']['query']}",
+        tool_call_id=payload["id"],
+        name="search_web",
+    )
+
     mock_llm = MagicMock()
+    mock_llm.bind_tools.return_value = mock_llm
     # Response with no usage_metadata — guard must not fire
     response_no_usage = _make_ai_message(
-        tool_calls=[{"name": "search_web", "args": {}, "id": "c1", "type": "tool_call"}],
+        tool_calls=[
+            {"name": "search_web", "args": {"query": "q1"}, "id": "c1", "type": "tool_call"}
+        ],
         input_tokens=None,  # usage_metadata=None
     )
     assert response_no_usage.usage_metadata is None
 
-    mock_llm.bind_tools.return_value.invoke.return_value = response_no_usage
+    mock_llm.invoke.side_effect = [
+        response_no_usage,
+        AIMessage(content="Done", id="final"),
+    ]
 
-    # Guard is bypassed — graph builds successfully
     graph = build_agent_graph(
         llm=mock_llm,
         max_context_tokens=10_000,
         tool_context_limit_pct=0.80,
+        active_tools_list=[mock_tool],
+        available_tools={},
+        registry=MagicMock(),
+        approvals=set(),
     )
-    assert graph is not None
+
+    result = graph.invoke({"messages": [HumanMessage(content="search once")]})
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+
+    assert mock_tool.invoke.call_count == 1
+    assert tool_messages
+    assert not any(
+        "Context budget reached" in (getattr(m, "content", "") or "") for m in result["messages"]
+    )
 
 
 def test_guard_skipped_when_no_max_context_tokens():
     """Guard is a no-op when max_context_tokens is not set."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
     from src.orchestration.graph import build_agent_graph
 
-    mock_llm = MagicMock()
-    mock_response = _make_ai_message(
-        tool_calls=[{"name": "search_web", "args": {}, "id": "c1", "type": "tool_call"}],
-        input_tokens=900_000,  # huge — but no budget set, so guard must not fire
+    mock_tool = MagicMock()
+    mock_tool.name = "search_web"
+    mock_tool.invoke.side_effect = lambda payload, _cfg=None: ToolMessage(
+        content=f"result-{payload['args']['query']}",
+        tool_call_id=payload["id"],
+        name="search_web",
     )
-    mock_llm.bind_tools.return_value.invoke.return_value = mock_response
+
+    mock_llm = MagicMock()
+    mock_llm.bind_tools.return_value = mock_llm
+    mock_llm.invoke.side_effect = [
+        _make_ai_message(
+            tool_calls=[
+                {"name": "search_web", "args": {"query": "q1"}, "id": "c1", "type": "tool_call"}
+            ],
+            input_tokens=900_000,  # huge — but no budget set, so guard must not fire
+        ),
+        AIMessage(content="Done", id="final"),
+    ]
 
     # max_context_tokens=None → guard is completely bypassed
     graph = build_agent_graph(
         llm=mock_llm,
         max_context_tokens=None,
         tool_context_limit_pct=0.80,
+        active_tools_list=[mock_tool],
+        available_tools={},
+        registry=MagicMock(),
+        approvals=set(),
     )
-    assert graph is not None
+
+    result = graph.invoke({"messages": [HumanMessage(content="search once")]})
+    tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+
+    assert mock_tool.invoke.call_count == 1
+    assert tool_messages
+    assert not any(
+        "Context budget reached" in (getattr(m, "content", "") or "") for m in result["messages"]
+    )
 
 
 def test_config_default_pct():
