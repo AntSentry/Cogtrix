@@ -26,6 +26,8 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from src.api.callbacks import WebSocketCallbackHandler
+from src.api.confirmation import ApiConfirmationUI
 from src.logging_config import clear_session_id, set_session_id
 
 log = logging.getLogger("cogtrix.api.turn_runner")
@@ -346,8 +348,6 @@ async def _run_message_turn_inner(
     Separated from ``run_message_turn`` so the lock scope is obvious and
     tests can call this directly when they already hold the lock.
     """
-    from src.api.callbacks import WebSocketCallbackHandler
-    from src.api.confirmation import ApiConfirmationUI
     from src.orchestration.runner import run_agent
 
     turn_start = time.monotonic()

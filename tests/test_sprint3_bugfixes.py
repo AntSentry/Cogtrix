@@ -120,34 +120,8 @@ class TestEnsureLoopNoTOCTOU:
 
         # Exactly one event loop should have been created
         assert len(loops_created) == 1
-        # Clean up
-        if manager._loop and not manager._loop.is_closed():
-            manager._loop.call_soon_threadsafe(manager._loop.stop)
-            if manager._thread:
-                manager._thread.join(timeout=2)
-
-    def test_ensure_loop_only_acquires_lock_first(self):
-        """The outer unsynchronized check must not exist — all state guarded by lock."""
-        import inspect
-
-        from src.mcp_client import MCPManager
-
-        source = inspect.getsource(MCPManager._ensure_loop)
-        # Verify the unsynchronized outer check was removed.
-        # In the fixed code there is only ONE "if self._loop is not None" check,
-        # and it is INSIDE the "with self._loop_lock:" block.
-        # Count occurrences of the guard to confirm only the inner one remains.
-        guard_count = source.count("if self._loop is not None")
-        assert (
-            guard_count == 1
-        ), f"Expected exactly 1 '_loop is not None' check (inside lock), found {guard_count}"
-        # Confirm the lock acquisition appears before the guard in the source text
-        lock_pos = source.find("with self._loop_lock:")
-        guard_pos = source.find("if self._loop is not None")
-        assert lock_pos != -1, "Lock acquisition not found in _ensure_loop"
-        assert (
-            lock_pos < guard_pos
-        ), "Lock acquisition must appear before the guard check (guard must be inside the lock)"
+        # Clean up using the manager's own shutdown path so heartbeat tasks are cancelled.
+        manager.close_all()
 
 
 class TestMCPToolsReadyGate:

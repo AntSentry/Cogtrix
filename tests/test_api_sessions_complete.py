@@ -1009,20 +1009,45 @@ class TestHardDeleteRowcount:
 
 
 class TestDeleteSessionOrderOfOperations:
-    def test_db_write_before_ws_disconnect(self) -> None:
+    @pytest.mark.asyncio
+    async def test_db_write_before_ws_disconnect(self) -> None:
         """delete_session must commit to DB before disconnecting WebSocket (BUG-247)."""
-        import inspect
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
 
         from src.api.routes import sessions as _mod
 
-        src = inspect.getsource(_mod.delete_session)
-        commit_pos = src.find("await db.commit()")
-        disconnect_pos = src.find("await _ws_manager.disconnect")
-        assert commit_pos != -1, "db.commit() not found in delete_session"
-        assert disconnect_pos != -1, "ws_manager.disconnect not found in delete_session"
-        assert (
-            commit_pos < disconnect_pos
-        ), "delete_session must commit DB before disconnecting WebSocket (BUG-247)"
+        call_order: list[str] = []
+
+        class _FakeDB:
+            async def commit(self) -> None:
+                call_order.append("commit")
+
+        fake_repo = MagicMock()
+        fake_repo.archive = AsyncMock(side_effect=lambda _session_id: call_order.append("archive"))
+
+        fake_request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(session_registry=None))
+        )
+
+        with (
+            patch.object(_mod, "_check_session_access", new=AsyncMock()),
+            patch.object(_mod, "_get_registry", return_value=None),
+            patch.object(_mod, "SessionRepository", return_value=fake_repo),
+            patch(
+                "src.api.ws.manager.disconnect",
+                new=AsyncMock(side_effect=lambda _sid: call_order.append("disconnect")),
+            ),
+        ):
+            await _mod.delete_session(
+                "session-123",
+                fake_request,
+                current_user=SimpleNamespace(user_id="user-1"),
+                db=_FakeDB(),
+                permanent=False,
+            )
+
+        assert call_order == ["archive", "commit", "disconnect"]
 
 
 # ---------------------------------------------------------------------------

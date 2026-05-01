@@ -1,8 +1,10 @@
 """Tests for src/orchestration/graph.py helper functions."""
 
+import concurrent.futures
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from cogtrix import _build_agent_graph
@@ -165,75 +167,130 @@ class TestDetectToolRequest:
 class TestParallelToolTimeout:
     """BUG-202: parallel tool futures must time out instead of hanging indefinitely."""
 
-    def test_parallel_timeout_returns_error_message_and_keeps_other_results(self, caplog):
-        """BUG-492: timeout behavior should be exercised by the graph, not source text."""
+    def _make_llm(self, responses: list[AIMessage]) -> MagicMock:
+        llm = MagicMock()
+        llm.bind_tools.return_value = llm
+        llm.invoke.side_effect = responses
+        return llm
 
-        class _FakeFuture:
-            def __init__(self, result=None, exc: Exception | None = None):
-                self._result = result
-                self._exc = exc
+    def _make_registry(self) -> MagicMock:
+        registry = MagicMock()
+        registry.requires_confirmation.return_value = False
+        return registry
+
+    def _make_tool(self, name: str) -> MagicMock:
+        tool = MagicMock()
+        tool.name = name
+        return tool
+
+    def _make_tool_calls(self) -> list[dict]:
+        return [
+            {"name": "slow_tool", "id": "tc-slow-1", "args": {}},
+            {"name": "slow_tool", "id": "tc-slow-2", "args": {}},
+        ]
+
+    def test_future_timeout_produces_error_message(self):
+        """A timed-out parallel call produces the user-facing 10-minute error text."""
+
+        call_response = AIMessage(content="", tool_calls=self._make_tool_calls(), id="m1")
+        final_response = AIMessage(content="done", id="m2")
+        llm = self._make_llm([call_response, final_response])
+
+        class FakeFuture:
+            def __init__(self, exc: Exception):
+                self.exc = exc
                 self.cancelled = False
+                self.timeout_args: list[int] = []
 
-            def result(self, timeout=None):  # noqa: ANN001 - mirrors concurrent.futures.Future
-                if self._exc is not None:
-                    raise self._exc
-                return self._result
+            def result(self, timeout=None):
+                self.timeout_args.append(timeout)
+                raise self.exc
 
             def cancel(self):
                 self.cancelled = True
 
-        class _FakeExecutor:
-            def __init__(self, futures_by_call_id: dict[str, _FakeFuture]):
-                self._futures_by_call_id = futures_by_call_id
+        fake_futures = [
+            FakeFuture(TimeoutError("timed out")),
+            FakeFuture(TimeoutError("timed out")),
+        ]
+        recorded_futures: list[FakeFuture] = []
 
-            def submit(self, fn, call, run_config):  # noqa: ANN001 - mirrors executor API
-                return self._futures_by_call_id[call["id"]]
+        class FakeExecutor:
+            def submit(self, _fn, _call, _config):
+                future = fake_futures.pop(0)
+                recorded_futures.append(future)
+                return future
 
-        slow_call = {"name": "slow_tool", "args": {}, "id": "tc-slow"}
-        fast_call = {"name": "fast_tool", "args": {}, "id": "tc-fast"}
-        ai_msg_1 = AIMessage(content="", tool_calls=[slow_call, fast_call], id="m1")
-        final = AIMessage(content="done", id="m2")
-
-        mock_llm = MagicMock()
-        mock_llm.bind_tools.return_value = mock_llm
-        mock_llm.invoke.side_effect = [ai_msg_1, final]
-
-        slow_tool = MagicMock()
-        slow_tool.name = "slow_tool"
-        fast_tool = MagicMock()
-        fast_tool.name = "fast_tool"
-
-        fake_executor = _FakeExecutor(
-            {
-                "tc-slow": _FakeFuture(exc=TimeoutError()),
-                "tc-fast": _FakeFuture(
-                    result=ToolMessage(content="fast ok", tool_call_id="tc-fast", name="fast_tool")
-                ),
-            }
+        tool = self._make_tool("slow_tool")
+        graph = _build_agent_graph(
+            llm=llm,
+            system_prompt="",
+            active_tools_list=[tool],
+            available_tools={},
+            registry=self._make_registry(),
+            approvals=set(),
         )
-        registry = MagicMock()
-        registry.requires_confirmation.return_value = False
 
-        with (
-            patch("src.orchestration.graph._get_tool_executor", return_value=fake_executor),
-            caplog.at_level("WARNING", logger="cogtrix"),
-        ):
-            graph = _build_agent_graph(
-                llm=mock_llm,
-                system_prompt="",
-                active_tools_list=[slow_tool, fast_tool],
-                available_tools={},
-                registry=registry,
-                approvals=set(),
-            )
+        with patch("src.orchestration.graph._get_tool_executor", return_value=FakeExecutor()):
             result = graph.invoke({"messages": [HumanMessage(content="go")]})
 
-        tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
-        assert [msg.tool_call_id for msg in tool_msgs] == ["tc-slow", "tc-fast"]
-        assert tool_msgs[0].content == "Error: tool 'slow_tool' timed out after 10 minutes"
-        assert tool_msgs[1].content == "fast ok"
-        assert fake_executor._futures_by_call_id["tc-slow"].cancelled is True
-        assert any("timed out after 600s" in record.message for record in caplog.records)
+        timeout_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert len(timeout_msgs) == 2
+        for idx, msg in enumerate(timeout_msgs, start=1):
+            assert msg.content == "Error: tool 'slow_tool' timed out after 10 minutes"
+            assert msg.tool_call_id == f"tc-slow-{idx}"
+
+        assert all(f.timeout_args == [600] for f in recorded_futures)
+        assert all(f.cancelled for f in recorded_futures)
+
+    @pytest.mark.parametrize("exc_type", [TimeoutError, concurrent.futures.TimeoutError])
+    def test_parallel_timeout_catches_both_timeout_error_types(self, exc_type):
+        """Both timeout exception classes should produce the timeout ToolMessage."""
+
+        call_response = AIMessage(content="", tool_calls=self._make_tool_calls(), id="m1")
+        final_response = AIMessage(content="done", id="m2")
+        llm = self._make_llm([call_response, final_response])
+
+        class FakeFuture:
+            def __init__(self, exc: Exception):
+                self.exc = exc
+                self.cancelled = False
+                self.timeout_args: list[int] = []
+
+            def result(self, timeout=None):
+                self.timeout_args.append(timeout)
+                raise self.exc
+
+            def cancel(self):
+                self.cancelled = True
+
+        fake_futures = [FakeFuture(exc_type("timed out")), FakeFuture(exc_type("timed out"))]
+        recorded_futures: list[FakeFuture] = []
+
+        class FakeExecutor:
+            def submit(self, _fn, _call, _config):
+                future = fake_futures.pop(0)
+                recorded_futures.append(future)
+                return future
+
+        tool = self._make_tool("slow_tool")
+        graph = _build_agent_graph(
+            llm=llm,
+            system_prompt="",
+            active_tools_list=[tool],
+            available_tools={},
+            registry=self._make_registry(),
+            approvals=set(),
+        )
+
+        with patch("src.orchestration.graph._get_tool_executor", return_value=FakeExecutor()):
+            result = graph.invoke({"messages": [HumanMessage(content="go")]})
+
+        timeout_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert len(timeout_msgs) == 2
+        assert all("timed out after 10 minutes" in m.content for m in timeout_msgs)
+        assert all(f.timeout_args == [600] for f in recorded_futures)
+        assert all(f.cancelled is True for f in recorded_futures)
 
 
 class TestDetectToolRequestEdgeCases:

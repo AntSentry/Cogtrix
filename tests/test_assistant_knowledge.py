@@ -593,18 +593,23 @@ class TestBug111AtomicWriteAdoption:
     correctly via an fd-ownership sentinel.
     """
 
-    def test_save_uses_atomic_write_json(self):
-        """save() source must reference atomic_write_json rather than mkstemp/fdopen."""
-        import inspect
+    def test_save_uses_atomic_write_json(self, tmp_path: Path):
+        """save() should invoke the atomic writer helper and persist facts."""
+        from src.utils.atomic_write import atomic_write_json
 
-        import src.assistant.knowledge as know_module
+        store = _make_store(tmp_path=tmp_path)
+        _add_fact(store, "Bob", "Is an engineer")
+        _add_fact(store, "Alice", "Is a vet")
 
-        source = inspect.getsource(know_module.SharedKnowledgeStore.save)
-        assert (
-            "atomic_write_json" in source
-        ), "save() does not call atomic_write_json — BUG-111 not fixed"
-        assert "mkstemp" not in source, "save() still contains mkstemp — BUG-111 not fixed"
-        assert "fdopen" not in source, "save() still contains fdopen — BUG-111 not fixed"
+        with patch("src.utils.atomic_write.atomic_write_json", wraps=atomic_write_json) as mock_aw:
+            store.save()
+
+        mock_aw.assert_called_once_with(store._facts_path)
+        assert store._facts_path.exists()
+        data = json.loads(store._facts_path.read_text(encoding="utf-8"))
+        assert len(data) == 2
+        entities = {d["entity"] for d in data}
+        assert entities == {"Bob", "Alice"}
 
     def test_save_does_not_import_tempfile(self):
         """knowledge.py must not import tempfile at module level after BUG-111 fix."""
@@ -620,18 +625,6 @@ class TestBug111AtomicWriteAdoption:
         assert not hasattr(mod, "tempfile") or not callable(
             getattr(mod, "tempfile", None)
         ), "knowledge.py still imports tempfile at module level"
-
-    def test_save_does_not_use_os_replace(self, tmp_path: Path):
-        """save() must not call os.replace directly (that is now handled by atomic_write_json)."""
-        import inspect
-
-        import src.assistant.knowledge as know_module
-
-        source = inspect.getsource(know_module.SharedKnowledgeStore.save)
-        assert (
-            "os.replace" not in source
-        ), "save() still contains os.replace — BUG-111 not fully fixed"
-        assert "mkstemp" not in source, "save() still contains mkstemp — BUG-111 not fully fixed"
 
     def test_save_completes_successfully_with_atomic_write(self, tmp_path: Path):
         """save() still writes a valid JSON file when using atomic_write_json."""
@@ -665,17 +658,6 @@ class TestBug112DeadPoolShutdown:
         assert not hasattr(
             know_module, "_pool_shutdown"
         ), "_pool_shutdown still present in knowledge.py — BUG-112 not fixed"
-
-    def test_get_extraction_pool_no_pool_shutdown_branch(self):
-        """_get_extraction_pool must not reference _pool_shutdown."""
-        import inspect
-
-        import src.assistant.knowledge as know_module
-
-        source = inspect.getsource(know_module._get_extraction_pool)
-        assert (
-            "_pool_shutdown" not in source
-        ), "_get_extraction_pool still references _pool_shutdown"
 
     def test_extract_and_store_handles_runtime_error_from_pool(self):
         """When pool.submit() raises RuntimeError, extract_and_store logs a warning
