@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.mcp_client import (
+    _STARTUP_MAX_RETRIES,
     MCPConnection,
     MCPManager,
     MCPServerConfig,
@@ -536,7 +538,8 @@ class TestMCPManager:
 
         manager.close_all()
         assert "good_tool" in tools
-        assert call_count[0] == 2
+        # good server: 1 call; bad server: 1 initial + _STARTUP_MAX_RETRIES retries
+        assert call_count[0] == 1 + (_STARTUP_MAX_RETRIES + 1)
 
     def test_connect_all_tool_name_collision_prefixed(self):
         manager = MCPManager()
@@ -1415,3 +1418,179 @@ class TestMCPShutdownTraceback:
         manager.close_all()
         manager.close_all()
         assert manager._connections == {}
+
+
+class TestMCPStartupRetry:
+    """Regression tests for #393 (startup retry) and #403 (anyio cleanup on failure)."""
+
+    # ── helpers ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _run_async(coro: Any) -> Any:
+        """Execute a coroutine synchronously in a fresh event loop."""
+        return asyncio.get_event_loop().run_until_complete(coro)
+
+    # ── #403: explicit close on failure ──────────────────────────────────────
+
+    def test_failed_connect_closes_connection_in_same_task(self) -> None:
+        """_connect_one_async must call conn.close() when connect() raises (#403)."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="srv", command="cmd")
+        close_calls: list[str] = []
+
+        async def failing_connect(_self: MCPConnection) -> None:
+            raise ConnectionRefusedError("refused")
+
+        async def tracking_close(self_conn: MCPConnection) -> None:
+            close_calls.append(self_conn._config.name)
+
+        with patch("src.mcp_client._STARTUP_MAX_RETRIES", 0):
+            with patch.object(MCPConnection, "connect", failing_connect):
+                with patch.object(MCPConnection, "close", tracking_close):
+                    with patch("src.mcp_client.MCP_AVAILABLE", True):
+                        manager._ensure_loop()
+                        future = asyncio.run_coroutine_threadsafe(
+                            manager._connect_one_async(cfg), manager._loop  # type: ignore[arg-type]
+                        )
+                        name, conn = future.result(timeout=5)
+
+        manager.close_all()
+        assert conn is None
+        assert name == "srv"
+        assert "srv" in close_calls, "close() must be called on the failed MCPConnection"
+
+    def test_failed_close_during_cleanup_does_not_propagate(self) -> None:
+        """close() errors during startup cleanup must be swallowed, not raised."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="srv", command="cmd")
+
+        async def failing_connect(_self: MCPConnection) -> None:
+            raise ConnectionRefusedError("refused")
+
+        async def raising_close(_self: MCPConnection) -> None:
+            raise RuntimeError("Attempted to exit cancel scope in a different task")
+
+        with patch("src.mcp_client._STARTUP_MAX_RETRIES", 0):
+            with patch.object(MCPConnection, "connect", failing_connect):
+                with patch.object(MCPConnection, "close", raising_close):
+                    with patch("src.mcp_client.MCP_AVAILABLE", True):
+                        manager._ensure_loop()
+                        future = asyncio.run_coroutine_threadsafe(
+                            manager._connect_one_async(cfg), manager._loop  # type: ignore[arg-type]
+                        )
+                        name, conn = future.result(timeout=5)
+
+        manager.close_all()
+        assert conn is None
+
+    # ── #393: startup retry ───────────────────────────────────────────────────
+
+    def test_retries_on_connection_error_and_succeeds(self) -> None:
+        """Transient connection failure followed by success: return (name, conn)."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="srv", command="cmd")
+        attempts: list[int] = []
+
+        async def flaky_connect(self_conn: MCPConnection) -> None:
+            attempts.append(len(attempts) + 1)
+            if len(attempts) < 2:
+                raise ConnectionRefusedError("not ready yet")
+            self_conn._tools = []
+
+        async def noop_close(_self: MCPConnection) -> None:
+            pass
+
+        with patch("src.mcp_client._STARTUP_RETRY_DELAYS", (0.0, 0.0)):
+            with patch.object(MCPConnection, "connect", flaky_connect):
+                with patch.object(MCPConnection, "close", noop_close):
+                    with patch("src.mcp_client.MCP_AVAILABLE", True):
+                        manager._ensure_loop()
+                        future = asyncio.run_coroutine_threadsafe(
+                            manager._connect_one_async(cfg), manager._loop  # type: ignore[arg-type]
+                        )
+                        name, conn = future.result(timeout=10)
+
+        manager.close_all()
+        assert conn is not None
+        assert name == "srv"
+        assert len(attempts) == 2
+
+    def test_exhausted_retries_returns_none(self) -> None:
+        """All retry attempts fail: _connect_one_async returns (name, None)."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="srv", command="cmd")
+        attempts: list[int] = []
+
+        async def always_fail(_self: MCPConnection) -> None:
+            attempts.append(1)
+            raise ConnectionRefusedError("always down")
+
+        async def noop_close(_self: MCPConnection) -> None:
+            pass
+
+        with patch("src.mcp_client._STARTUP_RETRY_DELAYS", (0.0, 0.0)):
+            with patch.object(MCPConnection, "connect", always_fail):
+                with patch.object(MCPConnection, "close", noop_close):
+                    with patch("src.mcp_client.MCP_AVAILABLE", True):
+                        manager._ensure_loop()
+                        future = asyncio.run_coroutine_threadsafe(
+                            manager._connect_one_async(cfg), manager._loop  # type: ignore[arg-type]
+                        )
+                        name, conn = future.result(timeout=10)
+
+        manager.close_all()
+        assert conn is None
+        assert len(attempts) == _STARTUP_MAX_RETRIES + 1
+
+    def test_value_error_is_not_retried(self) -> None:
+        """Config/URL validation errors (ValueError) must not trigger retries."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="srv", command="cmd")
+        attempts: list[int] = []
+
+        async def bad_config_connect(_self: MCPConnection) -> None:
+            attempts.append(1)
+            raise ValueError("invalid URL")
+
+        async def noop_close(_self: MCPConnection) -> None:
+            pass
+
+        with patch("src.mcp_client._STARTUP_RETRY_DELAYS", (0.0, 0.0)):
+            with patch.object(MCPConnection, "connect", bad_config_connect):
+                with patch.object(MCPConnection, "close", noop_close):
+                    with patch("src.mcp_client.MCP_AVAILABLE", True):
+                        manager._ensure_loop()
+                        future = asyncio.run_coroutine_threadsafe(
+                            manager._connect_one_async(cfg), manager._loop  # type: ignore[arg-type]
+                        )
+                        name, conn = future.result(timeout=5)
+
+        manager.close_all()
+        assert conn is None
+        assert len(attempts) == 1, "ValueError must not be retried"
+
+    def test_connect_all_retries_failed_server_transparently(self) -> None:
+        """connect_all() succeeds for a server that needs one retry."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="slow", command="cmd")
+        mock_tool = _make_mock_tool("mytool", "A tool")
+        attempts: list[int] = []
+
+        async def flaky_connect(self_conn: MCPConnection) -> None:
+            attempts.append(1)
+            if len(attempts) < 2:
+                raise ConnectionRefusedError("not ready")
+            self_conn._tools = [mock_tool]
+
+        async def noop_close(_self: MCPConnection) -> None:
+            pass
+
+        with patch("src.mcp_client._STARTUP_RETRY_DELAYS", (0.0, 0.0)):
+            with patch("src.mcp_client.MCP_AVAILABLE", True):
+                with patch.object(MCPConnection, "connect", flaky_connect):
+                    with patch.object(MCPConnection, "close", noop_close):
+                        tools = manager.connect_all([cfg])
+
+        manager.close_all()
+        assert "mytool" in tools
+        assert len(attempts) == 2

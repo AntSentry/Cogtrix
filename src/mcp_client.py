@@ -544,6 +544,15 @@ def _is_connection_error(exc: Exception) -> bool:
     return False
 
 
+# ── Startup retry constants ───────────────────────────────────────────────────
+
+# Number of additional connection attempts after the first failure at startup.
+# Applied per-server; retries run concurrently across servers.
+_STARTUP_MAX_RETRIES: int = 2
+# Seconds to wait before each successive retry attempt (index = attempt number).
+_STARTUP_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0)
+
+
 # ── Manager class ─────────────────────────────────────────────────────────────
 
 
@@ -712,28 +721,76 @@ class MCPManager:
 
     async def _connect_one_async(self, cfg: MCPServerConfig) -> tuple[str, MCPConnection | None]:
         """
-        Connect to a single MCP server asynchronously.
+        Connect to a single MCP server asynchronously, with startup retry.
+
+        On failure the failed MCPConnection is explicitly closed within this
+        task so that anyio cancel scopes are exited from the correct task
+        context.  Without explicit close(), Python's async-generator GC
+        finalizer creates a new task for cleanup, crossing the anyio task
+        boundary and raising "Attempted to exit cancel scope in a different
+        task" (#403).
+
+        Connection errors are retried up to _STARTUP_MAX_RETRIES times with
+        increasing back-off to handle containers that aren't ready yet (#393).
+        ValueError (URL validation) is never retried.
 
         Returns:
             Tuple of (server_name, MCPConnection) on success, or
-            (server_name, None) on failure.
+            (server_name, None) after all retries are exhausted.
         """
-        conn = MCPConnection(cfg)
-        try:
-            await asyncio.wait_for(conn.connect(), timeout=cfg.timeout)
-            return cfg.name, conn
-        except Exception as exc:
-            # ExceptionGroup (TaskGroup) hides the real cause in __exceptions__
-            cause = exc
-            if hasattr(exc, "__exceptions__") and exc.__exceptions__:  # type: ignore[union-attr]
-                cause = exc.__exceptions__[0]  # type: ignore[union-attr]
-            get_logger().warning(
-                "MCP: failed to connect to server '%s': %s",
-                cfg.name,
-                cause,
-                exc_info=True,
-            )
-            return cfg.name, None
+        log = get_logger()
+        for attempt in range(_STARTUP_MAX_RETRIES + 1):
+            conn = MCPConnection(cfg)
+            try:
+                await asyncio.wait_for(conn.connect(), timeout=cfg.timeout)
+                if attempt > 0:
+                    log.info("MCP: connected to server '%s' after %d retries", cfg.name, attempt)
+                return cfg.name, conn
+            except Exception as exc:
+                # ExceptionGroup (TaskGroup) hides the real cause in __exceptions__
+                cause: BaseException = exc
+                if hasattr(exc, "__exceptions__") and exc.__exceptions__:  # type: ignore[union-attr]
+                    cause = exc.__exceptions__[0]  # type: ignore[union-attr]
+
+                # Explicitly close the failed connection within this task so
+                # anyio cancel scopes are exited in the correct task context (#403).
+                try:
+                    await conn.close()
+                except Exception as close_exc:
+                    log.debug("MCP: cleanup after failed connect for '%s': %s", cfg.name, close_exc)
+
+                # ValueError means bad config — retrying won't help.
+                if isinstance(exc, ValueError):
+                    log.warning(
+                        "MCP: failed to connect to server '%s': %s",
+                        cfg.name,
+                        cause,
+                        exc_info=True,
+                    )
+                    break
+
+                if attempt < _STARTUP_MAX_RETRIES:
+                    delay = _STARTUP_RETRY_DELAYS[attempt]
+                    log.warning(
+                        "MCP: failed to connect to server '%s': %s "
+                        "— retrying in %.0fs (attempt %d/%d)",
+                        cfg.name,
+                        cause,
+                        delay,
+                        attempt + 1,
+                        _STARTUP_MAX_RETRIES + 1,
+                    )
+                    await asyncio.sleep(delay)
+                else:
+                    log.warning(
+                        "MCP: failed to connect to server '%s' after %d attempts: %s",
+                        cfg.name,
+                        _STARTUP_MAX_RETRIES + 1,
+                        cause,
+                        exc_info=True,
+                    )
+
+        return cfg.name, None
 
     async def _connect_all_async(
         self, configs: list[MCPServerConfig]
