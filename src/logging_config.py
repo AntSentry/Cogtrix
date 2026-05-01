@@ -273,7 +273,16 @@ def log_tool_call(
     log = get_logger()
 
     if error:
-        log.error("Tool failed: %s - %s", tool_name, error)
+        # Expected security enforcement is WARNING — it is not an unexpected failure.
+        _SECURITY_PATTERNS = (
+            "Access denied",
+            "path outside allowed",
+            "outside allowed directories",
+        )
+        if any(pat in error for pat in _SECURITY_PATTERNS):
+            log.warning("Tool blocked (security): %s - %s", tool_name, error)
+        else:
+            log.error("Tool failed: %s - %s", tool_name, error)
         if inputs:
             log.debug("Tool input: %s", inputs)
         return

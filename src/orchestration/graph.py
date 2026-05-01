@@ -3037,8 +3037,21 @@ def build_agent_graph(
                 return "handle_phantom"
 
             # Has content but no tool calls — check for intention-without-action.
+            # Suppress the nudge when the agent is responding to an access-denied
+            # tool failure: the model is offering alternatives, not planning to act.
+            # Nudging it again causes a counterproductive retry of the same blocked path.
             if _is_action_intent(last):
-                return "handle_action_intent"
+                msgs = state.get("messages", [])
+                recent_tool_errors = [
+                    getattr(m, "content", "") or "" for m in msgs[-6:] if hasattr(m, "tool_call_id")
+                ]
+                if any(
+                    "Access denied" in err or "path outside allowed" in err
+                    for err in recent_tool_errors
+                ):
+                    pass  # skip nudge — agent handled the error gracefully
+                else:
+                    return "handle_action_intent"
 
         return END
 

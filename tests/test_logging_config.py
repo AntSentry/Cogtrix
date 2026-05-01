@@ -9,6 +9,7 @@ from src.logging_config import (
     LLMObservabilityHandler,
     _MaxLevelFilter,
     _scrub_secrets,
+    log_tool_call,
     setup_logging,
 )
 
@@ -206,3 +207,45 @@ class TestSetupLoggingStreamOutput:
         lg = logging.getLogger("cogtrix")
         assert any(isinstance(h, logging.NullHandler) for h in lg.handlers)
         self._fresh_logger()
+
+
+class TestLogToolCallSecurityLevel:
+    """Regression tests for #410 — security enforcement logs at WARNING not ERROR."""
+
+    def _capture_records(self, tool: str, error: str) -> list[logging.LogRecord]:
+        records: list[logging.LogRecord] = []
+
+        class Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        handler = Capture()
+        handler.setLevel(logging.DEBUG)
+        lg = logging.getLogger("cogtrix")
+        lg.addHandler(handler)
+        try:
+            log_tool_call(tool, error=error)
+        finally:
+            lg.removeHandler(handler)
+        return records
+
+    def test_access_denied_logs_warning_not_error(self) -> None:
+        records = self._capture_records(
+            "read_text_file", error="Access denied - path outside allowed directories"
+        )
+        levels = {r.levelno for r in records if r.levelno >= logging.WARNING}
+        assert logging.ERROR not in levels, "Access denied should not be ERROR"
+        assert logging.WARNING in levels, "Access denied must be WARNING"
+
+    def test_path_outside_allowed_logs_warning(self) -> None:
+        records = self._capture_records(
+            "list_directory", error="path outside allowed directories: /etc/passwd"
+        )
+        levels = {r.levelno for r in records if r.levelno >= logging.WARNING}
+        assert logging.ERROR not in levels
+        assert logging.WARNING in levels
+
+    def test_unexpected_tool_failure_still_errors(self) -> None:
+        records = self._capture_records("search_web", error="ConnectionRefusedError: [Errno 111]")
+        levels = {r.levelno for r in records if r.levelno >= logging.WARNING}
+        assert logging.ERROR in levels, "Unexpected failures must still be ERROR"

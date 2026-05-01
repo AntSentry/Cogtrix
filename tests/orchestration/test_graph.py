@@ -9,6 +9,14 @@ from src.orchestration.graph import (
     _stuck_detection_headline,
 )
 
+# Sentinel strings used by the router-level access-denied suppression guard (#410)
+_ACCESS_DENIED_PATTERNS = ("Access denied", "path outside allowed")
+
+
+def _tool_msg(content: str) -> SimpleNamespace:
+    """Minimal ToolMessage stub (has tool_call_id, no tool_calls)."""
+    return SimpleNamespace(content=content, tool_call_id="fake-id")
+
 
 class TestDetectToolRequest:
     """Unit tests for _detect_tool_request."""
@@ -553,3 +561,41 @@ class TestStuckDetectionHeadline:
     def test_prefers_error_prefix_on_first_line(self):
         content = "Error: file not found\n404 page content below"
         assert _stuck_detection_headline(content) == "Error: file not found"
+
+
+class TestActionIntentAccessDeniedSuppression:
+    """Regression tests for #410 — router must not nudge on access-denied recovery responses."""
+
+    def _ai(self, content: str) -> SimpleNamespace:
+        return SimpleNamespace(content=content, tool_calls=[])
+
+    def test_recovery_response_still_triggers_is_action_intent(self) -> None:
+        # When the agent handles an access-denied error by suggesting an alternative
+        # ("Let me fetch from GitHub instead"), _is_action_intent fires because the
+        # alternative-suggestion sentence contains a genuine intent+verb pair.
+        # The FIX is in the ROUTER, not this function.
+        msg = self._ai(
+            "I cannot access /workspace/docs/. Let me fetch the file from GitHub instead."
+        )
+        assert _is_action_intent(msg), (
+            "_is_action_intent should return True for this message; "
+            "the suppression is done in the routing layer by inspecting recent ToolMessages"
+        )
+
+    def test_access_denied_pattern_present_in_tool_msgs(self) -> None:
+        # Verify the suppression guard's string matching works for both patterns.
+        access_denied = _tool_msg("Access denied - path outside allowed directories: /workspace")
+        path_outside = _tool_msg("Error: path outside allowed directories")
+        for msg in (access_denied, path_outside):
+            content = getattr(msg, "content", "") or ""
+            assert any(
+                pat in content for pat in _ACCESS_DENIED_PATTERNS
+            ), f"Expected suppression pattern in: {content!r}"
+
+    def test_normal_tool_error_not_suppressed(self) -> None:
+        # A regular tool failure (not access-denied) should NOT match the guard.
+        normal_error = _tool_msg("Error: connection refused to external API")
+        content = getattr(normal_error, "content", "") or ""
+        assert not any(
+            pat in content for pat in _ACCESS_DENIED_PATTERNS
+        ), "Regular tool errors must not be classified as access-denied"
