@@ -44,6 +44,9 @@ class TestBuildSystemPrompt:
         result = AssistantService._build_system_prompt({}, "fallback")
         assert result == _ASSISTANT_SYSTEM_PROMPT
 
+    def test_default_prompt_mentions_slack_status_dedup(self):
+        assert "Before posting a recurring status update to Slack" in _ASSISTANT_SYSTEM_PROMPT
+
     def test_cli_prompt_overrides_everything(self, tmp_path):
         prompt_file = tmp_path / "prompt.txt"
         prompt_file.write_text("file prompt")
