@@ -148,3 +148,28 @@ class AdminStats(BaseModel):
     active_sessions: int = Field(..., description="Number of non-archived sessions.")
     total_users: int = Field(..., description="Total number of registered users.")
     mcp_server_count: int = Field(..., description="Number of configured MCP servers.")
+
+
+class OrgUsage(BaseModel):
+    """Aggregated usage metrics for a single organization."""
+
+    org_id: str = Field(..., description="UUID v4 of the organization.")
+    from_date: str | None = Field(
+        default=None, description="Start of the query range (ISO 8601 date)."
+    )
+    to_date: str | None = Field(default=None, description="End of the query range (ISO 8601 date).")
+    total_api_calls: int = Field(0, description="Total API calls.")
+    total_sessions: int = Field(0, description="Total sessions created.")
+    total_users_provisioned: int = Field(0, description="Total users provisioned.")
+    total_storage_kb: int = Field(0, description="Total storage writes in KB.")
+    total_workspaces: int = Field(0, description="Total workspaces created.")
+
+
+class OrgAuditLog(BaseModel):
+    """Audit log entries for an organization (stub until DB audit table exists)."""
+
+    entries: list[dict[str, Any]] = Field(default_factory=list, description="Audit log entries.")
+    note: str = Field(
+        "",
+        description="Human-readable note about audit log availability.",
+    )

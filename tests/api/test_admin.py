@@ -28,6 +28,7 @@ from src.api.app import app  # noqa: E402
 from src.api.db.engine import Base  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.sessions import SessionRepository  # noqa: E402
+from src.api.db.repositories.usage import UsageRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -401,3 +402,142 @@ class TestAdminStatsCounts:
         assert data["total_orgs"] == 2
         assert data["total_users"] == 4
         assert data["active_sessions"] == 3
+
+
+class TestAdminOrgUsageAuth:
+    def test_non_admin_gets_403(self, client):
+        org_id = str(uuid.uuid4())
+        response = client.get(
+            f"/api/v1/admin/orgs/{org_id}/usage",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+class TestAdminOrgUsage:
+    def test_usage_empty_org(self, client):
+        org_id = str(uuid.uuid4())
+        response = client.get(
+            f"/api/v1/admin/orgs/{org_id}/usage",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["org_id"] == org_id
+        assert data["total_api_calls"] == 0
+        assert data["total_sessions"] == 0
+
+    def test_usage_with_records(self, client, sf):
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                usage_repo = UsageRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Usage Test Org",
+                    slug="usage-test",
+                    plan="free",
+                )
+                await session.commit()
+
+                # Seed usage records
+                await usage_repo.record(
+                    org_id=org.id,
+                    event_type="api_call",
+                    quantity=5,
+                )
+                await usage_repo.record(
+                    org_id=org.id,
+                    event_type="session_created",
+                    quantity=2,
+                )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        async def _fetch_org_id():
+            async with sf() as session:
+                repo = OrganizationRepository(session)
+                org = await repo.get_by_slug("usage-test")
+                return org.id
+
+        org_id = asyncio.run(_fetch_org_id())
+
+        response = client.get(
+            f"/api/v1/admin/orgs/{org_id}/usage",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["org_id"] == org_id
+        assert data["total_api_calls"] == 5
+        assert data["total_sessions"] == 2
+        assert data["total_users_provisioned"] == 0
+
+    def test_usage_date_filter(self, client, sf):
+        from datetime import UTC, datetime, timedelta
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                usage_repo = UsageRepository(session)
+                org = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Date Filter Org",
+                    slug="date-filter",
+                    plan="free",
+                )
+                await session.commit()
+
+                # Old record
+                await usage_repo.record(
+                    org_id=org.id,
+                    event_type="api_call",
+                    quantity=1,
+                    at=datetime.now(UTC) - timedelta(days=10),
+                )
+                # Recent record
+                await usage_repo.record(
+                    org_id=org.id,
+                    event_type="api_call",
+                    quantity=7,
+                    at=datetime.now(UTC) - timedelta(days=1),
+                )
+                await session.commit()
+                return org.id
+
+        org_id = asyncio.run(_seed())
+
+        from_param = (datetime.now(UTC) - timedelta(days=5)).strftime("%Y-%m-%d")
+        to_param = datetime.now(UTC).strftime("%Y-%m-%d")
+
+        response = client.get(
+            f"/api/v1/admin/orgs/{org_id}/usage?from={from_param}&to={to_param}",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["total_api_calls"] == 7
+
+
+class TestAdminOrgAudit:
+    def test_non_admin_gets_403(self, client):
+        org_id = str(uuid.uuid4())
+        response = client.get(
+            f"/api/v1/admin/orgs/{org_id}/audit",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    def test_audit_stub(self, client):
+        org_id = str(uuid.uuid4())
+        response = client.get(
+            f"/api/v1/admin/orgs/{org_id}/audit",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["entries"] == []
+        assert "not yet implemented" in data["note"]
