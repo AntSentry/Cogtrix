@@ -645,6 +645,27 @@ def _looks_like_phantom_tool_markup(message: Any) -> bool:
 
 _MARKDOWN_TABLE_ROW_RE = re.compile(r"^\s*\|.+\|.+\|", re.MULTILINE)
 _NUMBERED_SECTION_RE = re.compile(r"^#{1,4}\s+\d+\.", re.MULTILINE)
+_SUCCESS_CLAIM_RE = re.compile(
+    r"(?:✅|:white_check_mark:|\bsuccess(?:ful|fully)?\b|\b(?:created|completed|finished)\s+successfully\b)",
+    re.IGNORECASE,
+)
+_NEGATED_SUCCESS_RE = re.compile(
+    r"\b(?:not|no|failed|unable|cannot|can't|couldn't|didn't)\b.{0,24}"
+    r"(?:success(?:ful|fully)?|created|completed|finished)\b",
+    re.IGNORECASE,
+)
+_TOOL_ERROR_INDICATORS = (
+    "error:",
+    "failed",
+    "http error",
+    "timed out",
+    "permission denied",
+    "access denied",
+    "not found",
+    "tool not loaded",
+    "path outside allowed",
+    "cannot",
+)
 
 
 def _looks_like_markdown_phantom_report(message: Any) -> bool:
@@ -665,6 +686,47 @@ def _looks_like_markdown_phantom_report(message: Any) -> bool:
     if not isinstance(content, str) or len(content) < 80:
         return False
     return bool(_MARKDOWN_TABLE_ROW_RE.search(content) and _NUMBERED_SECTION_RE.search(content))
+
+
+def _looks_like_fabricated_success_after_tool_errors(
+    messages: typing.Sequence[Any],
+    last_message: Any,
+) -> bool:
+    """Return True when final success text contradicts immediately prior tool errors.
+
+    Guard scope is intentionally narrow:
+    - only inspects the contiguous ToolMessage block immediately before ``last_message``
+    - only fires when *all* of those tool results look like errors
+    - only fires when ``last_message`` contains an explicit success claim
+    """
+    if getattr(last_message, "tool_calls", None):
+        return False
+    content = getattr(last_message, "content", "")
+    if not isinstance(content, str) or not content.strip():
+        return False
+    if not _SUCCESS_CLAIM_RE.search(content):
+        return False
+    if _NEGATED_SUCCESS_RE.search(content):
+        return False
+
+    i = len(messages) - 2
+    recent_tool_messages: list[Any] = []
+    while i >= 0 and hasattr(messages[i], "tool_call_id"):
+        recent_tool_messages.append(messages[i])
+        i -= 1
+    if not recent_tool_messages:
+        return False
+
+    for tool_msg in recent_tool_messages:
+        tool_content = getattr(tool_msg, "content", "")
+        if not isinstance(tool_content, str):
+            return False
+        headline = _stuck_detection_headline(tool_content).lower()
+        headline = headline.lstrip()
+        if not any(headline.startswith(ind) for ind in _TOOL_ERROR_INDICATORS):
+            return False
+
+    return True
 
 
 def _stuck_detection_headline(content: str) -> str:
@@ -1448,12 +1510,14 @@ def build_agent_graph(
             pass
 
     phantom_count = [0]
+    fabrication_count = [0]
     action_intent_count = [0]
     expansion_count = [0]
     auto_expansion_count = [0]
     call_count = [0]
     _last_input_tokens = [0]  # actual input tokens from the previous model call
     _MAX_PHANTOM_RETRIES = 3
+    _MAX_FABRICATION_RETRIES = 3
     _MAX_ACTION_INTENT_RETRIES = 3
     _MAX_TOOL_EXPANSIONS = 3
     request_tools_noop_count = [0]
@@ -2345,8 +2409,7 @@ def build_agent_graph(
 
     def handle_phantom(state: CogtrixState) -> dict:
         phantom_count[0] += 1
-        msgs = state["messages"]
-        last = msgs[-1]
+        last = state["messages"][-1]
         log = get_logger()
         log.warning(
             "Phantom tool call detected, attempt %d/%d. Injecting hint.",
@@ -2374,6 +2437,39 @@ def build_agent_graph(
                         "Your last tool call could not be parsed by the server. "
                         "Please retry with the normal structured tool-call format, "
                         "or provide your answer directly if you do not need tools."
+                    )
+                ),
+            ]
+        }
+
+    def handle_fabrication(state: CogtrixState) -> dict:
+        fabrication_count[0] += 1
+        last = state["messages"][-1]
+        log = get_logger()
+        log.warning(
+            "Fabricated success-after-error detected, attempt %d/%d. Injecting correction.",
+            fabrication_count[0],
+            _MAX_FABRICATION_RETRIES,
+        )
+        if fabrication_count[0] > _MAX_FABRICATION_RETRIES:
+            return {
+                "messages": [
+                    RemoveMessage(id=last.id),
+                    AIMessage(
+                        content=(
+                            "I reported success incorrectly after tool errors and could not "
+                            "recover safely. Please retry your request."
+                        )
+                    ),
+                ]
+            }
+        return {
+            "messages": [
+                RemoveMessage(id=last.id),
+                HumanMessage(
+                    content=(
+                        "Your tool call returned an error but you reported success. "
+                        "Please rerun the tool and report the result honestly."
                     )
                 ),
             ]
@@ -3376,6 +3472,9 @@ def build_agent_graph(
             if _looks_like_markdown_phantom_report(last):
                 return "handle_phantom"
 
+            if _looks_like_fabricated_success_after_tool_errors(msgs, last):
+                return "handle_fabrication"
+
             # Has content but no tool calls — check for intention-without-action.
             # Suppress the nudge when the agent is responding to an access-denied
             # tool failure: the model is offering alternatives, not planning to act.
@@ -3405,6 +3504,11 @@ def build_agent_graph(
             return END
         return "call_model"
 
+    def route_after_fabrication(state: CogtrixState) -> str:  # noqa: ARG001
+        if fabrication_count[0] > _MAX_FABRICATION_RETRIES:
+            return END
+        return "call_model"
+
     def _reset_for_new_run(
         new_available_tools: dict,
         new_bound_cache: "OrderedDict",
@@ -3418,6 +3522,7 @@ def build_agent_graph(
         and refreshes mutable references that change between agent turns.
         """
         phantom_count[0] = 0
+        fabrication_count[0] = 0
         action_intent_count[0] = 0
         expansion_count[0] = 0
         auto_expansion_count[0] = 0
@@ -3465,6 +3570,7 @@ def build_agent_graph(
     graph: Any = StateGraph(CogtrixState)
     graph.add_node("call_model", call_model)
     graph.add_node("handle_phantom", handle_phantom)
+    graph.add_node("handle_fabrication", handle_fabrication)
     graph.add_node("handle_action_intent", handle_action_intent)
     graph.add_node("process_tools", process_tools)
     graph.set_entry_point("call_model")
@@ -3474,6 +3580,7 @@ def build_agent_graph(
         {
             "process_tools": "process_tools",
             "handle_phantom": "handle_phantom",
+            "handle_fabrication": "handle_fabrication",
             "handle_action_intent": "handle_action_intent",
             END: END,
         },
@@ -3487,6 +3594,11 @@ def build_agent_graph(
     graph.add_conditional_edges(
         "handle_action_intent",
         route_after_action_intent,
+        {"call_model": "call_model", END: END},
+    )
+    graph.add_conditional_edges(
+        "handle_fabrication",
+        route_after_fabrication,
         {"call_model": "call_model", END: END},
     )
     compiled = graph.compile()

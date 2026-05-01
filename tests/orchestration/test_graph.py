@@ -10,6 +10,7 @@ from src.orchestration.graph import (
     _detect_tool_request,
     _extract_llm_labels,
     _is_action_intent,
+    _looks_like_fabricated_success_after_tool_errors,
     _looks_like_phantom_tool_markup,
     _should_reset_summary_for_topic_switch,
     _stuck_detection_headline,
@@ -572,6 +573,51 @@ class TestPhantomToolMarkup:
                 tool_calls=[{"name": "list_issues", "args": {}, "id": "tc1"}],
             )
         )
+
+
+class TestFabricatedSuccessAfterToolErrors:
+    """Unit tests for fabricated-success detection after tool failures."""
+
+    @staticmethod
+    def _tool(content: str) -> SimpleNamespace:
+        return SimpleNamespace(content=content, tool_call_id="tc1")
+
+    @staticmethod
+    def _ai(content: str, tool_calls=None) -> SimpleNamespace:
+        return SimpleNamespace(content=content, tool_calls=tool_calls or [])
+
+    def test_true_when_all_recent_tool_results_are_errors_and_reply_claims_success(self) -> None:
+        msgs = [
+            self._ai("", tool_calls=[{"name": "cron_add", "args": {}, "id": "tc1"}]),
+            self._tool("Error: Tool not loaded"),
+            self._ai("# ✅ Cron Job Created Successfully\nCron job is active."),
+        ]
+        assert _looks_like_fabricated_success_after_tool_errors(msgs, msgs[-1])
+
+    def test_false_when_any_recent_tool_result_is_not_an_error(self) -> None:
+        msgs = [
+            self._ai("", tool_calls=[{"name": "cron_add", "args": {}, "id": "tc1"}]),
+            self._tool("Error: Tool not loaded"),
+            self._tool("Cron created with id abc123"),
+            self._ai("✅ Cron Job Created Successfully"),
+        ]
+        assert not _looks_like_fabricated_success_after_tool_errors(msgs, msgs[-1])
+
+    def test_false_when_reply_does_not_claim_success(self) -> None:
+        msgs = [
+            self._ai("", tool_calls=[{"name": "cron_add", "args": {}, "id": "tc1"}]),
+            self._tool("Error: Tool not loaded"),
+            self._ai("The tool failed with 'Tool not loaded'."),
+        ]
+        assert not _looks_like_fabricated_success_after_tool_errors(msgs, msgs[-1])
+
+    def test_false_when_error_indicator_is_only_substring(self) -> None:
+        msgs = [
+            self._ai("", tool_calls=[{"name": "cron_add", "args": {}, "id": "tc1"}]),
+            self._tool("Terror: synthetic word containing 'error'"),
+            self._ai("✅ Cron Job Created Successfully"),
+        ]
+        assert not _looks_like_fabricated_success_after_tool_errors(msgs, msgs[-1])
 
 
 class TestStuckDetectionHeadline:

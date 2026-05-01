@@ -290,6 +290,51 @@ class TestBuildAgentGraph:
         assert any("Recovered after retry" in m.content for m in ai_messages)
         assert mock_llm.invoke.call_count == 2
 
+    def test_success_claim_after_all_tool_errors_triggers_fabrication_retry(self):
+        """When all tool results are errors, fabrication-specific retry nudge is injected (#544)."""
+        tool_call = {
+            "name": "cron_add",
+            "id": "tc1",
+            "args": {"schedule": "*/15 * * * *", "command": "echo hi"},
+            "type": "tool_call",
+        }
+        first = AIMessage(content="", tool_calls=[tool_call], id="m1")
+        fabricated = AIMessage(
+            content="# ✅ Cron Job Created Successfully\nCron job active every 15 minutes.",
+            id="m2",
+        )
+        corrected = AIMessage(
+            content="I could not create the cron job because the tool returned: Tool not loaded.",
+            id="m3",
+        )
+        mock_llm = _make_mock_llm([first, fabricated, corrected])
+
+        cron_tool = MagicMock()
+        cron_tool.name = "cron_add"
+        cron_tool.invoke.return_value = "Error: Tool not loaded"
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[cron_tool],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+        )
+        result = graph.invoke({"messages": [HumanMessage(content="set a cron job")]})
+
+        messages = result.get("messages", [])
+        ai_messages = [m for m in messages if isinstance(m, AIMessage) and m.content]
+        human_messages = [m for m in messages if isinstance(m, HumanMessage)]
+
+        assert any("could not create the cron job" in m.content.lower() for m in ai_messages)
+        assert any(
+            "tool call returned an error but you reported success" in (m.content or "").lower()
+            for m in human_messages
+        )
+        assert not any("could not be parsed" in (m.content or "").lower() for m in human_messages)
+        assert mock_llm.invoke.call_count == 3
+
     def test_plain_prose_without_tables_not_flagged(self):
         """Plain prose response without tables/numbered sections is accepted (#170 false-positive guard)."""
         normal_response = AIMessage(
