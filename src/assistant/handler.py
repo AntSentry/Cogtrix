@@ -342,6 +342,7 @@ class MessageHandler:
                 compression_llm=self._compression_llm,
                 tool_call_guard=self._guardrails.check_tool_call,
                 session_state=call_session_state,
+                memory_manager=session.memory_manager,
                 parallel_tool_execution=self._parallel_tool_execution,
             )
             response: str = self._agent_runner(
@@ -991,6 +992,7 @@ class MessageHandler:
                 compression_llm=self._compression_llm,
                 tool_call_guard=_tracking_tool_guard,
                 session_state=call_session_state,
+                memory_manager=session.memory_manager,
                 parallel_tool_execution=self._parallel_tool_execution,
             )
             try:

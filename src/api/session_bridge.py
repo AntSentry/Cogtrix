@@ -132,7 +132,7 @@ async def warm_session(record: ApiSessionRecord, app_state: Any) -> ApiSession:
         )
 
     # 5. Build AgentRunConfig
-    run_config = _build_run_config(llm, session_state, config, app_state)
+    run_config = _build_run_config(llm, session_state, memory_manager, config, app_state)
 
     # Wire TCC helper attributes onto the memory manager so that background
     # roll-forward jobs use the correct context budget and compression LLM.
@@ -226,6 +226,7 @@ def _build_llm(config: dict, app_state: Any) -> Any:
 def _build_run_config(
     llm: Any,
     session_state: Any,
+    memory_manager: Any,
     config: dict,
     app_state: Any,
 ) -> AgentRunConfig:
@@ -358,6 +359,7 @@ def _build_run_config(
         parallel_tool_execution=bool(parallel),
         tier_cache_enabled=bool(tier_cache_enabled),
         session_state=session_state,
+        memory_manager=memory_manager,
         tools_ready=(
             getattr(getattr(app_state, "mcp_manager", None), "tools_ready", None)
             if app_state

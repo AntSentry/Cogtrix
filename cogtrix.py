@@ -4833,6 +4833,7 @@ def run_single_prompt(
                         getattr(config, "context_max_tokens", 40_000) if config else 40_000
                     ),
                     session_state=_session,
+                    memory_manager=memory_manager,
                     confirmation_ui=_rich_ui,
                     on_tool_expansion=_tool_expansion_ui,
                     parallel_tool_execution=config.parallel_tool_execution if config else True,
@@ -5835,6 +5836,7 @@ def main():
                                 getattr(config, "context_max_tokens", 40_000) if config else 40_000
                             ),
                             session_state=SessionState(no_confirm=True),
+                            memory_manager=memory_manager,
                             parallel_tool_execution=(
                                 _tq_config.parallel_tool_execution if _tq_config else True
                             ),
@@ -6658,6 +6660,7 @@ def main():
                                         config, "context_max_tokens", 40_000
                                     ),
                                     session_state=_session,
+                                    memory_manager=memory_manager,
                                     confirmation_ui=_rich_ui,
                                     on_tool_expansion=_tool_expansion_ui,
                                     parallel_tool_execution=config.parallel_tool_execution,
@@ -7184,6 +7187,7 @@ def main():
                         context_max_messages=config.context_max_messages,
                         context_max_tokens=getattr(config, "context_max_tokens", 40_000),
                         session_state=_session,
+                        memory_manager=memory_manager,
                         confirmation_ui=_rich_ui,
                         on_tool_expansion=_tool_expansion_ui,
                         parallel_tool_execution=config.parallel_tool_execution,

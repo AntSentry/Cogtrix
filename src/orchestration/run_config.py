@@ -40,6 +40,7 @@ class AgentRunConfig:
     context_max_messages: int = 200
     tool_call_guard: Any | None = None
     session_state: SessionState | None = None
+    memory_manager: Any | None = None
     confirmation_ui: ConfirmationUI | None = None
     on_tool_expansion: Any | None = None
     parallel_tool_execution: bool = True
@@ -65,3 +66,5 @@ class AgentRunConfig:
     tool_health_check_interval: int = 20
     # Layer-3: tool output quality gate; inject honest-answer nudge when all tools return empty
     tool_quality_gate_enabled: bool = True
+    # Layer-3: topic-switch detection; reset rolling summary on short off-topic questions
+    topic_switch_detection_enabled: bool = True

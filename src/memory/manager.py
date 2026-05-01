@@ -1243,6 +1243,11 @@ class BaseMemoryManager(ABC):
         except Exception:
             pass
 
+    def reset_summary_state(self) -> None:
+        """Reset rolling summary state without disturbing the message history."""
+        self._reset_summary_state()
+        log.info("Rolling summary state reset for session %s", self.session_id)
+
     def save_messages_only(self) -> None:
         """Persist only the message history.
 
