@@ -22,6 +22,7 @@ from src.agent.core import (
     format_milestone_instructions,
 )
 from src.agent.safety import UserCancelledRun
+from src.analysis.session_metrics import write_session_metrics
 from src.cli.args import color_enabled, parse_arguments
 from src.cli.banner import print_startup
 from src.cli.input import (
@@ -4838,6 +4839,8 @@ def run_single_prompt(
             _spinner.stop()
             _cleanup_milestones(_progress_tool, _al, _active_milestones)
 
+        _maybe_write_session_metrics(getattr(config, "log_file", None))
+
         # ── Enforce deep_think when the user requested it ────────
         # Force-call if: (a) agent skipped deep_think entirely, OR
         # (b) agent called it but with inadequate context (references
@@ -5090,6 +5093,23 @@ def _cleanup_milestones(
     tools_list[:] = [t for t in tools_list if getattr(t, "name", "") != "report_progress"]
     milestones_store.clear()
     _spinner.clear_context()
+
+
+def _maybe_write_session_metrics(log_file: str | None) -> None:
+    """Write session metrics after a run if a log file is configured.
+
+    This is a best-effort operation: failures are silently ignored so
+    metrics never crash the CLI.
+    """
+    if log_file is None:
+        return
+    resolved = log_file if log_file else "cogtrix.log"
+    try:
+        p = Path(resolved)
+        if p.exists():
+            write_session_metrics(str(p))
+    except Exception:
+        pass
 
 
 def main():
@@ -7205,6 +7225,7 @@ def main():
                     (_time_mod.monotonic() - _t0_agent) * 1000,
                 )
                 _spinner.stop()
+                _maybe_write_session_metrics(getattr(config, "log_file", None))
 
                 # ── Enforce deep_think when the user requested it ──
                 # Force-call if agent skipped it OR called with bad context.
