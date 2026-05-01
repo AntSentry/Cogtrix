@@ -736,6 +736,9 @@ class BaseMemoryManager(ABC):
                     self._summary = new_summary
                     self._summary_msg_idx = unsummarized_end
                     self._summary_last_updated_at = datetime.now(UTC)
+                    # Reset the token counter so _check_summary_token_ttl does not
+                    # immediately wipe the summary we just wrote (#486).
+                    self._tokens_since_summary = 0
                 if is_verbose():
                     log.debug(
                         "Background summary updated in %.2fs, covers messages 0..%d (%d tokens est.)",
