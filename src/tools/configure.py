@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from src.logging_config import get_logger
-from src.orchestration.compression import truncate_tool_output
 from src.tools.resolver import resolve_tool_name as _resolve_tool_name
+from src.utils.text import truncate_tool_output
 
 if TYPE_CHECKING:
     from src.config import Config

@@ -7,8 +7,8 @@ Supports multiple LLM providers: OpenAI, Ollama, and OpenAI-compatible APIs.
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Protocol, TypedDict, runtime_checkable
 
+from src.common.types import AgentRunConfig
 from src.logging_config import get_logger
-from src.orchestration.run_config import AgentRunConfig
 
 if TYPE_CHECKING:
     from src.config import ModelConfig, ProviderConfig

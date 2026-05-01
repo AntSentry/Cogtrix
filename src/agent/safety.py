@@ -13,6 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from src.common.types import SessionState
 from src.logging_config import get_logger
 
 log = get_logger()
@@ -272,8 +273,6 @@ def create_safe_tool_wrapper(
         from langchain_core.tools import StructuredTool as _ST
     except ImportError:
         return tool
-
-    from src.orchestration.session_state import SessionState
 
     ss = session_state if session_state is not None else SessionState()
     original_func = getattr(tool, "func", None) or getattr(tool, "invoke", None) or tool._run
