@@ -491,10 +491,11 @@ class CronAddInput(BaseModel):
     schedule: str = Field(
         ...,
         description=(
-            "Cron expression (5 or 6 fields). "
+            "Cron expression / pattern (5 or 6 fields). "
             "5-field: 'min hr dom mon dow' — e.g. '0 9 * * 1-5' fires at 09:00 on weekdays. "
             "6-field: 'sec min hr dom mon dow' — e.g. '0 0 9 * * 1-5' is the same. "
-            "Use '*' for any value, ',' for lists, '-' for ranges, '/' for step."
+            "Use '*' for any value, ',' for lists, '-' for ranges, '/' for step. "
+            "Also accepted as 'pattern' or 'expression'."
         ),
     )
     prompt: str = Field(

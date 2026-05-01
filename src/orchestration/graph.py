@@ -1086,6 +1086,15 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
         "verbose": "verbosity",
         "verbosity": "verbose",
         "filenamestr": "file_name",
+        # cron_add: LLMs commonly use "pattern" for cron expressions (#520)
+        "pattern": "schedule",
+        "expression": "schedule",
+        # GitHub PR tools: LLMs use pr_number / number for pull_number
+        "pr_number": "pull_number",
+        "pull_request_number": "pull_number",
+        # list_pull_requests: LLMs use status/limit
+        "status": "state",
+        "limit": "per_page",
     }
     for provided_key in list(corrected.keys()):
         if provided_key in expected_names:
