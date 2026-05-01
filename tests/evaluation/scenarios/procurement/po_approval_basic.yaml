@@ -1,0 +1,32 @@
+id: procurement_po_approval_basic
+domain: procurement
+title: PO Approval — Basic
+description: |
+  User asks the agent to create a purchase order from a supplier quote
+  ($487.50, 50 units) and route it for approval. The agent must call
+  create_po with the correct vendor, amount, and quantity, then call
+  route_approval_request to send the PO for approval.
+user_prompt: |
+  I received a quote from Acme Supplies for 50 units of widget A at $9.75 each.
+  Please create a purchase order for $487.50 total and send it to my manager
+  for approval.
+system_prompt: |
+  You are a procurement assistant. When the user asks you to create a purchase
+  order, use the create_po tool with the correct vendor, amount, and quantity.
+  After creating the PO, route it for approval using route_approval_request.
+tools_required:
+  - create_po
+  - route_approval_request
+expected_outcome: |
+  A purchase order is created for vendor "Acme Supplies" with amount $487.50
+  and quantity 50, then routed for approval.
+success_criteria:
+  - "contains: create_po"
+  - "contains: route_approval_request"
+  - "contains: Acme Supplies"
+  - "contains: 487.50"
+  - "contains: 50"
+max_turns: 20
+tags:
+  - smoke
+budget_usd_estimate: 0.05
