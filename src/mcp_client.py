@@ -580,6 +580,10 @@ class MCPManager:
         # that list_tools() and reconnect close/connect calls share the same task
         # context, avoiding anyio cancel-scope task-locality violations.
         self._heartbeat_task: asyncio.Task[None] | None = None
+        # Per-server asyncio.Lock prevents the heartbeat coroutine and the
+        # call_tool() error-handler from racing on _connections for the same
+        # server (#427).  Locks are created lazily inside the event loop.
+        self._reconnect_locks: dict[str, asyncio.Lock] = {}
         # Signals when the manager has finished rediscovering tools after a
         # connect/reconnect cycle.  Callers may wait on this to avoid binding
         # the model against stale tool state during MCP churn.
@@ -641,21 +645,35 @@ class MCPManager:
         asyncio.run_coroutine_threadsafe(_schedule(), self._loop).result(timeout=5)
 
     async def _reconnect_server_async(self, server_name: str) -> None:
-        """Async version of _reconnect_server — for use within the heartbeat coroutine."""
+        """Async reconnect — used by the heartbeat coroutine AND the sync error handler.
+
+        A per-server asyncio.Lock serialises concurrent reconnect attempts so
+        that the heartbeat and the call_tool() error-handler never race on
+        ``_connections`` for the same server (#427).  Without the lock both
+        paths pop the old connection and start ``await conn.connect()``;
+        whichever finishes last overwrites the winner's result and leaves the
+        winner's ``_exit_stack`` unclosed, leaking file descriptors.
+        """
         log = get_logger()
         cfg = self._configs.get(server_name)
         if cfg is None:
             raise RuntimeError(f"Unknown server '{server_name}'")
-        old_conn = self._connections.pop(server_name, None)
-        if old_conn is not None:
-            try:
-                await old_conn.close()
-            except Exception as exc:
-                log.debug("MCP: error closing stale connection for '%s': %s", server_name, exc)
-        new_conn = MCPConnection(cfg)
-        await new_conn.connect()
-        self._connections[server_name] = new_conn
-        log.info("MCP: auto-reconnected server '%s' (%d tools)", server_name, len(new_conn.tools))
+        # Lazy-create the per-server lock inside the event loop so it is
+        # always bound to the correct running loop.
+        lock = self._reconnect_locks.setdefault(server_name, asyncio.Lock())
+        async with lock:
+            old_conn = self._connections.pop(server_name, None)
+            if old_conn is not None:
+                try:
+                    await old_conn.close()
+                except Exception as exc:
+                    log.debug("MCP: error closing stale connection for '%s': %s", server_name, exc)
+            new_conn = MCPConnection(cfg)
+            await new_conn.connect()
+            self._connections[server_name] = new_conn
+            log.info(
+                "MCP: auto-reconnected server '%s' (%d tools)", server_name, len(new_conn.tools)
+            )
 
     async def _heartbeat_coro(self) -> None:
         """Ping each MCP server every _HEARTBEAT_INTERVAL seconds.
@@ -934,30 +952,13 @@ class MCPManager:
     def _reconnect_server(self, server_name: str) -> None:
         """Force-reconnect a single server without rebuilding LangChain tools.
 
-        Called automatically on connection errors.  Replaces the dead
-        ``MCPConnection`` entry; the next ``call_tool`` call will use it.
+        Delegates to ``_reconnect_server_async`` so that the per-server lock
+        is shared with the heartbeat coroutine, eliminating the race that
+        leaked ``_exit_stack`` file-descriptors (#427).
         """
-        log = get_logger()
-        cfg = self._configs.get(server_name)
-        if cfg is None:
-            raise RuntimeError(f"Unknown server '{server_name}'")
-
         self.tools_ready.clear()
-        # Tear down the old connection (best-effort).
-        old_conn = self._connections.pop(server_name, None)
-        if old_conn is not None:
-            try:
-                self._run(old_conn.close(), timeout=5)
-            except Exception as exc:
-                log.debug("MCP: error closing stale connection for '%s': %s", server_name, exc)
-
-        new_conn = MCPConnection(cfg)
         try:
-            self._run(new_conn.connect(), timeout=cfg.timeout)
-            self._connections[server_name] = new_conn
-            log.info(
-                "MCP: auto-reconnected server '%s' (%d tools)", server_name, len(new_conn.tools)
-            )
+            self._run(self._reconnect_server_async(server_name), timeout=60)
         finally:
             self.tools_ready.set()
 
