@@ -393,6 +393,8 @@ class BaseMemoryManager(ABC):
 
         with self._hybrid_lock:
             tokens_since = self._tokens_since_summary
+            # Capture timestamp for TOCTOU guard — same pattern as _check_summary_ttl.
+            summary_updated_at = self._summary_last_updated_at
 
         if tokens_since >= int(max_tokens):
             log.info(
@@ -400,7 +402,11 @@ class BaseMemoryManager(ABC):
                 tokens_since,
                 max_tokens,
             )
-            self._reset_summary_state()
+            if not self._reset_summary_state(expected_summary_last_updated_at=summary_updated_at):
+                log.debug(
+                    "Rolling summary refreshed during token-TTL check for session %s; skipping reset",
+                    self.session_id,
+                )
 
     def _get_hybrid_snapshot(
         self, *, block: bool = True, timeout: float = 0.0
@@ -736,6 +742,9 @@ class BaseMemoryManager(ABC):
                     self._summary = new_summary
                     self._summary_msg_idx = unsummarized_end
                     self._summary_last_updated_at = datetime.now(UTC)
+                    # Reset the token counter so _check_summary_token_ttl does not
+                    # immediately wipe the summary we just wrote (#486).
+                    self._tokens_since_summary = 0
                 if is_verbose():
                     log.debug(
                         "Background summary updated in %.2fs, covers messages 0..%d (%d tokens est.)",
