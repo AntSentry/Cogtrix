@@ -220,6 +220,31 @@ class TestCronScheduler:
         s._fire(job, time.time())
         assert job.run_count == 1
 
+    def test_fire_logs_without_printing_to_stdout(self, data_dir, caplog, capsys):
+        import logging
+
+        import src.tools.cron_tools as _mod
+        from src.tools.cron_tools import CronScheduler
+
+        class FakeLLM:
+            def invoke(self, *_):
+                class R:
+                    content = "cron-result"
+
+                return R()
+
+        _mod._llm_factory = lambda: FakeLLM()
+        s = CronScheduler(data_dir)
+        job = s.add("*/5 * * * *", "quiet-cron")
+
+        with caplog.at_level(logging.INFO, logger="cogtrix.tools.cron"):
+            s._fire(job, time.time())
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "quiet-cron" in caplog.text
+        assert "cron-result" in caplog.text
+
     def test_fire_updates_next_run(self, data_dir):
         import src.tools.cron_tools as _mod
         from src.tools.cron_tools import CronScheduler

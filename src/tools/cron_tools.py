@@ -6,8 +6,9 @@ Tools:
     cron_remove — remove a scheduled cron job by ID
 
 When a job fires, the registered LLM factory is called and the prompt is
-sent directly to the LLM.  Output is printed to the console with a
-[CRON] prefix so it is visible even when the REPL is blocking on input().
+sent directly to the LLM.  Output is written to the cron logger with a
+[CRON] prefix so it is captured in the log file without polluting the
+interactive console.
 
 Configuration:
     Call configure_cron(data_dir, llm_factory) once at startup.
@@ -345,16 +346,20 @@ class CronScheduler:
 
 
 def _print_cron_output(job_name: str, prompt: str, response: str) -> None:
-    """Print a cron job result to stdout with a visible prefix."""
+    """Log a cron job result with a visible prefix.
+
+    Cron output is intentionally log-only so background job activity stays out
+    of the interactive terminal while still being captured in the log file.
+    """
     separator = "─" * 60
-    print(
-        f"\n{separator}\n"
-        f"[CRON] {job_name}\n"
-        f"Prompt: {prompt}\n"
-        f"{separator}\n"
-        f"{response}\n"
-        f"{separator}\n",
-        flush=True,
+    log.info(
+        "\n%s\n" "[CRON] %s\n" "Prompt: %s\n" "%s\n" "%s\n" "%s\n",
+        separator,
+        job_name,
+        prompt,
+        separator,
+        response,
+        separator,
     )
 
 
