@@ -303,7 +303,7 @@ Always the last message for a turn.
     "output_tokens": 380,
     "duration_ms": 4200,
     "tool_calls": 3,
-    "text": "The search results show that ..."
+    "text": "The capital of France is Paris."
   },
   "seq": 49,
   "ts": "2026-03-04T12:34:59.200Z"
@@ -412,7 +412,7 @@ Action semantics (mirrors CLI options):
 
 #### `ping` — Keepalive
 
-Must be sent every 30 seconds.  Connections silent for 300 seconds are dropped (default; override with `COGTRIX_WS_IDLE_TIMEOUT` env var).
+Must be sent every 30 seconds.  Connections silent for 90 seconds are dropped.
 
 ```json
 {
@@ -532,4 +532,4 @@ Query parameters:
 - `level` — minimum log level to stream: DEBUG, INFO, WARNING, ERROR (default INFO).
 
 Streams `log_line` messages as they are emitted.
-Keepalive: ping every 30 seconds, connection dropped after 90 seconds of silence (hardcoded for log stream; separate from the 300-second session WebSocket timeout). **Note:** the log stream uses a plain text `"ping"` string for keepalive (not the `ClientMessage` JSON envelope used by session WebSockets). The server responds with `{"type": "pong"}`.
+Same keepalive timing applies (drop after 90 s of silence). **Note:** the log stream uses a plain text `"ping"` string for keepalive (not the `ClientMessage` JSON envelope used by session WebSockets). The server responds with `{"type": "pong"}`.
