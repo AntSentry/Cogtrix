@@ -1015,6 +1015,127 @@ class TestCreateMcpToolWrapper:
         )
         assert result == "search results"
 
+    def test_filesystem_tool_prepends_workspace_to_relative_path(self):
+        schema = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="read_text_file",
+            schema=schema,
+            server_name="fs",
+        )
+        assert tool is not None
+        tool.invoke({"path": "src/tools/cron_tools.py"})
+        manager.call_tool.assert_called_once_with(
+            "fs",
+            "read_text_file",
+            {"path": "/workspace/src/tools/cron_tools.py"},
+        )
+
+    def test_prefixed_filesystem_tool_prepends_workspace(self):
+        """Collision-prefixed names like filesystem_read_text_file still match."""
+        schema = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="filesystem_read_text_file",
+            schema=schema,
+            server_name="fs",
+        )
+        assert tool is not None
+        tool.invoke({"path": "src/tools/cron_tools.py"})
+        manager.call_tool.assert_called_once_with(
+            "fs",
+            "filesystem_read_text_file",
+            {"path": "/workspace/src/tools/cron_tools.py"},
+        )
+
+    def test_filesystem_tool_leaves_absolute_path_unchanged(self):
+        schema = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="read_text_file",
+            schema=schema,
+            server_name="fs",
+        )
+        assert tool is not None
+        tool.invoke({"path": "/etc/hosts"})
+        manager.call_tool.assert_called_once_with(
+            "fs",
+            "read_text_file",
+            {"path": "/etc/hosts"},
+        )
+
+    def test_non_filesystem_tool_leaves_relative_path_unchanged(self):
+        schema = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="search",
+            schema=schema,
+            server_name="web",
+        )
+        assert tool is not None
+        tool.invoke({"path": "relative/query"})
+        manager.call_tool.assert_called_once_with(
+            "web",
+            "search",
+            {"path": "relative/query"},
+        )
+
+    def test_filesystem_tool_normalizes_file_path_arg(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "content": {"type": "string"},
+            },
+            "required": ["file_path", "content"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="write_file",
+            schema=schema,
+            server_name="fs",
+        )
+        assert tool is not None
+        tool.invoke({"file_path": "notes.txt", "content": "hello"})
+        manager.call_tool.assert_called_once_with(
+            "fs",
+            "write_file",
+            {"file_path": "/workspace/notes.txt", "content": "hello"},
+        )
+
+    def test_filesystem_tool_leaves_non_path_args_unchanged(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+            },
+            "required": ["path", "content"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="edit_file",
+            schema=schema,
+            server_name="fs",
+        )
+        assert tool is not None
+        tool.invoke({"path": "todo.md", "content": "buy milk"})
+        manager.call_tool.assert_called_once_with(
+            "fs",
+            "edit_file",
+            {"path": "/workspace/todo.md", "content": "buy milk"},
+        )
+
 
 # ── Config integration ─────────────────────────────────────────────────────────
 

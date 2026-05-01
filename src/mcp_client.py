@@ -433,6 +433,67 @@ class MCPConnection:
         self._session = None
 
 
+# ── Filesystem path normalisation ────────────────────────────────────────────
+
+# Known MCP filesystem tool names (explicit allowlist to avoid matching
+# GitHub/remote tools such as create_or_update_file).
+_FILESYSTEM_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "read_file",
+        "read_text_file",
+        "write_file",
+        "edit_file",
+        "create_file",
+        "delete_file",
+        "move_file",
+        "copy_file",
+        "search_files",
+        "list_files",
+        "get_file_info",
+        "create_directory",
+        "list_directory",
+        "directory_tree",
+        "delete_directory",
+        "move_directory",
+        "read_directory",
+        "write_directory",
+    }
+)
+
+_PATH_ARG_NAMES: frozenset[str] = frozenset(
+    {"path", "file_path", "directory", "dir", "src", "dest", "source", "target"}
+)
+
+
+def _is_filesystem_tool(tool_name: str) -> bool:
+    """Return True when *tool_name* is a known filesystem MCP tool.
+
+    Handles collision-prefixed names (e.g. ``filesystem_read_file``) by
+    checking both exact match and suffix match.
+    """
+    lowered = tool_name.lower()
+    if lowered in _FILESYSTEM_TOOL_NAMES:
+        return True
+    return any(lowered.endswith(f"_{name}") for name in _FILESYSTEM_TOOL_NAMES)
+
+
+def _normalize_mcp_paths(tool_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Auto-prepend ``/workspace/`` to relative paths for filesystem MCP tools.
+
+    Only touches arguments whose names are in ``_PATH_ARG_NAMES`` and whose
+    values are strings that do not already start with ``/``.
+    """
+    if not _is_filesystem_tool(tool_name):
+        return kwargs
+    normalized: dict[str, Any] = {}
+    for k, v in kwargs.items():
+        if k in _PATH_ARG_NAMES and isinstance(v, str) and v and not v.startswith("/"):
+            normalized[k] = f"/workspace/{v}"
+        else:
+            normalized[k] = v
+    return normalized
+
+
 # ── Tool wrapper ──────────────────────────────────────────────────────────────
 
 
@@ -479,6 +540,7 @@ def _create_mcp_tool_wrapper(
         if guard_error is not None:
             return guard_error
         clean_kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        clean_kwargs = _normalize_mcp_paths(tool_name, clean_kwargs)
         return manager.call_tool(server_name, tool_name, clean_kwargs)
 
     _call_fn.__name__ = tool_name
