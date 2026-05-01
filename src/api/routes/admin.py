@@ -18,9 +18,10 @@ from src.api.auth import TokenData, require_admin
 from src.api.db import get_db
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.sessions import SessionRepository
+from src.api.db.repositories.usage import UsageRepository
 from src.api.db.repositories.users import UserRepository
 from src.api.schemas.common import APIResponse, CursorPage
-from src.api.schemas.organization import AdminStats, OrgSummary
+from src.api.schemas.organization import AdminStats, OrgAuditLog, OrgSummary, OrgUsage
 
 log = logging.getLogger("cogtrix.api.admin")
 
@@ -193,3 +194,101 @@ async def get_stats(
         mcp_server_count=mcp_server_count,
     )
     return APIResponse(data=stats)
+
+
+# ---------------------------------------------------------------------------
+# Org-level usage
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/orgs/{org_id}/usage",
+    summary="Organization usage metrics",
+    description=(
+        "Return aggregated usage metrics for a single organization. "
+        "Optionally filter by date range (from, to). Admin only."
+    ),
+    response_model=APIResponse[OrgUsage],
+    responses={
+        200: {"description": "Usage metrics returned."},
+        401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
+    },
+)
+async def get_org_usage(
+    org_id: str,
+    from_date: str | None = Query(default=None, alias="from"),
+    to_date: str | None = Query(default=None, alias="to"),
+    current_user: TokenData = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> APIResponse[OrgUsage]:
+    """Return aggregated usage metrics for an organization. Admin only.
+
+    Query parameters:
+        from — start date (ISO 8601, e.g. 2026-01-01).
+        to   — end date (ISO 8601, inclusive).
+
+    Auth: admin bearer token required.
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
+    """
+    from datetime import datetime as _dt
+
+    from_dt = None
+    to_dt = None
+    if from_date:
+        from_dt = _dt.fromisoformat(from_date)
+    if to_date:
+        to_dt = _dt.fromisoformat(to_date)
+
+    repo = UsageRepository(db)
+    totals = await repo.aggregate_by_org(org_id, from_date=from_dt, to_date=to_dt)
+
+    usage = OrgUsage(
+        org_id=org_id,
+        from_date=from_date,
+        to_date=to_date,
+        total_api_calls=totals.get("api_call", 0),
+        total_sessions=totals.get("session_created", 0),
+        total_users_provisioned=totals.get("user_provisioned", 0),
+        total_storage_kb=totals.get("storage_write_kb", 0),
+        total_workspaces=totals.get("workspace_created", 0),
+    )
+    return APIResponse(data=usage)
+
+
+# ---------------------------------------------------------------------------
+# Org-level audit log
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/orgs/{org_id}/audit",
+    summary="Organization audit log",
+    description=(
+        "Return audit log entries for a single organization. "
+        "Stub — audit is file-based NDJSON, DB endpoint not yet implemented. Admin only."
+    ),
+    response_model=APIResponse[OrgAuditLog],
+    responses={
+        200: {"description": "Audit log returned (stub)."},
+        401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
+    },
+)
+async def get_org_audit(
+    org_id: str,
+    current_user: TokenData = Depends(require_admin),
+) -> APIResponse[OrgAuditLog]:
+    """Return audit log entries for an organization. Admin only.
+
+    # TODO(phase-2.6.4): wire to audit.py reader when DB audit table is added.
+
+    Auth: admin bearer token required.
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
+    """
+    return APIResponse(
+        data=OrgAuditLog(
+            entries=[],
+            note="audit log backed by file; DB endpoint not yet implemented",
+        )
+    )
