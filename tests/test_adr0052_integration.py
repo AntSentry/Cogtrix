@@ -11,10 +11,16 @@ Covers:
 from __future__ import annotations
 
 import inspect
+from unittest.mock import MagicMock
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
 
 from src.agent.core import build_system_prompt
+from src.orchestration.graph import build_agent_graph
 from src.orchestration.reflection_delegate import (
     ACCOUNTABILITY_PROMPT,
+    UNCERTAINTY_NOTE_PREFIX,
     extract_decision_justification,
 )
 from src.orchestration.run_config import AgentRunConfig
@@ -93,6 +99,11 @@ class TestConfigYamlParsing:
     def test_yaml_min_confidence_threshold(self):
         cfg = self._load({"decision_accountability": {"min_confidence_threshold": 8.5}})
         assert cfg.decision_accountability_min_confidence == 8.5
+
+    @pytest.mark.parametrize("threshold", [0.0, 0.5, 1.0])
+    def test_yaml_min_confidence_threshold_accepts_boundary_values(self, threshold):
+        cfg = self._load({"decision_accountability": {"min_confidence_threshold": threshold}})
+        assert cfg.decision_accountability_min_confidence == threshold
 
     def test_yaml_report_uncertainty_false(self):
         cfg = self._load({"decision_accountability": {"report_uncertainty": False}})
@@ -179,6 +190,74 @@ class TestUncertaintyNoteFormat:
         result = extract_decision_justification(good_response)
         assert result is not None
         assert result["should_proceed"] is True
+
+
+# ── Graph wiring ─────────────────────────────────────────────────────────────
+
+
+class TestDecisionAccountabilityGraphIntegration:
+    @staticmethod
+    def _make_low_confidence_response(confidence: float = 0.5) -> AIMessage:
+        return AIMessage(
+            content=(
+                "---PLAN---\n"
+                "Do the thing.\n"
+                "---ASSUMPTIONS---\n"
+                "- A1\n"
+                "---EVIDENCE---\n"
+                "- E1\n"
+                "---CONFIDENCE---\n"
+                f"{confidence}\n"
+                "---END---\n"
+                "---COUNTER-PLAN---\n"
+                "Alternative.\n"
+                "---FLAWS---\n"
+                "- No critical flaws identified\n"
+                "---END---"
+            ),
+            id="da-low-confidence",
+        )
+
+    @pytest.mark.parametrize("threshold", [0.0, 0.5, 1.0])
+    def test_uncertainty_note_appended_when_enabled(self, threshold):
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = mock_llm
+        mock_llm.invoke.return_value = self._make_low_confidence_response()
+
+        cfg = AgentRunConfig(
+            llm=mock_llm,
+            decision_accountability_enabled=True,
+            decision_accountability_report_uncertainty=True,
+            decision_accountability_min_confidence=threshold,
+        )
+        graph = build_agent_graph(config=cfg)
+
+        result = graph.invoke({"messages": [HumanMessage(content="evaluate the plan")]})
+        last = result["messages"][-1]
+
+        assert UNCERTAINTY_NOTE_PREFIX in getattr(last, "content", "")
+        assert f"threshold {threshold:.1f}." in getattr(last, "content", "")
+        assert "Proceeding with caution." in getattr(last, "content", "")
+
+    def test_uncertainty_note_suppressed_when_disabled(self):
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = mock_llm
+        response = self._make_low_confidence_response()
+        mock_llm.invoke.return_value = response
+
+        cfg = AgentRunConfig(
+            llm=mock_llm,
+            decision_accountability_enabled=False,
+            decision_accountability_report_uncertainty=True,
+            decision_accountability_min_confidence=7.0,
+        )
+        graph = build_agent_graph(config=cfg)
+
+        result = graph.invoke({"messages": [HumanMessage(content="evaluate the plan")]})
+        last = result["messages"][-1]
+
+        assert UNCERTAINTY_NOTE_PREFIX not in getattr(last, "content", "")
+        assert getattr(last, "content", "") == response.content
 
 
 # ── graph.py structural wiring ────────────────────────────────────────────────
