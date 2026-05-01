@@ -130,6 +130,11 @@ class UserRepository:
         result = await self._db.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def count_all(self) -> int:
+        """Return the total number of registered users."""
+        result = await self._db.execute(select(func.count()).select_from(User))
+        return result.scalar_one()
+
     async def delete(self, user_id: str) -> bool:
         """Delete the user with the given UUID; return True if a row was deleted."""
         stmt = delete(User).where(User.id == user_id)

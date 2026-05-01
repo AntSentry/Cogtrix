@@ -139,3 +139,12 @@ class OrgSummary(BaseModel):
     created_at: datetime = Field(..., description="UTC timestamp of creation.")
 
     _ensure_created_utc = field_validator("created_at", mode="before")(ensure_utc)
+
+
+class AdminStats(BaseModel):
+    """Global system statistics for admin dashboards."""
+
+    total_orgs: int = Field(..., description="Total number of organizations.")
+    active_sessions: int = Field(..., description="Number of non-archived sessions.")
+    total_users: int = Field(..., description="Total number of registered users.")
+    mcp_server_count: int = Field(..., description="Number of configured MCP servers.")
