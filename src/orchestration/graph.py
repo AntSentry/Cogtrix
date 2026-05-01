@@ -2161,9 +2161,17 @@ def build_agent_graph(
         if tool_obj is not None:
             tool_name = getattr(tool_obj, "name", tool_name) or tool_name
         try:
-            return tool_name + ":" + _json.dumps(call.get("args", {}))
+            args_json = _json.dumps(call.get("args", {}), sort_keys=True)
         except (TypeError, ValueError):
-            return None
+            _graph_log.warning(
+                "duplicate detection serialization failed for tool %s; using repr fallback",
+                tool_name,
+            )
+            try:
+                args_json = _json.dumps(call.get("args", {}), sort_keys=True, default=repr)
+            except (TypeError, ValueError):
+                args_json = repr(call.get("args", {}))
+        return tool_name + ":" + args_json
 
     def _identical_error_signature(call: dict) -> str | None:
         """Return a stable signature for repeated identical-error detection.
