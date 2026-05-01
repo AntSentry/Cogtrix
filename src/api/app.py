@@ -16,6 +16,8 @@ Environment variables:
     COGTRIX_CORS_ORIGINS     — comma-separated allowed origins (overrides defaults)
     COGTRIX_API_HOST         — bind host (default 0.0.0.0)
     COGTRIX_API_PORT         — bind port (default 8000)
+    OTEL_SERVICE_NAME        — optional; OpenTelemetry service name (default cogtrix)
+    OTEL_EXPORTER_OTLP_ENDPOINT — optional; OTLP gRPC collector endpoint
 
 All environment variables are read via src.config to participate in the
 hierarchical configuration system.  Never read os.environ directly in this file.
@@ -33,6 +35,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -69,6 +72,7 @@ from src.api.routes import (
     workspaces,
 )
 from src.api.schemas.common import APIError, APIResponse
+from src.api.telemetry import setup_telemetry
 
 log = logging.getLogger("cogtrix.api")
 
@@ -584,6 +588,20 @@ def create_app() -> FastAPI:
     app.add_exception_handler(HTTPException, _http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, _generic_exception_handler)  # type: ignore[arg-type]
+
+    # OpenTelemetry is opt-in via the OTLP endpoint env var to keep dev startup no-op.
+    otel_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+    otel_service_name = os.environ.get("OTEL_SERVICE_NAME", "cogtrix")
+    if setup_telemetry(otel_service_name, otel_endpoint):
+        try:
+            FastAPIInstrumentor().instrument_app(app)
+            log.info(
+                "OpenTelemetry tracing enabled (service=%s, endpoint=%s)",
+                otel_service_name,
+                otel_endpoint,
+            )
+        except Exception as exc:
+            log.warning("Could not instrument FastAPI for OpenTelemetry: %s", exc)
 
     # REST routers — all prefixed /api/v1
     api_prefix = "/api/v1"
