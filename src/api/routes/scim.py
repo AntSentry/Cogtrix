@@ -48,6 +48,17 @@ from src.api.scim.schemas import (
 
 log = logging.getLogger("cogtrix.api.scim")
 
+# ---------------------------------------------------------------------------
+# PATCH helpers
+# ---------------------------------------------------------------------------
+
+_VALID_PATCH_PATHS = {"username", "emails", "active", ""}
+
+
+class _SCIMPatchPathError(ValueError):
+    """Raised when a SCIM PATCH operation references an unsupported path."""
+
+
 router = APIRouter(prefix="/scim/v2", tags=["SCIM 2.0"])
 
 _SCIM_CONTENT_TYPE = "application/scim+json"
@@ -362,6 +373,8 @@ async def scim_patch_user(
         target_email = user.email
         for op in body.Operations:
             target_username, target_email = _compute_patch_target(target_username, target_email, op)
+    except _SCIMPatchPathError as exc:
+        return _scim_error(400, str(exc), scim_type="invalidPath")
     except ValueError as exc:
         return _scim_error(400, str(exc), scim_type="invalidValue")
 
@@ -384,6 +397,8 @@ async def scim_patch_user(
     try:
         for op in body.Operations:
             _apply_patch_op(user, op)
+    except _SCIMPatchPathError as exc:
+        return _scim_error(400, str(exc), scim_type="invalidPath")
     except ValueError as exc:
         return _scim_error(400, str(exc), scim_type="invalidValue")
 
@@ -406,22 +421,47 @@ def _compute_patch_target(username: str, email: str, op: Any) -> tuple[str, str]
     path = (op.path or "").lower()
     value = op.value
 
+    # Validate path regardless of op type (RFC 7644 compliance).
+    if path not in _VALID_PATCH_PATHS:
+        raise _SCIMPatchPathError(f"Invalid PATCH path: {op.path!r}")
+
+    # For empty path, validate that the value dict only contains allowed keys.
+    if not path and isinstance(value, dict):
+        for key in value:
+            if key.lower() not in _VALID_PATCH_PATHS:
+                raise _SCIMPatchPathError(f"Invalid PATCH path: {key!r}")
+
     if op.op not in ("add", "replace"):
         return username, email
 
     if path in ("username",) or (not path and isinstance(value, dict) and "userName" in value):
-        new_name = value if isinstance(value, str) else value.get("userName", username)
-        return new_name, email
+        if isinstance(value, str):
+            return value, email
+        elif isinstance(value, dict):
+            new_name = value.get("userName", username)
+            if not isinstance(new_name, str):
+                raise ValueError("Invalid SCIM userName value.")
+            return new_name, email
+        else:
+            raise ValueError("Invalid SCIM userName value.")
     elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
-        emails = value if isinstance(value, list) else value.get("emails", [])
+        if isinstance(value, list):
+            emails = value
+        elif isinstance(value, dict):
+            emails = value.get("emails", [])
+        else:
+            raise ValueError("Invalid SCIM emails value.")
+        if not isinstance(emails, list):
+            raise ValueError("Invalid SCIM emails value.")
         if emails:
             new_email = _normalize_scim_email_value(
                 emails[0].get("value", email) if isinstance(emails[0], dict) else emails[0]
             )
             return username, new_email
     elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
-        # active does not affect username/email
-        pass
+        active_value = value if path == "active" else value.get("active")
+        if _parse_scim_bool(active_value) is None:
+            raise ValueError("Invalid SCIM active value.")
 
     return username, email
 
@@ -431,12 +471,36 @@ def _apply_patch_op(user: User, op: Any) -> None:
     path = (op.path or "").lower()
     value = op.value
 
+    # Validate path regardless of op type (RFC 7644 compliance).
+    if path not in _VALID_PATCH_PATHS:
+        raise _SCIMPatchPathError(f"Invalid PATCH path: {op.path!r}")
+
+    # For empty path, validate that the value dict only contains allowed keys.
+    if not path and isinstance(value, dict):
+        for key in value:
+            if key.lower() not in _VALID_PATCH_PATHS:
+                raise _SCIMPatchPathError(f"Invalid PATCH path: {key!r}")
+
     if op.op in ("add", "replace"):
         if path in ("username",) or (not path and isinstance(value, dict) and "userName" in value):
-            new_name = value if isinstance(value, str) else value.get("userName", user.username)
-            user.username = new_name
+            if isinstance(value, str):
+                user.username = value
+            elif isinstance(value, dict):
+                new_name = value.get("userName", user.username)
+                if not isinstance(new_name, str):
+                    raise ValueError("Invalid SCIM userName value.")
+                user.username = new_name
+            else:
+                raise ValueError("Invalid SCIM userName value.")
         elif path == "emails" or (not path and isinstance(value, dict) and "emails" in value):
-            emails = value if isinstance(value, list) else value.get("emails", [])
+            if isinstance(value, list):
+                emails = value
+            elif isinstance(value, dict):
+                emails = value.get("emails", [])
+            else:
+                raise ValueError("Invalid SCIM emails value.")
+            if not isinstance(emails, list):
+                raise ValueError("Invalid SCIM emails value.")
             if emails:
                 user.email = _normalize_scim_email_value(
                     emails[0].get("value", user.email) if isinstance(emails[0], dict) else emails[0]
@@ -444,8 +508,9 @@ def _apply_patch_op(user: User, op: Any) -> None:
         elif path == "active" or (not path and isinstance(value, dict) and "active" in value):
             active_value = value if path == "active" else value.get("active")
             parsed = _parse_scim_bool(active_value)
-            if parsed is not None:
-                user.is_active = parsed
+            if parsed is None:
+                raise ValueError("Invalid SCIM active value.")
+            user.is_active = parsed
     # "remove" ops are no-ops for the fields we support
 
 
