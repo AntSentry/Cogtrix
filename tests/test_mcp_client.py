@@ -1594,3 +1594,58 @@ class TestMCPStartupRetry:
         manager.close_all()
         assert "mytool" in tools
         assert len(attempts) == 2
+
+
+class TestMCPReconnectRace:
+    """Regression tests for #427 — concurrent reconnect paths must not race on _connections."""
+
+    def test_sync_reconnect_uses_async_lock(self) -> None:
+        """_reconnect_server (sync) must route through _reconnect_server_async to share the lock."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="srv", command="cmd")
+        calls: list[str] = []
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            self_conn._tools = []
+
+        async def tracking_reconnect_async(server_name: str) -> None:
+            calls.append(server_name)
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                manager.connect_all([cfg])
+
+        # Patch the bound method on the instance so self is already bound
+        import types
+
+        manager._reconnect_server_async = types.MethodType(  # type: ignore[method-assign]
+            lambda _self, name: tracking_reconnect_async(name), manager
+        )
+        manager._reconnect_server("srv")
+
+        manager.close_all()
+        assert calls == ["srv"], "_reconnect_server must delegate to _reconnect_server_async"
+
+    def test_per_server_lock_created_lazily(self) -> None:
+        """_reconnect_locks must be populated lazily per server during reconnect."""
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="srv", command="cmd")
+        assert "srv" not in manager._reconnect_locks
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            self_conn._tools = []
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                manager.connect_all([cfg])
+                manager._ensure_loop()
+                # Trigger async reconnect to create the lock
+                import asyncio
+
+                future = asyncio.run_coroutine_threadsafe(
+                    manager._reconnect_server_async("srv"), manager._loop  # type: ignore[arg-type]
+                )
+                future.result(timeout=10)
+
+        manager.close_all()
+        assert "srv" in manager._reconnect_locks, "Lock must exist after first reconnect"
