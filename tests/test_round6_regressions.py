@@ -145,8 +145,10 @@ class TestDeepThinkSemaphoreLeak:
 
         initial = _deep_think_sem._value  # type: ignore[attr-defined]
 
+        _hang_event = threading.Event()
+
         def _hang(*args, **kwargs):
-            time.sleep(30)  # hang longer than timeout
+            _hang_event.wait()  # block indefinitely until timeout cancels us
             return MagicMock(content="late")
 
         mock_llm = MagicMock()
@@ -158,6 +160,7 @@ class TestDeepThinkSemaphoreLeak:
         # Give the pool a moment to clean up
         time.sleep(0.5)
         assert _deep_think_sem._value == initial  # type: ignore[attr-defined]
+        _hang_event.set()  # release any still-blocked workers
 
     def test_call_llm_single_releases_semaphore_on_timeout(self):
         """Single-call path releases semaphore on timeout."""
@@ -165,8 +168,10 @@ class TestDeepThinkSemaphoreLeak:
 
         initial = _deep_think_sem._value  # type: ignore[attr-defined]
 
+        _hang_event = threading.Event()
+
         def _hang(*args, **kwargs):
-            time.sleep(30)
+            _hang_event.wait()  # block indefinitely until timeout cancels us
             return MagicMock(content="late")
 
         mock_llm = MagicMock()
@@ -176,6 +181,7 @@ class TestDeepThinkSemaphoreLeak:
 
         assert _deep_think_sem._value == initial  # type: ignore[attr-defined]
         assert "Timeout" in result
+        _hang_event.set()  # release any still-blocked worker
 
     def test_semaphore_not_over_released(self):
         """Semaphore value must not exceed initial capacity after calls."""

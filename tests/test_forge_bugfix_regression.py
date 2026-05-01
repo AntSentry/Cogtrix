@@ -28,7 +28,6 @@ import ast
 import asyncio
 import inspect
 import threading
-import time
 
 import pytest
 
@@ -234,16 +233,22 @@ class TestApiConfirmationUICancel:
         await asyncio.sleep(0.05)
         await queue.get()  # consume the queued request
 
+        proceed = threading.Event()
+
         def _cancel_after_brief_delay() -> None:
-            time.sleep(0.05)
+            proceed.wait(timeout=5.0)
             ui.cancel()
 
         t = threading.Thread(target=_cancel_after_brief_delay, daemon=True)
         t.start()
 
+        # Give the background thread a moment to reach the wait, then signal it.
+        await asyncio.sleep(0.01)
+        proceed.set()
+
         choice = await asyncio.to_thread(ui.read_choice)
         assert choice == "n", "cancel() should default to deny ('n')"
-        t.join()
+        t.join(timeout=5.0)
 
     @pytest.mark.asyncio
     async def test_cancel_sets_flag_and_event(self) -> None:
@@ -304,19 +309,25 @@ class TestApiConfirmationUIRenderPromptReset:
         item = await queue.get()
         conf_id = item["payload"]["confirmation_id"]
 
+        proceed = threading.Event()
+
         def _resolve() -> None:
-            time.sleep(0.02)
+            proceed.wait(timeout=5.0)
             ui.resolve(conf_id, "allow")
 
         t = threading.Thread(target=_resolve, daemon=True)
         t.start()
+
+        # Let the background thread reach the wait, then signal it.
+        await asyncio.sleep(0.01)
+        proceed.set()
 
         choice = await asyncio.to_thread(ui.read_choice)
         assert choice == "y", (
             "render_prompt must reset _cancel_requested so the next confirmation "
             "waits for resolution instead of defaulting to 'n'"
         )
-        t.join()
+        t.join(timeout=5.0)
 
     @pytest.mark.asyncio
     async def test_render_prompt_resets_cancel_requested_flag_directly(self) -> None:
@@ -362,18 +373,23 @@ class TestApiConfirmationUIDisplacement:
         await queue.get()
 
         choice_holder: list[str] = []
+        entered = threading.Event()
+        orig_read_choice = ui.read_choice
 
         def _read_first() -> None:
-            choice_holder.append(ui.read_choice())
+            entered.set()
+            choice_holder.append(orig_read_choice())
 
+        ui.read_choice = _read_first
         reader = threading.Thread(target=_read_first, daemon=True)
         reader.start()
 
-        await asyncio.sleep(0.1)
+        entered.wait(timeout=2.0)
         ui.render_prompt("write_file", {"content": "x"}, frozenset(), 300)
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.05)
 
         reader.join(timeout=3.0)
+        ui.read_choice = orig_read_choice
         assert not reader.is_alive(), "read_choice hung after displacement"
         assert choice_holder == ["n"], "Displaced read_choice must return 'n'"
 
@@ -393,16 +409,21 @@ class TestApiConfirmationUIDisplacement:
         item2 = await queue.get()
         conf_id2 = item2["payload"]["confirmation_id"]
 
+        proceed = threading.Event()
+
         def _resolve() -> None:
-            time.sleep(0.02)
+            proceed.wait(timeout=5.0)
             ui.resolve(conf_id2, "allow_all")
 
         t = threading.Thread(target=_resolve, daemon=True)
         t.start()
 
+        await asyncio.sleep(0.01)
+        proceed.set()
+
         choice = await asyncio.to_thread(ui.read_choice)
         assert choice == "a"
-        t.join()
+        t.join(timeout=5.0)
 
 
 # ---------------------------------------------------------------------------
@@ -425,15 +446,21 @@ class TestApiConfirmationUIUnknownAction:
         item = await queue.get()
         conf_id = item["payload"]["confirmation_id"]
 
+        proceed = threading.Event()
+
         def _resolve() -> None:
+            proceed.wait(timeout=5.0)
             ui.resolve(conf_id, "totally_unknown_action")
 
         t = threading.Thread(target=_resolve, daemon=True)
         t.start()
 
+        await asyncio.sleep(0.01)
+        proceed.set()
+
         choice = await asyncio.to_thread(ui.read_choice)
         assert choice == "n", "_ACTION_MAP.get(unknown, 'n') must default to 'n'"
-        t.join()
+        t.join(timeout=5.0)
 
     def test_action_map_covers_all_six_actions(self) -> None:
         """_ACTION_MAP covers the six documented WebSocket actions."""

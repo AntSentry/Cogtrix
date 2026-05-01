@@ -22,6 +22,7 @@ from collections import OrderedDict
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 
@@ -534,6 +535,23 @@ class TestBuildAgentGraph:
 
 class TestRunAgent:
     """Tests for run_agent()."""
+
+    @pytest.fixture(autouse=True)
+    def _drain_compression_jobs(self):
+        """Drain pending background compression jobs after each test.
+
+        Prevents state leaks if a test fails mid-execution before its own
+        drain loop completes.
+        """
+        yield
+        from src.orchestration import runner as runner_mod
+
+        for _ in range(100):
+            runner_mod._drain_background_compression_jobs()
+            with runner_mod._cache_lock:
+                if not runner_mod._pending_background_compression_jobs:
+                    break
+            time.sleep(0.01)
 
     def _base_config(self, mock_llm: MagicMock) -> AgentRunConfig:
         return AgentRunConfig(

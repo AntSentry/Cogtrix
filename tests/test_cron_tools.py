@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import tempfile
 import threading
 import time
 
@@ -504,13 +503,21 @@ class TestCronScheduler:
 
 
 class TestCronToolFunctions:
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def _cron_tool_data_dir(self, tmp_path: pathlib.Path):
+        """Provide an isolated data directory for each tool-function test.
+
+        Uses a class-level autouse fixture so it runs *after* the module-level
+        ``reset_cron_module`` fixture saves state and *before* that fixture
+        restores it, preventing stale state from leaking between test classes.
+        """
         import src.tools.cron_tools as _mod
 
-        _mod._scheduler = None
-        _mod._llm_factory = None
-        self._tmp = tempfile.mkdtemp()
-        _mod._data_dir = pathlib.Path(self._tmp)
+        self._tmp = tmp_path / "cron"
+        self._tmp.mkdir()
+        _mod._data_dir = self._tmp
+        yield
+        # Module-level reset_cron_module fixture handles state restoration.
 
     def test_cron_add_returns_id_and_next_run(self):
         from src.tools.cron_tools import cron_add

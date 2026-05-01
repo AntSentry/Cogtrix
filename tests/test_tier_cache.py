@@ -1123,8 +1123,12 @@ class TestScheduleTierRollForward:
         mm._messages = []
 
         mm.schedule_tier_roll_forward(max_context_tokens=128_000, llm=None)
-        # Brief sleep to allow any accidental background work to run
-        time.sleep(0.05)
+        # Brief poll to allow any accidental background work to run
+        for _ in range(10):
+            with mm._hybrid_lock:
+                if mm._tier_cache is not None:
+                    break
+            time.sleep(0.01)
 
         with mm._hybrid_lock:
             assert mm._tier_cache is None
@@ -1136,8 +1140,12 @@ class TestScheduleTierRollForward:
         mm._messages = [_make_human("hello"), _make_ai_final("world")]
 
         mm.schedule_tier_roll_forward(max_context_tokens=128_000, llm=None)
-        # Brief wait for the background job
-        time.sleep(0.2)
+        # Brief poll for the background job
+        for _ in range(20):
+            with mm._hybrid_lock:
+                if mm._tier_cache_ready:
+                    break
+            time.sleep(0.01)
 
         with mm._hybrid_lock:
             # has_value=False → _tier_cache_ready stays False
@@ -1251,6 +1259,19 @@ class TestScheduleTierRollForward:
 class TestPhase4PostTurnCompressionGate:
     """Verify that the post-turn compression pass is skipped when TCC is on and
     queued in the background when TCC is off."""
+
+    @pytest.fixture(autouse=True)
+    def _drain_compression_jobs(self):
+        """Drain pending background compression jobs after each test."""
+        yield
+        from src.orchestration import runner as runner_mod
+
+        for _ in range(100):
+            runner_mod._drain_background_compression_jobs()
+            with runner_mod._cache_lock:
+                if not runner_mod._pending_background_compression_jobs:
+                    break
+            time.sleep(0.01)
 
     def test_tier_cache_enabled_field_defaults_to_true(self):
         from src.orchestration.run_config import AgentRunConfig

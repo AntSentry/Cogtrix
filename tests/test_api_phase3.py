@@ -16,7 +16,6 @@ import asyncio
 import json
 import os
 import threading
-import time
 import uuid
 from collections.abc import AsyncGenerator
 from unittest.mock import AsyncMock, patch
@@ -211,16 +210,21 @@ class TestApiConfirmationUI:
         conf_id = item["payload"]["confirmation_id"]
 
         # Resolve in a thread to simulate concurrent WS handler.
+        proceed = threading.Event()
+
         def _resolve() -> None:
-            time.sleep(0.01)
+            proceed.wait(timeout=5.0)
             ui.resolve(conf_id, "allow")
 
         t = threading.Thread(target=_resolve, daemon=True)
         t.start()
 
+        await asyncio.sleep(0.01)
+        proceed.set()
+
         choice = await asyncio.to_thread(ui.read_choice)
         assert choice == "y"
-        t.join()
+        t.join(timeout=5.0)
 
     @pytest.mark.asyncio
     async def test_resolve_deny_returns_n(self) -> None:
@@ -234,15 +238,21 @@ class TestApiConfirmationUI:
         item = await queue.get()
         conf_id = item["payload"]["confirmation_id"]
 
+        proceed = threading.Event()
+
         def _resolve() -> None:
-            time.sleep(0.01)
+            proceed.wait(timeout=5.0)
             ui.resolve(conf_id, "deny")
 
         t = threading.Thread(target=_resolve, daemon=True)
         t.start()
+
+        await asyncio.sleep(0.01)
+        proceed.set()
+
         choice = await asyncio.to_thread(ui.read_choice)
         assert choice == "n"
-        t.join()
+        t.join(timeout=5.0)
 
     @pytest.mark.asyncio
     async def test_wrong_confirmation_id_not_resolved(self) -> None:
@@ -279,16 +289,24 @@ class TestApiConfirmationUI:
             item = await queue.get()
             conf_id = item["payload"]["confirmation_id"]
 
+            started = threading.Event()
+
             def _resolve(
-                cid: str = conf_id, act: str = ws_action, ui_ref: ApiConfirmationUI = _ui
+                cid: str = conf_id,
+                act: str = ws_action,
+                ui_ref: ApiConfirmationUI = _ui,
+                _started: threading.Event = started,
             ) -> None:
+                _started.set()
                 ui_ref.resolve(cid, act)
 
             t = threading.Thread(target=_resolve, daemon=True)
             t.start()
+            started.wait(timeout=2.0)
+
             choice = await asyncio.to_thread(_ui.read_choice)
             assert choice == expected_cli, f"Expected {expected_cli} for {ws_action}"
-            t.join()
+            t.join(timeout=5.0)
 
 
 # ---------------------------------------------------------------------------

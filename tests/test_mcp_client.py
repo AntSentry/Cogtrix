@@ -96,8 +96,8 @@ class TestMCPServerConfig:
         with patch("src.mcp_client.sse_client", side_effect=_fake_sse):
             try:
                 asyncio.run(conn.connect())
-            except Exception:
-                pass
+            except ConnectionError as exc:
+                assert "test sentinel" in str(exc), f"Unexpected ConnectionError: {exc}"
 
         assert (
             "sse_read_timeout" in captured_kwargs
