@@ -389,6 +389,8 @@ def _should_reset_summary_for_topic_switch(messages: list[Any]) -> bool:
     # zero overlap and at least 2 meaningful tokens — to reduce false positives
     # on short continuations like "okay proceed".
     return overlap == 0 and len(current_tokens) >= 2
+
+
 def _infer_llm_provider_name(llm: Any) -> str:
     """Infer a stable provider label for telemetry."""
     for attr in ("provider", "provider_name", "_provider_name"):
@@ -2256,7 +2258,9 @@ def build_agent_graph(
                 # Wire llm_tokens_total metric
                 _total_tokens = _resp_um.get("total_tokens", 0)
                 if not _total_tokens:
-                    _total_tokens = _resp_um.get("input_tokens", 0) + _resp_um.get("output_tokens", 0)
+                    _total_tokens = _resp_um.get("input_tokens", 0) + _resp_um.get(
+                        "output_tokens", 0
+                    )
                 if isinstance(_total_tokens, int) and _total_tokens > 0:
                     _provider, _model = _extract_llm_labels(llm)
                     from src.api.routes.metrics import LLM_TOKENS_TOTAL
