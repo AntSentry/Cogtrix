@@ -228,6 +228,9 @@ class Config:
     # External services — flat dict of {service_name: {config...}}
     services: dict[str, dict[str, Any]] = field(default_factory=dict)
 
+    # Cron jobs defined in config — list of {name, schedule, prompt, context}
+    cron: list[dict[str, Any]] = field(default_factory=list)
+
     # Memory settings
     memory_mode: str = "conversation"
     memory_config: dict[str, Any] | None = field(default=None)
@@ -545,6 +548,8 @@ class Config:
                 for k, v in self.services.items()
             ]
             lines.append(f"  services: {', '.join(svc_names)}")
+        if self.cron:
+            lines.append(f"  cron: {len(self.cron)} job(s)")
 
         log.debug("\n".join(lines))
 
@@ -1014,6 +1019,44 @@ def _apply_config_file(config: Config, path: Path) -> None:
         if key in data and isinstance(data[key], dict):
             if key not in config.services:
                 config.services[key] = data[key]
+
+    # ── Cron jobs ───────────────────────────────────────────────────
+    if "cron" in data:
+        cron_data = data["cron"]
+        if isinstance(cron_data, list):
+            parsed_cron: list[dict[str, Any]] = []
+            for idx, item in enumerate(cron_data):
+                if not isinstance(item, dict):
+                    _log.warning(
+                        "Skipping cron[%d]: expected mapping, got %s", idx, type(item).__name__
+                    )
+                    continue
+                schedule = item.get("schedule")
+                prompt = item.get("prompt")
+                if not isinstance(schedule, str) or not schedule.strip():
+                    _log.warning("Skipping cron[%d]: missing or invalid schedule", idx)
+                    continue
+                if not isinstance(prompt, str) or not prompt.strip():
+                    _log.warning("Skipping cron[%d]: missing or invalid prompt", idx)
+                    continue
+                context = str(item.get("context", "fresh")).strip().lower()
+                if context not in {"fresh", "inherit"}:
+                    _log.warning(
+                        "cron[%d].context must be 'fresh' or 'inherit'; using 'fresh'",
+                        idx,
+                    )
+                    context = "fresh"
+                parsed_cron.append(
+                    {
+                        "name": str(item.get("name", "")),
+                        "schedule": schedule,
+                        "prompt": prompt,
+                        "context": context,
+                    }
+                )
+            config.cron = parsed_cron
+        else:
+            _log.warning("cron must be a list of mappings, ignoring")
 
     # ── Memory settings ───────────────────────────────────────────
     if "memory" in data and isinstance(data["memory"], dict):

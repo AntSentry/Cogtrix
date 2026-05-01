@@ -1187,6 +1187,7 @@ Schedule a recurring prompt to run on a cron expression. The prompt is sent to t
 | `schedule` | string | Yes | 5-field cron expression (e.g. `"*/15 * * * *"` for every 15 min, `"0 9 * * 1-5"` for weekdays at 09:00) |
 | `prompt` | string | Yes | Prompt to send to the LLM at each scheduled time |
 | `name` | string | No | Human-readable label used when listing or removing the job |
+| `context` | string | No | Execution mode: `"fresh"` (default) runs isolated, `"inherit"` reuses the current session history and tools when the host process provides a runner |
 
 **Returns:** Job summary including the assigned 8-character ID, schedule, and next run time.
 
@@ -1198,7 +1199,7 @@ List all scheduled cron jobs.
 
 **Parameters:** None
 
-**Returns:** Table of job ID, name, schedule expression, run count, last run, and next run time.
+**Returns:** Table of job ID, name, schedule expression, context, run count, last run, and next run time.
 
 ---
 

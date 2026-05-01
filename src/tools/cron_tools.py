@@ -6,12 +6,13 @@ Tools:
     cron_remove — remove a scheduled cron job by ID
 
 When a job fires, the registered LLM factory is called and the prompt is
-sent directly to the LLM.  Output is written to the cron logger with a
-[CRON] prefix so it is captured in the log file without polluting the
-interactive console.
+sent directly to the LLM.  Jobs can also opt into inherited session context
+when the host process provides a runner callback.  Output is written to the
+cron logger with a [CRON] prefix so it is captured in the log file without
+polluting the interactive console.
 
 Configuration:
-    Call configure_cron(data_dir, llm_factory) once at startup.
+    Call configure_cron(data_dir, llm_factory, job_runner) once at startup.
     llm_factory is a zero-argument callable that returns a ChatModel;
     it is called fresh each time a job fires so it always reflects the
     current provider / model settings.
@@ -59,6 +60,7 @@ except ImportError:  # pragma: no cover
 
 _scheduler: CronScheduler | None = None
 _llm_factory: Callable[[], Any] | None = None  # () -> BaseChatModel
+_job_runner: Callable[[CronJob], str] | None = None
 _data_dir: pathlib.Path = pathlib.Path("data/cron")
 
 _CHECK_INTERVAL = 10  # seconds between scheduler tick
@@ -70,6 +72,8 @@ _CHECK_INTERVAL = 10  # seconds between scheduler tick
 def configure_cron(
     data_dir: str | pathlib.Path | None = None,
     llm_factory: Callable[[], Any] | None = None,
+    job_runner: Callable[[CronJob], str] | None = None,
+    initial_jobs: list[dict[str, Any]] | None = None,
 ) -> None:
     """Configure and start the cron scheduler.
 
@@ -77,17 +81,33 @@ def configure_cron(
         data_dir:    Directory for job persistence (default: ``data/cron``).
         llm_factory: Zero-argument callable returning a LangChain ``BaseChatModel``.
                      Called fresh each time a job fires.
+        job_runner: Optional callable used for ``context: inherit`` jobs.
+        initial_jobs: Optional list of serialized cron job definitions to seed
+            after the scheduler is started.
     """
-    global _scheduler, _llm_factory, _data_dir
+    global _scheduler, _llm_factory, _job_runner, _data_dir
     if data_dir is not None:
         _data_dir = pathlib.Path(data_dir)
     if llm_factory is not None:
         _llm_factory = llm_factory
+    if job_runner is not None:
+        _job_runner = job_runner
     if _scheduler is None:
         _scheduler = CronScheduler(_data_dir)
         _scheduler.start()
     elif llm_factory is not None:
         pass  # scheduler already running; new factory will be used on next fire
+    if initial_jobs:
+        for job_cfg in initial_jobs:
+            try:
+                _scheduler.add(
+                    schedule=str(job_cfg["schedule"]),
+                    prompt=str(job_cfg["prompt"]),
+                    name=str(job_cfg.get("name", "")),
+                    context=str(job_cfg.get("context", "fresh")),
+                )
+            except Exception as exc:  # pragma: no cover - startup warning path
+                log.warning("Skipping configured cron job %r: %s", job_cfg, exc)
 
 
 def _get_scheduler() -> CronScheduler:
@@ -109,6 +129,7 @@ class CronJob:
         "name",
         "schedule",
         "prompt",
+        "context",
         "created_at",
         "last_run",
         "next_run",
@@ -122,6 +143,7 @@ class CronJob:
         schedule: str,
         prompt: str,
         created_at: float,
+        context: str = "fresh",
         last_run: float | None = None,
         next_run: float | None = None,
         run_count: int = 0,
@@ -130,6 +152,7 @@ class CronJob:
         self.name = name
         self.schedule = schedule
         self.prompt = prompt
+        self.context = context
         self.created_at = created_at
         self.last_run = last_run
         self.next_run = next_run
@@ -146,6 +169,7 @@ class CronJob:
             "name": self.name,
             "schedule": self.schedule,
             "prompt": self.prompt,
+            "context": self.context,
             "created_at": self.created_at,
             "last_run": self.last_run,
             "next_run": self.next_run,
@@ -159,6 +183,7 @@ class CronJob:
             name=str(d.get("name", "")),
             schedule=str(d["schedule"]),
             prompt=str(d["prompt"]),
+            context=str(d.get("context", "fresh")),
             created_at=float(d.get("created_at", time.time())),
             last_run=float(d["last_run"]) if d.get("last_run") is not None else None,
             next_run=float(d["next_run"]) if d.get("next_run") is not None else None,
@@ -194,7 +219,13 @@ class CronScheduler:
 
     # ── Public job management ─────────────────────────────────────────────────
 
-    def add(self, schedule: str, prompt: str, name: str = "") -> CronJob:
+    def add(
+        self,
+        schedule: str,
+        prompt: str,
+        name: str = "",
+        context: str = "fresh",
+    ) -> CronJob:
         if not _HAS_CRONITER or _croniter is None:
             raise RuntimeError(
                 "croniter package is required for cron scheduling. Run: uv add croniter"
@@ -204,13 +235,27 @@ class CronScheduler:
                 f"Invalid cron expression: {schedule!r}. "
                 "Use 5-field (min hr dom mon dow) or 6-field (sec min hr dom mon dow) format."
             )
+        context = context.strip().lower()
+        if context not in {"fresh", "inherit"}:
+            raise ValueError("context must be either 'fresh' or 'inherit'")
+        effective_name = name or schedule
+        with self._lock:
+            for existing in self._jobs.values():
+                if (
+                    existing.schedule == schedule
+                    and existing.prompt == prompt
+                    and existing.name == effective_name
+                    and existing.context == context
+                ):
+                    return existing
         next_run = _croniter(schedule, time.time()).get_next(float)
         job = CronJob(
             id=str(uuid.uuid4())[:8],
-            name=name or schedule,
+            name=effective_name,
             schedule=schedule,
             prompt=prompt,
             created_at=time.time(),
+            context=context,
             next_run=next_run,
         )
         with self._lock:
@@ -277,34 +322,42 @@ class CronScheduler:
         self._invoke_llm(job)
 
     def _invoke_llm(self, job: CronJob) -> None:
-        factory = _llm_factory
-        if factory is None:
-            log.warning(
-                "Cron job %s fired but no LLM factory is configured; "
-                "call configure_cron(llm_factory=...) at startup.",
-                job.id,
-            )
-            return
-
-        if _HumanMessage is None:
-            log.warning(
-                "Cron job %s fired but langchain_core is not installed; "
-                "cannot invoke LLM without HumanMessage.",
-                job.id,
-            )
-            return
         try:
-            llm = factory()
-            if llm is None:
-                log.warning(
-                    "Cron job %s fired but LLM factory returned None — "
-                    "LLM not yet initialised; job will retry on next schedule.",
-                    job.id,
-                )
-                _print_cron_output(job.name, job.prompt, "[LLM not ready — will retry]")
-                return
-            response = llm.invoke([_HumanMessage(content=job.prompt)])
-            content = getattr(response, "content", str(response))
+            if job.context == "inherit" and _job_runner is not None:
+                content = _job_runner(job) or "[no output]"
+            else:
+                factory = _llm_factory
+                if factory is None:
+                    log.warning(
+                        "Cron job %s fired but no LLM factory is configured; "
+                        "call configure_cron(llm_factory=...) at startup.",
+                        job.id,
+                    )
+                    return
+                if _HumanMessage is None:
+                    log.warning(
+                        "Cron job %s fired but langchain_core is not installed; "
+                        "cannot invoke LLM without HumanMessage.",
+                        job.id,
+                    )
+                    return
+                llm = factory()
+                if llm is None:
+                    log.warning(
+                        "Cron job %s fired but LLM factory returned None — "
+                        "LLM not yet initialised; job will retry on next schedule.",
+                        job.id,
+                    )
+                    _print_cron_output(job.name, job.prompt, "[LLM not ready — will retry]")
+                    return
+                if job.context == "inherit":
+                    log.warning(
+                        "Cron job %s requested inherited context but no runner is configured; "
+                        "falling back to direct LLM invocation.",
+                        job.id,
+                    )
+                response = llm.invoke([_HumanMessage(content=job.prompt)])
+                content = getattr(response, "content", str(response))
             _print_cron_output(job.name, job.prompt, content)
         except Exception as exc:
             log.warning("Cron job %s LLM call failed: %s", job.id, exc)
@@ -384,6 +437,13 @@ class CronAddInput(BaseModel):
         default="",
         description="Optional human-readable label for the job. Defaults to the cron expression.",
     )
+    context: str = Field(
+        default="fresh",
+        description=(
+            "Execution context for the scheduled job. "
+            "'fresh' starts isolated; 'inherit' reuses the current session state when available."
+        ),
+    )
 
 
 class CronListInput(BaseModel):
@@ -400,10 +460,10 @@ class CronRemoveInput(BaseModel):
 # ── Tool functions ────────────────────────────────────────────────────────────
 
 
-def cron_add(schedule: str, prompt: str, name: str = "") -> str:
+def cron_add(schedule: str, prompt: str, name: str = "", context: str = "fresh") -> str:
     """Add a recurring LLM prompt on a cron schedule."""
     try:
-        job = _get_scheduler().add(schedule, prompt, name)
+        job = _get_scheduler().add(schedule, prompt, name, context=context)
     except (ValueError, RuntimeError) as exc:
         return f"Error: {exc}"
     return (
@@ -411,6 +471,7 @@ def cron_add(schedule: str, prompt: str, name: str = "") -> str:
         f"  ID:       {job.id}\n"
         f"  Name:     {job.name}\n"
         f"  Schedule: {job.schedule}\n"
+        f"  Context:  {job.context}\n"
         f"  Next run: {job.next_run_human()}"
     )
 
@@ -426,6 +487,7 @@ def cron_list() -> str:
         lines.append(
             f"[{j['id']}] {j['name']!r}\n"
             f"  Schedule : {j['schedule']}\n"
+            f"  Context  : {j.get('context', 'fresh')}\n"
             f"  Prompt   : {prompt_preview}\n"
             f"  Next run : {j['next_run_human']}\n"
             f"  Run count: {j['run_count']}"
@@ -483,6 +545,8 @@ TOOL_CONFIGS = [
             "Schedule a recurring prompt to be sent to the LLM at a defined time using a "
             "cron expression. The prompt is sent automatically in the background at each "
             "scheduled interval and the response is printed to the console. "
+            "Use context='inherit' to run with the current session history and tools when "
+            "the host process provides an inherited-context runner. "
             "Examples:\n"
             "  '0 9 * * 1-5'   — every weekday at 09:00\n"
             "  '*/30 * * * *'  — every 30 minutes\n"

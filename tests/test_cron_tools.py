@@ -22,6 +22,7 @@ def reset_cron_module():
 
     orig_scheduler = _mod._scheduler
     orig_factory = _mod._llm_factory
+    orig_job_runner = _mod._job_runner
     orig_data_dir = _mod._data_dir
 
     yield
@@ -30,6 +31,7 @@ def reset_cron_module():
         _mod._scheduler.stop()
     _mod._scheduler = orig_scheduler
     _mod._llm_factory = orig_factory
+    _mod._job_runner = orig_job_runner
     _mod._data_dir = orig_data_dir
 
 
@@ -46,6 +48,7 @@ class TestCronJob:
             schedule="*/5 * * * *",
             prompt="hello",
             created_at=1000.0,
+            context="inherit",
             last_run=2000.0,
             next_run=3000.0,
             run_count=7,
@@ -56,6 +59,7 @@ class TestCronJob:
         assert job2.schedule == "*/5 * * * *"
         assert job2.run_count == 7
         assert job2.last_run == 2000.0
+        assert job2.context == "inherit"
 
     def test_from_dict_defaults(self):
         from src.tools.cron_tools import CronJob
@@ -64,6 +68,7 @@ class TestCronJob:
         assert job.run_count == 0
         assert job.last_run is None
         assert job.next_run is None
+        assert job.context == "fresh"
 
     def test_next_run_human_none(self):
         from src.tools.cron_tools import CronJob
@@ -88,11 +93,12 @@ class TestCronScheduler:
         from src.tools.cron_tools import CronScheduler
 
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "ping", name="my-job")
+        job = s.add("*/5 * * * *", "ping", name="my-job", context="inherit")
         assert job.id
         assert job.schedule == "*/5 * * * *"
         assert job.next_run is not None
         assert job.next_run > time.time() - 1
+        assert job.context == "inherit"
 
     def test_add_invalid_schedule_raises(self, data_dir):
         from src.tools.cron_tools import CronScheduler
@@ -168,6 +174,21 @@ class TestCronScheduler:
         # Manually trigger fire
         s._fire(job, time.time())
         assert called == ["test-prompt"]
+
+    def test_fire_inherit_uses_runner(self, data_dir):
+        from src.tools.cron_tools import CronScheduler
+
+        called: list[str] = []
+
+        import src.tools.cron_tools as _mod
+
+        _mod._llm_factory = None
+        _mod._job_runner = lambda job: called.append(job.prompt) or "inherited-ok"
+
+        s = CronScheduler(data_dir)
+        job = s.add("*/5 * * * *", "inherit-prompt", context="inherit")
+        s._fire(job, time.time())
+        assert called == ["inherit-prompt"]
 
     def test_fire_no_factory_logs_warning(self, data_dir, caplog):
         import logging
@@ -382,9 +403,10 @@ class TestCronToolFunctions:
     def test_cron_add_returns_id_and_next_run(self):
         from src.tools.cron_tools import cron_add
 
-        result = cron_add("*/5 * * * *", "test prompt", name="my-job")
+        result = cron_add("*/5 * * * *", "test prompt", name="my-job", context="inherit")
         assert "ID:" in result
         assert "my-job" in result
+        assert "inherit" in result
         assert "Next run:" in result
 
     def test_cron_add_default_name_is_schedule(self):
@@ -408,11 +430,12 @@ class TestCronToolFunctions:
     def test_cron_list_shows_added_job(self):
         from src.tools.cron_tools import cron_add, cron_list
 
-        cron_add("0 * * * *", "hourly prompt", name="hourly")
+        cron_add("0 * * * *", "hourly prompt", name="hourly", context="inherit")
         result = cron_list()
         assert "hourly" in result
         assert "0 * * * *" in result
         assert "hourly prompt" in result
+        assert "inherit" in result
 
     def test_cron_remove_existing(self):
         from src.tools.cron_tools import cron_add, cron_list, cron_remove
@@ -448,7 +471,7 @@ class TestCronToolFunctions:
         from src.tools.cron_tools import cron_add, cron_list
 
         cron_add("0 9 * * *", "morning", name="morning")
-        cron_add("0 18 * * *", "evening", name="evening")
+        cron_add("0 18 * * *", "evening", name="evening", context="inherit")
         result = cron_list()
         assert "morning" in result
         assert "evening" in result
@@ -474,6 +497,32 @@ class TestConfigureCron:
         configure_cron(data_dir=str(tmp_path / "cron"), llm_factory=my_factory)
         assert _mod._llm_factory is my_factory
         assert _mod._scheduler is not None
+        _mod._scheduler.stop()
+
+    def test_configure_cron_seeds_initial_jobs(self, tmp_path):
+        import src.tools.cron_tools as _mod
+
+        _mod._scheduler = None
+        _mod._llm_factory = None
+        _mod._job_runner = None
+
+        from src.tools.cron_tools import configure_cron
+
+        configure_cron(
+            data_dir=str(tmp_path / "cron"),
+            initial_jobs=[
+                {
+                    "name": "nightly",
+                    "schedule": "0 2 * * *",
+                    "prompt": "check status",
+                    "context": "inherit",
+                }
+            ],
+        )
+        assert _mod._scheduler is not None
+        jobs = _mod._scheduler.list_jobs()
+        assert len(jobs) == 1
+        assert jobs[0]["context"] == "inherit"
         _mod._scheduler.stop()
 
     def test_configure_cron_twice_reuses_scheduler(self, tmp_path):
