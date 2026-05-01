@@ -576,6 +576,11 @@ class MCPManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._loop_lock = threading.Lock()
+        # Shutdown guard: set to True by close_all() before it starts tearing
+        # down the loop.  _ensure_loop() checks this flag (under _loop_lock) to
+        # prevent a concurrent call_tool() from spawning a new zombie loop
+        # immediately after close_all() has closed the old one (#425).
+        self._shutting_down: bool = False
         # Heartbeat runs as a native asyncio Task inside the background loop so
         # that list_tools() and reconnect close/connect calls share the same task
         # context, avoiding anyio cancel-scope task-locality violations.
@@ -595,6 +600,10 @@ class MCPManager:
     def _ensure_loop(self) -> None:
         """Start the background event loop thread if it is not already running."""
         with self._loop_lock:
+            if self._shutting_down:
+                raise RuntimeError(
+                    "MCP event loop cannot be started after close_all() has been called"
+                )
             if self._loop is not None and not self._loop.is_closed():
                 return
             self._loop = asyncio.new_event_loop()
@@ -1049,6 +1058,11 @@ class MCPManager:
                 log.debug("MCP: suppressed shutdown stderr output:\n%s", _captured)
 
     def _close_all_inner(self, log: Any) -> None:
+        # Set the shutdown flag under the loop lock FIRST so that any concurrent
+        # _ensure_loop() call (e.g. from call_tool() racing with close_all())
+        # will raise immediately instead of spawning a zombie loop/thread (#425).
+        with self._loop_lock:
+            self._shutting_down = True
         # Cancel the heartbeat task before closing connections so it doesn't
         # attempt reconnects on connections we are intentionally closing.
         self.tools_ready.clear()

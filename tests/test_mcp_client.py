@@ -1671,3 +1671,45 @@ class TestMCPReconnectRace:
 
         manager.close_all()
         assert "srv" in manager._reconnect_locks, "Lock must exist after first reconnect"
+
+
+class TestMCPShutdownRace:
+    """Regression tests for #425 — _ensure_loop() must not spawn a zombie loop after close_all()."""
+
+    def test_ensure_loop_raises_after_close_all(self) -> None:
+        """_ensure_loop() called after close_all() must raise RuntimeError, not create a zombie."""
+        manager = MCPManager()
+        manager._ensure_loop()
+        manager.close_all()
+
+        import pytest
+
+        with pytest.raises(RuntimeError, match="close_all"):
+            manager._ensure_loop()
+
+    def test_shutting_down_flag_set_by_close_all(self) -> None:
+        """close_all() must set _shutting_down before releasing the lock."""
+        manager = MCPManager()
+        assert not manager._shutting_down
+        manager._ensure_loop()
+        manager.close_all()
+        assert manager._shutting_down
+
+    def test_call_tool_after_close_returns_error_not_zombie(self) -> None:
+        """call_tool() after close_all() returns an error string — does not spawn a new loop."""
+        manager = MCPManager()
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            pass
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                manager.connect_all([MCPServerConfig(name="srv", command="cmd")])
+
+        manager.close_all()
+        assert manager._shutting_down
+
+        # Attempting a tool call after close must not create a new event loop
+        result = manager.call_tool("srv", "some_tool", {})
+        assert result.startswith("Error:")
+        assert manager._loop is None, "No new loop must be spawned after close_all()"
