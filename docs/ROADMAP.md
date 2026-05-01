@@ -1,6 +1,6 @@
 # Cogtrix Development Roadmap
 
-**Current version:** v0.2.4 (2026-04-27)
+**Current version:** v0.2.6 (2026-04-27)
 **Scope:** Python backend (`src/`, `cogtrix.py`) + Enterprise Platform (see [ENTERPRISE_PLATFORM_ROADMAP.md](../docs/ENTERPRISE_PLATFORM_ROADMAP.md) once PR #63 merges)
 
 > For the enterprise SaaS trajectory (multi-tenancy, SAML/SCIM/LDAP, billing, Phase 2–3), see the Enterprise Platform Roadmap in PR #63.
