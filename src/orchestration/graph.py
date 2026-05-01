@@ -175,9 +175,6 @@ def _should_reset_summary_for_topic_switch(messages: list[Any]) -> bool:
     if last_human_idx <= 0 or not last_human_text:
         return False
 
-    if "?" not in last_human_text:
-        return False
-
     if len(last_human_text.split()) >= _TOPIC_SWITCH_MAX_WORDS:
         return False
 
@@ -201,7 +198,16 @@ def _should_reset_summary_for_topic_switch(messages: list[Any]) -> bool:
     reference_counts = Counter(reference_tokens)
     overlap = sum(min(count, reference_counts[token]) for token, count in current_counts.items())
     similarity = overlap / max(len(current_tokens), len(reference_tokens))
-    return overlap <= 1 and similarity < _TOPIC_SWITCH_MIN_SIMILARITY
+
+    has_question = "?" in last_human_text
+    if has_question:
+        return overlap <= 1 and similarity < _TOPIC_SWITCH_MIN_SIMILARITY
+
+    # Imperative commands ("check slack", "look at github") are valid topic
+    # switches even without a question mark.  Use a stricter threshold —
+    # zero overlap and at least 2 meaningful tokens — to reduce false positives
+    # on short continuations like "okay proceed".
+    return overlap == 0 and len(current_tokens) >= 2
 
 
 # ── Action-intent detection ───────────────────────────────────────────────────
@@ -1538,6 +1544,11 @@ def build_agent_graph(
         stripped = content.strip()
         if not stripped:
             return True
+        # An empty JSON array/object is valid "nothing found" data, not no-data.
+        # list_pull_requests returning [] means "no open PRs" — the quality gate
+        # must not fire when prior turns already returned valid results.
+        if stripped in ("[]", "{}", "[ ]", "{ }"):
+            return False
         if len(stripped) < 20:
             return True
         lower = stripped.lower()
