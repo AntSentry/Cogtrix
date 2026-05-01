@@ -261,6 +261,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                     "requires_confirmation",
                     "timeout",
                     "pin",
+                    "allow_insecure",
                 }
                 mcp_configs = []
                 for _name, _srv_cfg in cfg.mcp_servers.items():

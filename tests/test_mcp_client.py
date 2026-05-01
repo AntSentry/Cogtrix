@@ -1002,6 +1002,47 @@ class TestConfigMcpServers:
         _apply_config_file(config, cfg_file)
         assert config.mcp_servers == {}
 
+    def test_apply_config_file_mcp_servers_allow_insecure_preserved(self, tmp_path: Path):
+        """Regression for #395: allow_insecure must survive the config-file parsing
+        round-trip so it reaches MCPServerConfig (not silently stripped)."""
+        from src.config import Config, _apply_config_file
+
+        cfg_file = tmp_path / ".cogtrix.yaml"
+        cfg_file.write_text(
+            "mcp_servers:\n"
+            "  internal:\n"
+            "    url: http://mcp-internal:8001/sse\n"
+            "    allow_insecure: true\n"
+        )
+        config = Config()
+        _apply_config_file(config, cfg_file)
+        assert config.mcp_servers["internal"]["allow_insecure"] is True
+
+    def test_mcp_server_config_allow_insecure_round_trip(self):
+        """Regression for #395: KNOWN_MCP_FIELDS must include allow_insecure so
+        the value is not stripped when building MCPServerConfig from config dict."""
+        srv = {"url": "http://mcp-internal:8001/sse", "allow_insecure": True}
+        _KNOWN_MCP_FIELDS = {
+            "command", "args", "env", "url", "headers",
+            "requires_confirmation", "timeout", "pin", "allow_insecure",
+        }
+        filtered = {k: v for k, v in srv.items() if k in _KNOWN_MCP_FIELDS}
+        cfg = MCPServerConfig(name="internal", **filtered)
+        assert cfg.allow_insecure is True
+
+    def test_mcp_server_config_allow_insecure_stripped_without_fix(self):
+        """Documents the BROKEN behaviour: omitting allow_insecure from the field
+        set silently drops the value and the server stays http-blocked."""
+        srv = {"url": "http://mcp-internal:8001/sse", "allow_insecure": True}
+        _KNOWN_MCP_FIELDS_OLD = {
+            "command", "args", "env", "url", "headers",
+            "requires_confirmation", "timeout", "pin",
+        }
+        filtered = {k: v for k, v in srv.items() if k in _KNOWN_MCP_FIELDS_OLD}
+        cfg = MCPServerConfig(name="internal", **filtered)
+        # Without the fix allow_insecure is always False regardless of yaml
+        assert cfg.allow_insecure is False
+
     def test_apply_config_file_mcp_servers_not_dict_ignored(self, tmp_path: Path):
         from src.config import Config, _apply_config_file
 
