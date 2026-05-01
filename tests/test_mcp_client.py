@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -663,6 +662,8 @@ class TestMCPManager:
         manager = MCPManager()
         cfg = MCPServerConfig(name="s", command="cmd")
         mock_tool = _make_mock_tool()
+        call_started = threading.Event()
+        allow_call_finish = threading.Event()
 
         async def fake_connect(self_conn: MCPConnection) -> None:
             self_conn._tools = [mock_tool]
@@ -673,7 +674,8 @@ class TestMCPManager:
         async def slow_call_tool(
             _self_conn: MCPConnection, _name: str, _args: dict[str, Any]
         ) -> str:
-            await asyncio.sleep(0.5)
+            call_started.set()
+            await asyncio.to_thread(allow_call_finish.wait, 1.0)
             return "slow-result"
 
         with patch("src.mcp_client.MCP_AVAILABLE", True):
@@ -694,13 +696,18 @@ class TestMCPManager:
                         t = threading.Thread(target=_call)
                         t.start()
 
-                        # Give the call time to enter _run()
-                        time.sleep(0.05)
+                        # Wait until call_tool has entered the mocked MCP call.
+                        assert call_started.wait(
+                            timeout=1
+                        ), "call_tool thread did not start in time"
 
                         # Close all while the call is in flight
                         manager.close_all()
+                        allow_call_finish.set()
 
                         t.join(timeout=3)
+                        assert not t.is_alive(), "call_tool thread did not finish in time"
+                        assert call_result, "call_tool thread finished without producing a result"
 
         # The manager should be clean regardless of race outcome
         assert manager._connections == {}
