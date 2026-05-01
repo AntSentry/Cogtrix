@@ -18,7 +18,12 @@ from typing import TYPE_CHECKING
 import certifi
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.ldap.config import LDAPConfig
+from src.api.ldap.config import (
+    _ALLOWED_GROUP_OBJECT_CLASSES,
+    _ALLOWED_USER_OBJECT_CLASSES,
+    LDAPConfig,
+    _validate_ldap_filter,
+)
 
 if TYPE_CHECKING:
     from ldap3 import Connection  # type: ignore[import]
@@ -101,6 +106,8 @@ def _fetch_ldap_users(
         ImportError: when ldap3 is not installed.
         RuntimeError: when the LDAP bind or search fails.
     """
+    _validate_ldap_filter(config.search_filter, _ALLOWED_USER_OBJECT_CLASSES)
+
     Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE = _require_ldap3()
 
     attr_map = config.attribute_map
@@ -321,6 +328,9 @@ def search_groups(
     from ldap3 import SUBTREE  # type: ignore[import]
     from ldap3.utils.conv import escape_filter_chars  # type: ignore[import]
 
+    if user_dn is None:
+        _validate_ldap_filter(group_filter, _ALLOWED_GROUP_OBJECT_CLASSES)
+
     one_shot = conn is None
     if one_shot:
         Server, Connection, Tls, ALL_ATTRIBUTES, SUBTREE, tls = _build_tls(config)
@@ -391,6 +401,9 @@ async def search_groups_async(
     import asyncio
 
     from src.api.ldap.pool import get_pool
+
+    if user_dn is None:
+        _validate_ldap_filter(group_filter, _ALLOWED_GROUP_OBJECT_CLASSES)
 
     pool = get_pool(config)
     with pool.borrow() as conn:
