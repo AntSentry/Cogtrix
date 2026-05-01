@@ -1935,6 +1935,39 @@ def build_agent_graph(
                     )
                 )
 
+        # ── Temporal polling loop guard (Layer 3a) ───────────────────────
+        # Detect when the agent is stuck calling the same tool repeatedly with
+        # identical results — the classic "poll get_current_datetime until 11:05"
+        # pattern that exhausts the recursion limit (#473).  Three or more
+        # consecutive ToolMessages from the same tool name = polling loop.
+        _MAX_CONSECUTIVE_SAME_TOOL = 3
+        _recent_tool_names = [
+            getattr(m, "name", None)
+            for m in repaired_state_messages[-(_MAX_CONSECUTIVE_SAME_TOOL * 2) :]
+            if hasattr(m, "tool_call_id")
+        ]
+        if (
+            len(_recent_tool_names) >= _MAX_CONSECUTIVE_SAME_TOOL
+            and len(set(_recent_tool_names[-_MAX_CONSECUTIVE_SAME_TOOL:])) == 1
+        ):
+            _stuck_tool = _recent_tool_names[-1]
+            msgs.append(
+                SystemMessage(
+                    content=(
+                        f"You have called '{_stuck_tool}' {_MAX_CONSECUTIVE_SAME_TOOL} times "
+                        f"in a row. This is a polling loop — you cannot wait by repeatedly "
+                        f"checking. If you need to act at a future time, use cron_add to "
+                        f"schedule the action, then stop. Do NOT call '{_stuck_tool}' again "
+                        f"this turn. Tell the user your plan and wait for their input."
+                    )
+                )
+            )
+            _graph_log.warning(
+                "Temporal polling loop detected — '%s' called %d+ consecutive times; injecting break",
+                _stuck_tool,
+                _MAX_CONSECUTIVE_SAME_TOOL,
+            )
+
         # ── Tool output quality gate (Layer 3) ──────────────────────────
         # When every ToolMessage in the most recent turn is substanceless,
         # inject a hidden SystemMessage that forces the agent to report the
