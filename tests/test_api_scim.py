@@ -654,6 +654,71 @@ class TestSCIMPatchUser:
         assert r.status_code == 400
         assert r.json()["scimType"] == "invalidValue"
 
+    def test_patch_invalid_path_returns_400(self, scim_setup):
+        """RFC 7644: unsupported PATCH paths must return 400 invalidPath."""
+        client, _, admin_id = scim_setup
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "displayName", "value": "foo"}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidPath"
+
+    def test_patch_empty_path_with_invalid_key_returns_400(self, scim_setup):
+        """Empty path with unsupported key in value dict must return 400 invalidPath."""
+        client, _, admin_id = scim_setup
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "value": {"displayName": "foo"}}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidPath"
+
+    def test_patch_remove_invalid_path_returns_400(self, scim_setup):
+        """RFC 7644: remove on unsupported path must return 400 invalidPath."""
+        client, _, admin_id = scim_setup
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "remove", "path": "displayName"}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidPath"
+
+    def test_patch_username_non_string_value_returns_400(self, scim_setup):
+        """PATCH userName with non-string value must return 400 invalidValue."""
+        client, _, admin_id = scim_setup
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "userName", "value": 123}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidValue"
+
+    def test_patch_active_invalid_value_returns_400(self, scim_setup):
+        """PATCH active with unparseable value must return 400 invalidValue."""
+        client, _, admin_id = scim_setup
+        patch_payload = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "active", "value": "maybe"}],
+        }
+        r = client.patch(
+            f"/scim/v2/Users/{admin_id}", json=patch_payload, headers=_admin_header(admin_id)
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidValue"
+
 
 class TestSCIMDeleteUser:
     def test_delete_user(self, scim_setup):
