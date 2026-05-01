@@ -36,6 +36,10 @@ from src.orchestration.compression import (
     apply_message_compression,
     truncate_tool_output,
 )
+from src.orchestration.nodes.recovery import (
+    build_handle_action_intent_node,
+    build_handle_phantom_node,
+)
 from src.orchestration.run_config import AgentRunConfig
 from src.orchestration.session_state import SessionState
 from src.registry import LazyToolProxy as _LazyToolProxy
@@ -2407,40 +2411,14 @@ def build_agent_graph(
 
         return {"messages": [*repair_removals, response]}
 
-    def handle_phantom(state: CogtrixState) -> dict:
-        phantom_count[0] += 1
-        last = state["messages"][-1]
-        log = get_logger()
-        log.warning(
-            "Phantom tool call detected, attempt %d/%d. Injecting hint.",
-            phantom_count[0],
-            _MAX_PHANTOM_RETRIES,
-        )
-        if phantom_count[0] > _MAX_PHANTOM_RETRIES:
-            return {
-                "messages": [
-                    RemoveMessage(id=last.id),
-                    AIMessage(
-                        content=(
-                            "I encountered persistent formatting issues with tool calls "
-                            "and could not complete the request. Please try rephrasing "
-                            "your question, or I can try to answer based on what I know."
-                        )
-                    ),
-                ]
-            }
-        return {
-            "messages": [
-                RemoveMessage(id=last.id),
-                HumanMessage(
-                    content=(
-                        "Your last tool call could not be parsed by the server. "
-                        "Please retry with the normal structured tool-call format, "
-                        "or provide your answer directly if you do not need tools."
-                    )
-                ),
-            ]
-        }
+    handle_phantom = build_handle_phantom_node(
+        phantom_count=phantom_count,
+        max_retries=_MAX_PHANTOM_RETRIES,
+    )
+    handle_action_intent = build_handle_action_intent_node(
+        action_intent_count=action_intent_count,
+        max_retries=_MAX_ACTION_INTENT_RETRIES,
+    )
 
     def handle_fabrication(state: CogtrixState) -> dict:
         fabrication_count[0] += 1
@@ -2472,29 +2450,6 @@ def build_agent_graph(
                         "Please rerun the tool and report the result honestly."
                     )
                 ),
-            ]
-        }
-
-    def handle_action_intent(state: CogtrixState) -> dict:
-        action_intent_count[0] += 1
-        log = get_logger()
-        log.warning(
-            "Action-intent without tool call detected, attempt %d/%d. Injecting nudge.",
-            action_intent_count[0],
-            _MAX_ACTION_INTENT_RETRIES,
-        )
-        if action_intent_count[0] > _MAX_ACTION_INTENT_RETRIES:
-            # Give up and let the model's last response stand as-is.
-            return {"messages": []}
-        return {
-            "messages": [
-                HumanMessage(
-                    content=(
-                        "You described an action but did not call any tools. "
-                        "Please proceed now: call the appropriate tool(s) to carry "
-                        "out what you described, rather than explaining it in text."
-                    )
-                )
             ]
         }
 
