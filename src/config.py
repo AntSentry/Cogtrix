@@ -62,6 +62,8 @@ from typing import Any
 
 import yaml
 
+from src.orchestration.run_config import ExecutionSettings
+
 _log = logging.getLogger("cogtrix")
 
 
@@ -422,6 +424,28 @@ class Config:
     """When True (default), the Prometheus metrics endpoint requires
     authentication. Disable only for in-cluster scrapers that cannot
     present a bearer token."""
+
+    def to_execution_settings(self) -> ExecutionSettings:
+        """Project agent-facing runtime knobs into an execution settings bundle."""
+        return ExecutionSettings(
+            context_compression=self.context_compression,
+            compression_min_age=self.context_compression_min_age,
+            compression_min_chars=self.context_compression_min_chars,
+            context_max_messages=self.context_max_messages,
+            tier_cache_enabled=self.tier_cache_enabled,
+            tool_context_limit_pct=self.tool_context_limit_pct,
+            parallel_tool_execution=self.parallel_tool_execution,
+            git_native=self.git_native,
+            decision_accountability_enabled=self.decision_accountability_enabled,
+            decision_accountability_report_uncertainty=(
+                self.decision_accountability_report_uncertainty
+            ),
+            decision_accountability_min_confidence=self.decision_accountability_min_confidence,
+            task_ownership_classifier_enabled=self.task_ownership_classifier_enabled,
+            task_ownership_classifier_llm_fallback=self.task_ownership_classifier_llm_fallback,
+            task_ownership_ambiguous_action=self.task_ownership_ambiguous_action,
+            pre_action_confirmation_enabled=self.pre_action_confirmation_enabled,
+        )
 
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading

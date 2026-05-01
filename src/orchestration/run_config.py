@@ -6,6 +6,6 @@
     This module re-exports the class for backward compatibility.
 """
 
-from src.common.types import AgentRunConfig
+from src.common.types import AgentRunConfig, ExecutionSettings
 
-__all__ = ["AgentRunConfig"]
+__all__ = ["AgentRunConfig", "ExecutionSettings"]

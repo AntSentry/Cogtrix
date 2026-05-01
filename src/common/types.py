@@ -152,6 +152,46 @@ class SessionState:
 
 
 @dataclass
+class ExecutionSettings:
+    """Agent-facing execution settings projected from app config."""
+
+    context_compression: bool = True
+    compression_min_age: int | None = None
+    compression_min_chars: int | None = None
+    context_max_messages: int = 200
+    tier_cache_enabled: bool = True
+    tool_context_limit_pct: float = 0.80
+    parallel_tool_execution: bool = True
+    git_native: bool = False
+    decision_accountability_enabled: bool = False
+    decision_accountability_report_uncertainty: bool = True
+    decision_accountability_min_confidence: float = 7.0
+    task_ownership_classifier_enabled: bool = True
+    task_ownership_classifier_llm_fallback: bool = False
+    task_ownership_ambiguous_action: str = "ask"
+    pre_action_confirmation_enabled: bool = False
+
+
+_EXECUTION_SETTING_FIELDS: tuple[str, ...] = (
+    "context_compression",
+    "compression_min_age",
+    "compression_min_chars",
+    "context_max_messages",
+    "tier_cache_enabled",
+    "tool_context_limit_pct",
+    "parallel_tool_execution",
+    "git_native",
+    "decision_accountability_enabled",
+    "decision_accountability_report_uncertainty",
+    "decision_accountability_min_confidence",
+    "task_ownership_classifier_enabled",
+    "task_ownership_classifier_llm_fallback",
+    "task_ownership_ambiguous_action",
+    "pre_action_confirmation_enabled",
+)
+
+
+@dataclass
 class AgentRunConfig:
     """Session-constant parameters for agent execution.
 
@@ -201,6 +241,8 @@ class AgentRunConfig:
     task_ownership_ambiguous_action: str = "ask"
     # Pre-action confirmation gate (populated from app Config)
     pre_action_confirmation_enabled: bool = False
+    # Consolidated execution settings (Issue #225)
+    execution_settings: ExecutionSettings | None = field(default=None, compare=False, repr=False)
     # Layer-4: periodic tool-state verification interval (turns); 0 disables
     tool_health_check_interval: int = 20
     # Layer-3: tool output quality gate; inject honest-answer nudge when all tools return empty
@@ -208,42 +250,98 @@ class AgentRunConfig:
     # Layer-3: topic-switch detection; reset rolling summary on short off-topic questions
     topic_switch_detection_enabled: bool = True
 
+    def __post_init__(self) -> None:
+        settings = self.execution_settings
+        if settings is None:
+            object.__setattr__(self, "execution_settings", self._build_execution_settings())
+            return
+        if not isinstance(settings, ExecutionSettings):
+            raise TypeError("execution_settings must be an ExecutionSettings instance")
+        self._sync_fields_from_execution_settings(settings)
+
+    def _build_execution_settings(self) -> ExecutionSettings:
+        return ExecutionSettings(
+            context_compression=self.context_compression,
+            compression_min_age=self.compression_min_age,
+            compression_min_chars=self.compression_min_chars,
+            context_max_messages=self.context_max_messages,
+            tier_cache_enabled=self.tier_cache_enabled,
+            tool_context_limit_pct=self.tool_context_limit_pct,
+            parallel_tool_execution=self.parallel_tool_execution,
+            git_native=self.git_native,
+            decision_accountability_enabled=self.decision_accountability_enabled,
+            decision_accountability_report_uncertainty=self.decision_accountability_report_uncertainty,
+            decision_accountability_min_confidence=self.decision_accountability_min_confidence,
+            task_ownership_classifier_enabled=self.task_ownership_classifier_enabled,
+            task_ownership_classifier_llm_fallback=self.task_ownership_classifier_llm_fallback,
+            task_ownership_ambiguous_action=self.task_ownership_ambiguous_action,
+            pre_action_confirmation_enabled=self.pre_action_confirmation_enabled,
+        )
+
+    def _sync_fields_from_execution_settings(self, settings: ExecutionSettings) -> None:
+        for field_name in _EXECUTION_SETTING_FIELDS:
+            object.__setattr__(self, field_name, getattr(settings, field_name))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__setattr__(self, name, value)
+
+        if name == "execution_settings":
+            if value is None:
+                object.__setattr__(self, "execution_settings", self._build_execution_settings())
+                return
+            if isinstance(value, ExecutionSettings):
+                self._sync_fields_from_execution_settings(value)
+            return
+
+        if name in _EXECUTION_SETTING_FIELDS:
+            settings = self.__dict__.get("execution_settings")
+            if isinstance(settings, ExecutionSettings):
+                setattr(settings, name, value)
+
     @classmethod
     def from_app_config(cls, config: Any) -> AgentRunConfig:
         """Build an AgentRunConfig from the application Config object."""
         if config is None:
             return cls()
+
+        if hasattr(config, "to_execution_settings"):
+            settings = config.to_execution_settings()
+        else:
+            settings = ExecutionSettings(
+                context_compression=getattr(config, "context_compression", True),
+                compression_min_age=getattr(config, "context_compression_min_age", None),
+                compression_min_chars=getattr(config, "context_compression_min_chars", None),
+                context_max_messages=getattr(config, "context_max_messages", 200),
+                tier_cache_enabled=getattr(config, "tier_cache_enabled", True),
+                tool_context_limit_pct=getattr(config, "tool_context_limit_pct", 0.80),
+                parallel_tool_execution=getattr(config, "parallel_tool_execution", True),
+                git_native=getattr(config, "git_native", False),
+                decision_accountability_enabled=getattr(
+                    config, "decision_accountability_enabled", False
+                ),
+                decision_accountability_report_uncertainty=getattr(
+                    config, "decision_accountability_report_uncertainty", True
+                ),
+                decision_accountability_min_confidence=getattr(
+                    config, "decision_accountability_min_confidence", 7.0
+                ),
+                task_ownership_classifier_enabled=getattr(
+                    config, "task_ownership_classifier_enabled", True
+                ),
+                task_ownership_classifier_llm_fallback=getattr(
+                    config, "task_ownership_classifier_llm_fallback", False
+                ),
+                task_ownership_ambiguous_action=getattr(
+                    config, "task_ownership_ambiguous_action", "ask"
+                ),
+                pre_action_confirmation_enabled=getattr(
+                    config, "pre_action_confirmation_enabled", False
+                ),
+            )
+
         return cls(
-            context_compression=getattr(config, "context_compression", True),
-            compression_min_age=getattr(config, "context_compression_min_age", None),
-            compression_min_chars=getattr(config, "context_compression_min_chars", None),
-            context_max_messages=getattr(config, "context_max_messages", 200),
+            execution_settings=settings,
             context_max_tokens=getattr(config, "context_max_tokens", 40_000),
-            parallel_tool_execution=getattr(config, "parallel_tool_execution", True),
-            git_native=getattr(config, "git_native", False),
-            tool_context_limit_pct=getattr(config, "tool_context_limit_pct", 0.80),
-            tier_cache_enabled=getattr(config, "tier_cache_enabled", True),
-            decision_accountability_enabled=getattr(
-                config, "decision_accountability_enabled", False
-            ),
-            decision_accountability_report_uncertainty=getattr(
-                config, "decision_accountability_report_uncertainty", True
-            ),
-            decision_accountability_min_confidence=getattr(
-                config, "decision_accountability_min_confidence", 7.0
-            ),
-            task_ownership_classifier_enabled=getattr(
-                config, "task_ownership_classifier_enabled", True
-            ),
-            task_ownership_classifier_llm_fallback=getattr(
-                config, "task_ownership_classifier_llm_fallback", False
-            ),
-            task_ownership_ambiguous_action=getattr(
-                config, "task_ownership_ambiguous_action", "ask"
-            ),
-            pre_action_confirmation_enabled=getattr(
-                config, "pre_action_confirmation_enabled", False
-            ),
             tool_health_check_interval=getattr(config, "tool_health_check_interval", 20),
             tool_quality_gate_enabled=getattr(config, "tool_quality_gate_enabled", True),
             topic_switch_detection_enabled=getattr(config, "topic_switch_detection_enabled", True),
