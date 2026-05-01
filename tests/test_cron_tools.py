@@ -537,3 +537,77 @@ class TestConfigureCron:
         assert _mod._scheduler is first  # same instance
         assert _mod._scheduler is not None
         _mod._scheduler.stop()
+
+
+# ── Tenant isolation (#424) ────────────────────────────────────────────────────
+
+
+class TestCronTenantIsolation:
+    """Regression tests for #424 — cron operations must be scoped to owner_id."""
+
+    def _sched(self, tmp_path: pathlib.Path):
+        from src.tools.cron_tools import CronScheduler
+
+        s = CronScheduler(tmp_path)
+        s.start()
+        return s
+
+    def test_list_only_returns_own_jobs(self, tmp_path: pathlib.Path) -> None:
+        s = self._sched(tmp_path)
+        s.add("* * * * *", "ping", "job-a", owner_id="session-A")
+        s.add("* * * * *", "ping", "job-b", owner_id="session-B")
+        s.stop()
+
+        a_jobs = s.list_jobs(owner_id="session-A")
+        b_jobs = s.list_jobs(owner_id="session-B")
+        assert len(a_jobs) == 1 and a_jobs[0]["name"] == "job-a"
+        assert len(b_jobs) == 1 and b_jobs[0]["name"] == "job-b"
+
+    def test_remove_cross_tenant_raises_permission_error(self, tmp_path: pathlib.Path) -> None:
+        s = self._sched(tmp_path)
+        job = s.add("* * * * *", "ping", owner_id="session-A")
+        s.stop()
+
+        with pytest.raises(PermissionError):
+            s.remove(job.id, owner_id="session-B")
+
+    def test_remove_own_job_succeeds(self, tmp_path: pathlib.Path) -> None:
+        s = self._sched(tmp_path)
+        job = s.add("* * * * *", "ping", owner_id="session-A")
+        s.stop()
+        s.remove(job.id, owner_id="session-A")
+        assert job.id not in {j["id"] for j in s.list_jobs(owner_id="session-A")}
+
+    def test_session_id_context_var_scopes_tool_functions(self, tmp_path: pathlib.Path) -> None:
+        import src.tools.cron_tools as _mod
+        from src.tools.cron_tools import cron_add, cron_list, set_cron_session_id
+
+        orig = _mod._scheduler
+        _mod._scheduler = self._sched(tmp_path)
+        try:
+            set_cron_session_id("sess-X")
+            cron_add("* * * * *", "hello", "job-x")
+            set_cron_session_id("sess-Y")
+            cron_add("* * * * *", "world", "job-y")
+
+            set_cron_session_id("sess-X")
+            listing = cron_list()
+            assert "job-x" in listing
+            assert "job-y" not in listing
+        finally:
+            _mod._scheduler.stop()
+            _mod._scheduler = orig
+            set_cron_session_id("")
+
+    def test_owner_id_persisted_and_restored(self, tmp_path: pathlib.Path) -> None:
+        from src.tools.cron_tools import CronScheduler
+
+        s1 = CronScheduler(tmp_path)
+        s1.start()
+        job = s1.add("* * * * *", "ping", owner_id="tenant-Z")
+        s1.stop()
+
+        s2 = CronScheduler(tmp_path)
+        jobs = s2.list_jobs(owner_id="tenant-Z")
+        assert len(jobs) == 1 and jobs[0]["id"] == job.id
+        assert jobs[0]["owner_id"] == "tenant-Z"
