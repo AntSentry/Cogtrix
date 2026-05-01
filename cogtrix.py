@@ -5438,6 +5438,7 @@ def main():
             "requires_confirmation",
             "timeout",
             "pin",
+            "allow_insecure",
         }
         _mcp_configs = []
         for _mcp_name, _srv_cfg in config.mcp_servers.items():
