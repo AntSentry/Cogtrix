@@ -35,7 +35,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --extra science \
     --extra api \
     --extra saml \
-    --extra ldap && \
+    --extra ldap \
+    --extra rag && \
     find /app/.venv -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true && \
     find /app/.venv -type d -name tests     -exec rm -rf {} + 2>/dev/null || true && \
     find /app/.venv -type d -name test      -exec rm -rf {} + 2>/dev/null || true && \
