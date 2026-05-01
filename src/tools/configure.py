@@ -375,6 +375,7 @@ def configure_file_read_dirs(config: Config) -> None:
 def configure_cron_tool(
     config: Config,
     llm_factory: Callable[[], Any] | None = None,
+    job_runner: Callable[[Any], str] | None = None,
 ) -> None:
     """Configure the cron scheduling tool.
 
@@ -388,7 +389,12 @@ def configure_cron_tool(
         from src.tools.cron_tools import configure_cron
 
         data_dir = config.resolve_data_path("cron")
-        configure_cron(data_dir=str(data_dir), llm_factory=llm_factory)
+        configure_cron(
+            data_dir=str(data_dir),
+            llm_factory=llm_factory,
+            job_runner=job_runner,
+            initial_jobs=list(config.cron) if getattr(config, "cron", None) else None,
+        )
     except (ImportError, OSError):
         pass
 

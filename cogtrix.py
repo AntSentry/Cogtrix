@@ -5338,7 +5338,73 @@ def main():
     # Wire cron tools: LLM factory always reflects the current llm variable
     # (which is a mutable reference updated on model/provider switches).
     _cron_llm_ref: list = []  # [llm] — updated after each model switch
-    configure_cron_tool(config, llm_factory=lambda: _cron_llm_ref[0] if _cron_llm_ref else None)
+
+    def _clone_session_state(source: SessionState) -> SessionState:
+        clone = SessionState(no_confirm=source.no_confirm)
+        clone.denials = set(source.denials)
+        clone.deny_all = source.deny_all
+        clone.approvals = set(source.approvals)
+        clone.loaded_tools = set(source.loaded_tools)
+        clone.pinned_tools = set(source.pinned_tools)
+        clone.all_tool_descriptions = dict(source.all_tool_descriptions)
+        clone.all_tool_originals = dict(source.all_tool_originals)
+        clone.checkpoint_store = source.checkpoint_store
+        return clone
+
+    def _run_inherited_cron_job(job: Any) -> str:
+        try:
+            cron_context = memory_manager.prepare_context(job.prompt)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Cron job %s context preparation failed: %s", job.id, exc)
+            cron_context = None
+
+        inherited_session = _clone_session_state(_session)
+        inherited_system_prompt = system_prompt
+        if cron_context is not None and getattr(cron_context, "system_additions", None):
+            inherited_system_prompt = (
+                f"{inherited_system_prompt}\n{cron_context.system_additions}"
+                if inherited_system_prompt
+                else str(cron_context.system_additions)
+            )
+
+        return run_agent(
+            job.prompt,
+            cron_context.messages if cron_context is not None else [],
+            registry,
+            set(approvals),
+            context_prefix=(cron_context.context_prefix if cron_context is not None else None),
+            llm=_cron_llm_ref[0] if _cron_llm_ref else llm,
+            system_prompt=inherited_system_prompt,
+            available_tools=dict(available_tools) if available_tools else None,
+            active_tools_list=list(tools) if tools else None,
+            max_context_tokens=max_context_tokens,
+            preset_tools=TOOL_PRESETS.get(config.memory_mode, set()),
+            context_compression=config.context_compression,
+            compression_min_age=config.context_compression_min_age,
+            compression_min_chars=config.context_compression_min_chars,
+            compression_llm=compression_llm,
+            context_max_messages=config.context_max_messages,
+            session_state=inherited_session,
+            parallel_tool_execution=config.parallel_tool_execution,
+            git_native=config.git_native,
+            tool_context_limit_pct=config.tool_context_limit_pct,
+            tools_ready=_MCP_TOOLS_READY_EVENT,
+            checkpoint_store=_session.checkpoint_store,
+            decision_accountability_enabled=config.decision_accountability_enabled,
+            decision_accountability_report_uncertainty=(
+                config.decision_accountability_report_uncertainty
+            ),
+            decision_accountability_min_confidence=(config.decision_accountability_min_confidence),
+            task_ownership_classifier_enabled=config.task_ownership_classifier_enabled,
+            task_ownership_classifier_llm_fallback=(config.task_ownership_classifier_llm_fallback),
+            task_ownership_ambiguous_action=config.task_ownership_ambiguous_action,
+        )
+
+    configure_cron_tool(
+        config,
+        llm_factory=lambda: _cron_llm_ref[0] if _cron_llm_ref else None,
+        job_runner=_run_inherited_cron_job,
+    )
     configure_email_tool(config)
 
     # Load named agent definitions from AGENTS.md (cwd or home dir)

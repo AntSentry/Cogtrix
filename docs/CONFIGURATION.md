@@ -8,6 +8,7 @@ This page covers every way to configure Cogtrix — from the simplest environmen
 - [Configuration File](#configuration-file)
   - [Providers Section](#providers-section)
   - [Models Section](#models-section)
+  - [Cron Jobs](#cron-jobs)
   - [Research Delegate Section](#research-delegate-section)
   - [Decision Accountability](#decision-accountability)
   - [Prompt Optimizer](#prompt-optimizer)
@@ -65,6 +66,25 @@ session: default
 | `session` | string | `"default"` | Session ID for memory persistence |
 
 The active model is selected via `models.default` (see [Models Section](#models-section)). The legacy top-level `provider` and `model` keys still work but are deprecated — they are auto-migrated at load time.
+
+### Cron Jobs
+
+Define recurring jobs in the config file so they are loaded at startup. Each job can run in a fresh isolated context or inherit the current session state when the host process provides an inherited-context runner.
+
+```yaml
+cron:
+  - name: nightly status
+    schedule: "0 2 * * *"
+    prompt: "Summarize the latest team status."
+    context: inherit
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `name` | string | `""` | Human-readable label used in `cron_list` |
+| `schedule` | string | required | 5- or 6-field cron expression |
+| `prompt` | string | required | Prompt to send when the job fires |
+| `context` | string | `"fresh"` | `fresh` uses an isolated invocation; `inherit` reuses the current session history and tools when available |
 
 ### Providers Section
 
