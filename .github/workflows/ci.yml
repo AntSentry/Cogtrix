@@ -167,10 +167,34 @@ jobs:
           echo "| OSV-scanner | ${{ steps.osv.outcome }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Safety | ${{ steps.safety.outcome }} |" >> $GITHUB_STEP_SUMMARY
 
-  # 4. Docker build validation (native per-arch)
+  # 4. Gate 1 — Synthetic quality harness (required check)
+  gate1:
+    name: Gate 1 — Quality harness
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --dev --extra api
+
+      - name: Run Gate 1 critical scenarios
+        run: uv run pytest tests/quality/ -m "critical" -q
+
+  # 5. Docker build validation (native per-arch)
   docker:
     name: Docker build (${{ matrix.platform }})
-    needs: [quality, test]
+    needs: [quality, test, gate1]
     if: github.event_name != 'push'
     continue-on-error: true   # advisory — Docker Hub rate limits can transiently block the pull
     strategy:
@@ -361,7 +385,7 @@ jobs:
     name: CI Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [quality, test, test-live, security, docker, publish, publish-manifest]
+    needs: [quality, test, gate1, test-live, security, docker, publish, publish-manifest]
     steps:
       - name: Post summary
         run: |
@@ -371,6 +395,7 @@ jobs:
           echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| Code quality (Black, Ruff, Pyright, Bandit) | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Tests + coverage | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gate 1 — Quality harness (critical scenarios) | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma container) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dependency security (OSV-scanner, Safety) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY
@@ -379,4 +404,4 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "---" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Toolchain:** py_compile · Black · Ruff (lint + isort) · Pyright · Bandit · OSV-scanner · Safety · pytest + coverage.py · Codecov · GHCR" >> $GITHUB_STEP_SUMMARY
+          echo "**Toolchain:** py_compile · Black · Ruff (lint + isort) · Pyright · Bandit · OSV-scanner · Safety · pytest + coverage.py · Codecov · GHCR · Gate 1 harness" >> $GITHUB_STEP_SUMMARY
