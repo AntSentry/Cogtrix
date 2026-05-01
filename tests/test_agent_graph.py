@@ -1476,6 +1476,29 @@ class TestExtendRunWiring:
         assert "extend_run" in available
         assert any(getattr(t, "name", "") == "extend_run" for t in active)
 
+    def test_extend_run_tool_is_not_duplicated_when_already_present(self):
+        from src.tools.extend_run import ExtendRunState
+
+        state = ExtendRunState()
+        existing_extend_tool = SimpleNamespace(name="extend_run")
+        active: list = [existing_extend_tool]
+        available: dict = {}
+        mock_llm = _make_mock_llm([AIMessage(content="done", id="m1")])
+
+        _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=active,
+            available_tools=available,
+            registry=_make_registry(),
+            approvals=set(),
+            extend_run_state=state,
+        )
+
+        assert active.count(existing_extend_tool) == 1
+        assert sum(1 for tool in active if getattr(tool, "name", "") == "extend_run") == 1
+        assert "extend_run" in available
+
     def test_extend_run_tool_absent_without_state(self):
         active: list = []
         available: dict = {}

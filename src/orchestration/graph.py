@@ -1211,7 +1211,8 @@ def build_agent_graph(
                 ),
                 args_schema=ExtendRunInput,
             )
-            active_tools_list.append(_extend_tool)
+            if not any(getattr(tool, "name", "") == "extend_run" for tool in active_tools_list):
+                active_tools_list.append(_extend_tool)
             available_tools["extend_run"] = _extend_tool
         except ImportError:
             pass
