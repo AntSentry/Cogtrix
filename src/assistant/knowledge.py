@@ -12,6 +12,7 @@ import atexit
 import concurrent.futures as _cf
 import hashlib
 import heapq
+import html
 import json
 import logging
 import threading
@@ -44,6 +45,8 @@ def _get_extraction_pool() -> _cf.ThreadPoolExecutor:
 _DEFAULT_FACTS_SUBDIR = "knowledge/facts.json"
 _DEFAULT_FAISS_SUBDIR = "vectordb/knowledge"
 _FAISS_SAVE_INTERVAL = 60.0
+_EXTRACT_FACTS_MAX_CHARS = 2000
+_SUSPICIOUS_ENTITY_NAMES = {"system", "admin", "password", "token"}
 
 _EXTRACT_FACTS_SYSTEM = """Extract durable factual knowledge from this conversation exchange.
 
@@ -77,6 +80,14 @@ class Fact:
 def _compute_hash(entity: str, fact: str) -> str:
     normalized = f"{entity.lower().strip()}::{fact.lower().strip()}"
     return hashlib.sha256(normalized.encode()).hexdigest()[:16]
+
+
+def _escape_extraction_text(value: str) -> str:
+    return html.escape(value[:_EXTRACT_FACTS_MAX_CHARS], quote=False)
+
+
+def _is_suspicious_entity_name(entity: str) -> bool:
+    return entity.lower().strip() in _SUSPICIOUS_ENTITY_NAMES
 
 
 class SharedKnowledgeStore:
@@ -294,7 +305,14 @@ class SharedKnowledgeStore:
         """Call the extraction LLM and parse the JSON result."""
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        user_content = f"User: {user_input}\n\nAssistant: {agent_response}"
+        user_content = (
+            "<user_input>\n"
+            f"{_escape_extraction_text(user_input)}\n"
+            "</user_input>\n"
+            "<agent_response>\n"
+            f"{_escape_extraction_text(agent_response)}\n"
+            "</agent_response>"
+        )
         messages = [
             SystemMessage(content=_EXTRACT_FACTS_SYSTEM),
             HumanMessage(content=user_content),
@@ -321,7 +339,23 @@ class SharedKnowledgeStore:
         if not isinstance(parsed, list):
             return []
 
-        return [item for item in parsed if isinstance(item, dict)]
+        facts: list[dict[str, str]] = []
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+
+            entity = str(item.get("entity", "")).strip()
+            fact = str(item.get("fact", "")).strip()
+            if not entity or not fact:
+                continue
+
+            if _is_suspicious_entity_name(entity):
+                log.warning("Knowledge extraction: rejected suspicious entity name: %s", entity)
+                continue
+
+            facts.append({"entity": entity, "fact": fact})
+
+        return facts
 
     # ------------------------------------------------------------------
     # Recall helpers
