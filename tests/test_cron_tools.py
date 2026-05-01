@@ -448,6 +448,57 @@ class TestCronScheduler:
             "fast",
         ]
 
+    def test_tick_continues_after_llm_exception(self, data_dir, caplog, monkeypatch):
+        """An LLM that raises RuntimeError must be caught so the scheduler can fire other jobs."""
+        import logging
+
+        import src.tools.cron_tools as _mod
+        from src.tools.cron_tools import CronScheduler
+
+        outputs: list[str] = []
+
+        class BrokenLLM:
+            def invoke(self, msgs):
+                raise RuntimeError("provider down")
+
+        class OKLLM:
+            def invoke(self, msgs):
+
+                class R:
+                    content = "ok"
+
+                return R()
+
+        call_count = 0
+
+        def factory():
+            nonlocal call_count
+            call_count += 1
+            return BrokenLLM() if call_count == 1 else OKLLM()
+
+        monkeypatch.setattr(_mod, "_llm_factory", factory)
+        monkeypatch.setattr(
+            _mod,
+            "_print_cron_output",
+            lambda job_name, prompt, response: outputs.append(response),
+        )
+
+        s = CronScheduler(data_dir)
+        broken_job = s.add("*/5 * * * *", "broken-job", name="broken")
+        ok_job = s.add("*/5 * * * *", "ok-job", name="ok")
+        with s._lock:
+            broken_job.next_run = time.time() - 1
+            ok_job.next_run = time.time() - 1
+
+        with caplog.at_level(logging.WARNING, logger="cogtrix.tools.cron"):
+            s._tick()
+
+        assert any("LLM call failed" in record.message for record in caplog.records)
+        assert outputs == [
+            "[LLM error: provider down]",
+            "ok",
+        ]
+
 
 # ── Tool functions ─────────────────────────────────────────────────────────────
 

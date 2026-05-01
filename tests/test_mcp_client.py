@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -652,6 +653,55 @@ class TestMCPManager:
 
         assert manager._connections == {}
         assert manager._tool_server_map == {}
+
+    def test_close_all_during_call_tool_does_not_crash(self):
+        """Calling close_all() while another thread is in call_tool() must not crash."""
+        import threading
+
+        manager = MCPManager()
+        cfg = MCPServerConfig(name="s", command="cmd")
+        mock_tool = _make_mock_tool()
+
+        async def fake_connect(self_conn: MCPConnection) -> None:
+            self_conn._tools = [mock_tool]
+
+        async def fake_close(_self_conn: MCPConnection) -> None:
+            pass
+
+        async def slow_call_tool(
+            _self_conn: MCPConnection, _name: str, _args: dict[str, Any]
+        ) -> str:
+            await asyncio.sleep(0.5)
+            return "slow-result"
+
+        with patch("src.mcp_client.MCP_AVAILABLE", True):
+            with patch.object(MCPConnection, "connect", fake_connect):
+                with patch.object(MCPConnection, "close", fake_close):
+                    with patch.object(MCPConnection, "call_tool", slow_call_tool):
+                        manager.connect_all([cfg])
+
+                        # Start a slow call_tool in a background thread
+                        call_result: list[str] = []
+
+                        def _call():
+                            try:
+                                call_result.append(manager.call_tool("s", "t", {}))
+                            except Exception as exc:
+                                call_result.append(f"Error: {exc}")
+
+                        t = threading.Thread(target=_call)
+                        t.start()
+
+                        # Give the call time to enter _run()
+                        time.sleep(0.05)
+
+                        # Close all while the call is in flight
+                        manager.close_all()
+
+                        t.join(timeout=3)
+
+        # The manager should be clean regardless of race outcome
+        assert manager._connections == {}
 
     def test_get_server_info_returns_correct_structure(self):
         manager = MCPManager()

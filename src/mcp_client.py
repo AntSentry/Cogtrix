@@ -595,6 +595,8 @@ class MCPManager:
         self.tools_ready = threading.Event()
         self.tools_ready.set()
         # Guard against auto-reconnect races during shutdown.
+        # TODO: unify _closing and _shutting_down (PR #448) after both land —
+        #       _shutting_down merged in next, _closing is in PR #510.
         self._closing = False
 
     # ── Internal event loop management ───────────────────────────────────────

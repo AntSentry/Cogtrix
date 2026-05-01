@@ -240,6 +240,46 @@ class TestAdminOrgListFilters:
         assert len(data["items"]) == 1
         assert data["items"][0]["name"] == "Pro Org"
 
+    def test_filter_combined(self, client, sf):
+        """Multiple filters applied together use AND logic."""
+
+        async def _seed():
+            async with sf() as session:
+                repo = OrganizationRepository(session)
+                o1 = await repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Alpha Corp",
+                    slug="alpha",
+                    plan="free",
+                )
+                o1.status = "active"
+                o2 = await repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Alpha Pro",
+                    slug="alpha-pro",
+                    plan="pro",
+                )
+                o2.status = "active"
+                o3 = await repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Beta Corp",
+                    slug="beta",
+                    plan="free",
+                )
+                o3.status = "inactive"
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        response = client.get(
+            "/api/v1/admin/orgs?name=Alpha&status=active&plan=free",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data["items"]) == 1
+        assert data["items"][0]["name"] == "Alpha Corp"
+
 
 class TestAdminOrgListMemberCount:
     def test_member_count_computed(self, client, sf):
