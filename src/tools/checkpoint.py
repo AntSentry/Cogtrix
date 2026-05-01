@@ -26,10 +26,13 @@ class CheckpointStore:
     def add(self, finding: str) -> int:
         """Record a finding. Returns the 1-based checkpoint index."""
         with self._lock:
+            cleaned = finding.strip()
+            if not cleaned:
+                raise ValueError("Checkpoint not recorded: finding must be non-empty.")
             if len(self._findings) >= self.max_checkpoints:
                 # Keep most recent, drop oldest
                 self._findings.pop(0)
-            self._findings.append(finding.strip())
+            self._findings.append(cleaned)
             return len(self._findings)
 
     def summary(self) -> str:
@@ -73,8 +76,11 @@ def create_checkpoint_tool(store: CheckpointStore) -> Any:
         return None
 
     def checkpoint(finding: str) -> str:
-        idx = store.add(finding)
-        return f"Checkpoint #{idx} recorded. Continue with the next step."
+        try:
+            idx = store.add(finding)
+            return f"Checkpoint #{idx} recorded. Continue with the next step."
+        except ValueError as exc:
+            return str(exc)
 
     return StructuredTool.from_function(
         func=checkpoint,
