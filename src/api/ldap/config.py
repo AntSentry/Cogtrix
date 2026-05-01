@@ -61,6 +61,8 @@ class LDAPConfig:
     org_id: str | None = field(default=None)
     default_role: str = field(default="user")
     page_size: int = field(default=200)
+    group_role_map: dict[str, str] = field(default_factory=dict)
+    group_role_default: str | None = field(default=None)
 
 
 def configure_ldap(config: LDAPConfig) -> None:

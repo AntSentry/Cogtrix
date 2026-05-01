@@ -139,6 +139,7 @@ def _fetch_ldap_users(
             for cogtrix_field, ldap_attr in attr_map.items():
                 raw = entry[ldap_attr].value if ldap_attr in entry else None
                 user_data[cogtrix_field] = str(raw) if raw else ""
+            user_data["dn"] = str(entry.entry_dn) if hasattr(entry, "entry_dn") else ""
             if user_data.get("username") and user_data.get("email"):
                 results.append(user_data)
 
@@ -160,6 +161,24 @@ def _fetch_ldap_users(
             pass
     log.info("LDAP: fetched %d users from %s", len(results), config.server_url)
     return results
+
+
+def _resolve_role_from_groups(
+    config: LDAPConfig, group_entries: list[dict[str, str]]
+) -> str | None:
+    """Map LDAP group DNs to a Cogtrix role using ``config.group_role_map``.
+
+    Walks the map in insertion order — first match wins.  Falls back to
+    ``config.group_role_default`` when no group matches.  Returns ``None``
+    when the map is empty so callers can skip the update.
+    """
+    if not config.group_role_map:
+        return None
+    group_dns = {g["dn"] for g in group_entries}
+    for group_dn, role in config.group_role_map.items():
+        if group_dn in group_dns:
+            return role
+    return config.group_role_default
 
 
 async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
@@ -214,6 +233,7 @@ async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
     for entry in entries:
         username = entry["username"]
         email = entry["email"]
+        user = None
         try:
             existing = await user_repo.get_by_username(username, org_id=org_id)
             if existing is None:
@@ -222,12 +242,14 @@ async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
                     # User belongs to a specific different org — skip.
                     result.errors.append(f"Username {username!r} exists in another org — skipping")
                     result.skipped += 1
+                    continue
                 elif conflict is not None and conflict.org_id is None:
                     # User exists but unassigned — reassign to this org.
                     await user_repo.assign_org(conflict.id, org_id)
                     result.updated += 1
+                    user = conflict
                 else:
-                    await user_repo.create(
+                    user = await user_repo.create(
                         user_id=str(uuid.uuid4()),
                         username=username,
                         email=email,
@@ -240,6 +262,20 @@ async def sync_users(config: LDAPConfig, db: AsyncSession) -> LDAPSyncResult:
                 if existing.email.lower() != email.lower():
                     existing.email = email.lower()
                 result.updated += 1
+                user = existing
+
+            # Group-to-role mapping (Phase 2.1.4)
+            if user is not None and config.group_role_map:
+                try:
+                    user_groups = await search_groups_async(config, user_dn=entry.get("dn", ""))
+                except Exception as exc:
+                    result.errors.append(f"Failed to fetch groups for {username}: {exc}")
+                    log.warning("LDAP group search failed for %s: %s", username, exc)
+                    user_groups = []
+
+                resolved_role = _resolve_role_from_groups(config, user_groups)
+                if resolved_role is not None and user.role != resolved_role:
+                    await user_repo.update_role(user.id, resolved_role)
         except Exception as exc:
             result.errors.append(f"Failed to provision {username}: {exc}")
             result.skipped += 1
@@ -265,6 +301,7 @@ def search_groups(
     config: LDAPConfig,
     *,
     group_filter: str = "(objectClass=group)",
+    user_dn: str | None = None,
     conn: Connection | None = None,
 ) -> list[dict[str, str]]:
     """Search LDAP/AD for group entries.
@@ -274,12 +311,15 @@ def search_groups(
         group_filter: LDAP filter for selecting groups.
                       Default ``(objectClass=group)`` works for Active
                       Directory; OpenLDAP may need ``(objectClass=groupOfNames)``.
+        user_dn:      If provided, return only groups that list this DN as a
+                      member (filter: ``(&(objectClass=group)(member=USER_DN))``).
         conn:         Optional existing connection (pool borrow).
 
     Returns:
         List of group dicts with keys: ``dn``, ``name``, ``description``.
     """
     from ldap3 import SUBTREE  # type: ignore[import]
+    from ldap3.utils.conv import escape_filter_chars  # type: ignore[import]
 
     one_shot = conn is None
     if one_shot:
@@ -291,13 +331,19 @@ def search_groups(
         if not conn.bind():
             raise RuntimeError(f"LDAP bind failed: {conn.result}")
 
+    if user_dn:
+        escaped = escape_filter_chars(user_dn)
+        filter_str = f"(&(objectClass=group)(member={escaped}))"
+    else:
+        filter_str = group_filter
+
     results: list[dict[str, str]] = []
     page_cookie: bytes | None = None
 
     while True:
         conn.search(
             search_base=config.search_base,
-            search_filter=group_filter,
+            search_filter=filter_str,
             search_scope=SUBTREE,
             attributes=["cn", "description", "distinguishedName"],
             paged_size=config.page_size,
@@ -337,7 +383,9 @@ def search_groups(
 
 
 async def search_groups_async(
-    config: LDAPConfig, group_filter: str = "(objectClass=group)"
+    config: LDAPConfig,
+    group_filter: str = "(objectClass=group)",
+    user_dn: str | None = None,
 ) -> list[dict[str, str]]:
     """Async wrapper around ``search_groups`` using the connection pool."""
     import asyncio
@@ -346,4 +394,6 @@ async def search_groups_async(
 
     pool = get_pool(config)
     with pool.borrow() as conn:
-        return await asyncio.to_thread(search_groups, config, group_filter=group_filter, conn=conn)
+        return await asyncio.to_thread(
+            search_groups, config, group_filter=group_filter, user_dn=user_dn, conn=conn
+        )
