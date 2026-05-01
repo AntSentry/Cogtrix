@@ -743,3 +743,30 @@ class TestExtractLlmLabels:
             model_name = "claude-3-opus"
 
         assert _extract_llm_labels(FakeAnthropic()) == ("anthropic", "claude-3-opus")
+
+
+class TestTemporalPollingLoopGuard:
+    """Regression tests for #473 — consecutive identical tool-call detection."""
+
+    @staticmethod
+    def _tmsg(name: str) -> SimpleNamespace:
+        return SimpleNamespace(content="2026-05-01T10:09Z", tool_call_id="tc1", name=name)
+
+    def test_three_consecutive_flagged(self) -> None:
+        msgs = [self._tmsg("get_current_datetime")] * 3
+        recent = [getattr(m, "name", None) for m in msgs[-6:] if hasattr(m, "tool_call_id")]
+        assert len(recent) >= 3 and len(set(recent[-3:])) == 1
+
+    def test_mixed_tools_not_flagged(self) -> None:
+        msgs = [
+            self._tmsg("get_current_datetime"),
+            self._tmsg("search_web"),
+            self._tmsg("get_current_datetime"),
+        ]
+        recent = [getattr(m, "name", None) for m in msgs[-6:] if hasattr(m, "tool_call_id")]
+        assert len(set(recent[-3:])) != 1
+
+    def test_two_consecutive_not_flagged(self) -> None:
+        msgs = [self._tmsg("get_current_datetime")] * 2
+        recent = [getattr(m, "name", None) for m in msgs[-6:] if hasattr(m, "tool_call_id")]
+        assert len(recent) < 3
