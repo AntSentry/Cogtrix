@@ -159,10 +159,12 @@ src/
 │   │   ├── assistant.py      # Start/stop assistant, channel management, phonebook, outbound, campaigns (24 endpoints)
 │   │   ├── workflows.py      # Workflow CRUD, per-workflow docs, chat bindings (11 endpoints)
 │   │   ├── users.py          # User management: list, create, update role, delete (5 admin endpoints)
+│   │   ├── admin.py          # Organization list, global stats (2 admin endpoints)
 │   │   ├── rag.py            # Upload documents, list, delete, query knowledge base (5 endpoints)
 │   │   ├── mcp.py            # List servers, connect, disconnect, restart, list tools (5 endpoints)
 │   │   ├── system.py         # Server info, shutdown; live log WebSocket (2 REST + 1 WS endpoint)
 │   │   ├── health.py         # Liveness (/health) and readiness (/health/ready) probes (2 endpoints)
+│   │   ├── metrics.py        # Prometheus metrics export (1 endpoint)
 │   │   ├── plans.py          # Plan CRUD, assign to org (8 endpoints)
 │   │   ├── usage.py          # Usage summary, per-event records, manual record (3 endpoints)
 │   │   ├── enforcement.py    # Plan limit snapshot and headroom (1 endpoint)
@@ -173,7 +175,9 @@ src/
 │   │   ├── scim.py           # SCIM 2.0 user provisioning — RFC 7643/7644 (7 endpoints)
 │   │   ├── ldap.py           # LDAP/AD sync: config, trigger, status (3 endpoints)
 │   │   ├── jit.py            # Just-in-time provisioning config and policies (3 endpoints)
-│   │   └── billing.py        # Stripe billing: Checkout, Customer Portal, subscription, webhook (4 endpoints)
+│   │   ├── billing.py        # Stripe billing: Checkout, Customer Portal, subscription, webhook (4 endpoints)
+│   │   ├── agents.py         # Named agent configuration: list, get (2 endpoints)
+│   │   └── tasks.py          # Background task queue: submit, list, get, cancel, log (5 endpoints)
 │   ├── schemas/
 │   │   ├── auth.py           # Auth request/response models
 │   │   ├── session.py        # Session models
@@ -207,11 +211,15 @@ src/
 ├── memory/
 │   ├── base.py            # Abstract base classes
 │   ├── factory.py         # Memory mode factory
+│   ├── mode_selector.py   # Heuristic memory mode classifier (conversation / code / reasoning)
 │   ├── manager.py         # BaseMemoryManager + hybrid memory logic + _sanitize_session_id()
 │   ├── context.py         # MemoryContext data structure
 │   ├── json_store.py      # JSON file persistence
 │   ├── summarizer.py      # LLM-based incremental summarization
+│   ├── distillation.py    # Extract durable facts from rolling memory summary
+│   ├── facts.py           # Persistent distilled facts for long-lived sessions
 │   ├── recall.py          # Per-session FAISS vector store for semantic recall
+│   ├── tier_cache.py      # Tiered Context Cache (TCC) data structures and assembly
 │   └── modes/
 │       ├── conversation.py  # General chat mode
 │       ├── code.py          # Code development mode

@@ -745,14 +745,14 @@ Cogtrix includes six search providers. DuckDuckGo is always available with no se
 | Brave | `brave_search` | Included (`requests`) | `BRAVE_API_KEY` | 2 000/month |
 | Google | `google_search` | Included (`requests`) | `GOOGLE_API_KEY` + `GOOGLE_CSE_ID` | 100/day |
 | SerpAPI | `serpapi_search` | `google-search-results` | `SERPAPI_API_KEY` | 100/month |
-| SearXNG | `searxng_search` | Included (`requests`) | `SEARXNG_BASE_URL` | Self-hosted |
+| SearXNG | `searxng_search` | Included (`requests`) | `SEARXNG_URL` | Self-hosted |
 
 **Configuring SearXNG:**
 
-[SearXNG](https://docs.searxng.org/) is a self-hosted meta-search engine. To enable it, set `SEARXNG_BASE_URL` to your instance URL:
+[SearXNG](https://docs.searxng.org/) is a self-hosted meta-search engine. To enable it, set `SEARXNG_URL` to your instance URL:
 
 ```bash
-export SEARXNG_BASE_URL=http://localhost:8888
+export SEARXNG_URL=http://localhost:8888
 ```
 
 Or in config YAML:
@@ -760,7 +760,7 @@ Or in config YAML:
 ```yaml
 services:
   searxng:
-    base_url: http://localhost:8888
+    url: http://localhost:8888
 ```
 
 The `searxng_search` tool becomes available automatically once the URL is configured.
@@ -1287,7 +1287,7 @@ Rate limit violations are recorded but do not increment the security violation c
 | `GOOGLE_API_KEY` | Google Custom Search API key | `AIza...` |
 | `GOOGLE_CSE_ID` | Google Programmable Search Engine ID | `abc123...` |
 | `SERPAPI_API_KEY` | SerpAPI search API key | `...` |
-| `SEARXNG_BASE_URL` | SearXNG instance URL. When set, enables the `searxng_search` tool. | `http://localhost:8888` |
+| `SEARXNG_URL` | SearXNG instance URL. When set, enables the `searxng_search` tool. | `http://localhost:8888` |
 | `COGTRIX_WHATSAPP_URL` | Waha server URL | `http://localhost:3000` |
 | `COGTRIX_WHATSAPP_API_KEY` | Waha API key | `yoursecretkey` |
 | `COGTRIX_WHATSAPP_SESSION` | Waha session name | `default` |
