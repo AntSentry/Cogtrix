@@ -10,6 +10,7 @@ No system packages required — ``ldap3`` is a pure-Python implementation.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from dataclasses import dataclass, field
 
@@ -17,6 +18,50 @@ log = logging.getLogger("cogtrix.api.ldap")
 
 _lock = threading.Lock()
 _ldap_config: LDAPConfig | None = None
+
+# Valid objectClass values for user and group filters.
+_ALLOWED_USER_OBJECT_CLASSES = {"person", "user", "inetOrgPerson"}
+_ALLOWED_GROUP_OBJECT_CLASSES = {"group", "groupOfNames"}
+
+# Simple LDAP filter validator — rejects OR (|), wildcard objectClass,
+# and anything that does not start with a recognized (objectClass=…) pattern.
+_ldap_filter_re = re.compile(
+    r"^\((?:objectClass=(person|user|inetOrgPerson|group|groupOfNames)"
+    r"|&\(objectClass=(person|user|inetOrgPerson|group|groupOfNames)\).+)\)$"
+)
+
+
+def _validate_ldap_filter(filter_str: str, allowed_classes: set[str]) -> None:
+    """Raise ValueError if *filter_str* is not a safe, allow-listed LDAP filter.
+
+    Rules:
+    - Must start with ``(`` and end with ``)``.
+    - Must not contain ``|`` (OR operator).
+    - Must not use ``*`` as an objectClass value.
+    - Must match ``(objectClass=<allowed>)`` or
+      ``(&(objectClass=<allowed>)(...))``.
+    """
+    if not filter_str or filter_str[0] != "(" or filter_str[-1] != ")":
+        raise ValueError(f"LDAP filter must be a parenthesized expression: {filter_str!r}")
+    if "|" in filter_str:
+        raise ValueError(f"LDAP filter contains disallowed OR operator '|': {filter_str!r}")
+    if "(objectClass=*)" in filter_str or "(objectClass=* )" in filter_str:
+        raise ValueError(f"LDAP filter uses wildcard objectClass: {filter_str!r}")
+
+    # Extract objectClass value from simple or AND-wrapped filter.
+    oc_match = re.search(r"objectClass=([^)]+)", filter_str)
+    if not oc_match:
+        raise ValueError(f"LDAP filter must target objectClass: {filter_str!r}")
+    oc_value = oc_match.group(1).strip()
+    if oc_value not in allowed_classes:
+        raise ValueError(
+            f"LDAP filter objectClass '{oc_value}' not in allowlist "
+            f"{sorted(allowed_classes)}: {filter_str!r}"
+        )
+
+    # Ensure the overall shape is valid.
+    if not _ldap_filter_re.match(filter_str):
+        raise ValueError(f"LDAP filter has invalid structure: {filter_str!r}")
 
 
 @dataclass
@@ -66,7 +111,11 @@ class LDAPConfig:
 
 
 def configure_ldap(config: LDAPConfig) -> None:
-    """Register the LDAP configuration. Thread-safe; replaces any prior config."""
+    """Register the LDAP configuration. Thread-safe; replaces any prior config.
+
+    Validates *search_filter* before accepting the config.
+    """
+    _validate_ldap_filter(config.search_filter, _ALLOWED_USER_OBJECT_CLASSES)
     global _ldap_config
     with _lock:
         _ldap_config = config

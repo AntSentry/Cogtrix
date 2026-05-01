@@ -34,7 +34,12 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 from src.api.db.engine import Base  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
-from src.api.ldap.config import LDAPConfig  # noqa: E402
+from src.api.ldap.config import (  # noqa: E402
+    _ALLOWED_GROUP_OBJECT_CLASSES,
+    _ALLOWED_USER_OBJECT_CLASSES,
+    LDAPConfig,
+    _validate_ldap_filter,
+)
 from src.api.ldap.sync import LDAPSyncResult, _fetch_ldap_users, sync_users  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -548,3 +553,113 @@ class TestSyncUsersGroupRoleMapping:
                 mock_search.assert_not_called()
 
         asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# LDAP filter validation (security — issue #429)
+# ---------------------------------------------------------------------------
+
+
+class TestValidateLDAPFilter:
+    """_validate_ldap_filter rejects overly broad or malformed filters."""
+
+    # -- valid user filters --
+
+    def test_valid_person_filter(self):
+        _validate_ldap_filter("(objectClass=person)", _ALLOWED_USER_OBJECT_CLASSES)
+
+    def test_valid_user_filter(self):
+        _validate_ldap_filter("(objectClass=user)", _ALLOWED_USER_OBJECT_CLASSES)
+
+    def test_valid_inetorgperson_filter(self):
+        _validate_ldap_filter("(objectClass=inetOrgPerson)", _ALLOWED_USER_OBJECT_CLASSES)
+
+    def test_valid_and_wrapped_person_filter(self):
+        _validate_ldap_filter("(&(objectClass=person)(cn=foo))", _ALLOWED_USER_OBJECT_CLASSES)
+
+    def test_valid_and_wrapped_user_filter(self):
+        _validate_ldap_filter(
+            "(&(objectClass=user)(department=engineering))",
+            _ALLOWED_USER_OBJECT_CLASSES,
+        )
+
+    # -- valid group filters --
+
+    def test_valid_group_filter(self):
+        _validate_ldap_filter("(objectClass=group)", _ALLOWED_GROUP_OBJECT_CLASSES)
+
+    def test_valid_groupofnames_filter(self):
+        _validate_ldap_filter("(objectClass=groupOfNames)", _ALLOWED_GROUP_OBJECT_CLASSES)
+
+    def test_valid_and_wrapped_group_filter(self):
+        _validate_ldap_filter(
+            "(&(objectClass=group)(cn=admins))",
+            _ALLOWED_GROUP_OBJECT_CLASSES,
+        )
+
+    # -- invalid filters --
+
+    def test_rejects_unparenthesized_filter(self):
+        with pytest.raises(ValueError, match="parenthesized"):
+            _validate_ldap_filter("objectClass=person", _ALLOWED_USER_OBJECT_CLASSES)
+
+    def test_rejects_or_operator(self):
+        with pytest.raises(ValueError, match="OR operator"):
+            _validate_ldap_filter(
+                "(|(objectClass=person)(objectClass=user))",
+                _ALLOWED_USER_OBJECT_CLASSES,
+            )
+
+    def test_rejects_wildcard_objectclass(self):
+        with pytest.raises(ValueError, match="wildcard objectClass"):
+            _validate_ldap_filter("(objectClass=*)", _ALLOWED_USER_OBJECT_CLASSES)
+
+    def test_rejects_unknown_objectclass(self):
+        with pytest.raises(ValueError, match="not in allowlist"):
+            _validate_ldap_filter(
+                "(objectClass=organizationalUnit)",
+                _ALLOWED_USER_OBJECT_CLASSES,
+            )
+
+    def test_rejects_and_without_objectclass(self):
+        with pytest.raises(ValueError, match="must target objectClass"):
+            _validate_ldap_filter("(&(cn=foo)(mail=bar))", _ALLOWED_USER_OBJECT_CLASSES)
+
+    def test_rejects_invalid_structure(self):
+        with pytest.raises(ValueError, match="invalid structure"):
+            _validate_ldap_filter(
+                "(objectClass=person)(cn=foo)",
+                _ALLOWED_USER_OBJECT_CLASSES,
+            )
+
+
+class TestConfigureLdapValidatesFilter:
+    """configure_ldap rejects configs with unsafe search_filter values."""
+
+    def test_rejects_broad_filter_at_configure_time(self):
+        from src.api.ldap.config import configure_ldap
+
+        bad_config = LDAPConfig(
+            server_url="ldap://example.com:389",
+            bind_dn="cn=svc,dc=example,dc=com",
+            bind_password="secret",
+            search_base="ou=users,dc=example,dc=com",
+            search_filter="(|(objectClass=*))",
+            use_ssl=False,
+        )
+        with pytest.raises(ValueError, match="OR operator"):
+            configure_ldap(bad_config)
+
+    def test_accepts_safe_filter_at_configure_time(self):
+        from src.api.ldap.config import configure_ldap, get_ldap_config
+
+        good_config = LDAPConfig(
+            server_url="ldap://example.com:389",
+            bind_dn="cn=svc,dc=example,dc=com",
+            bind_password="secret",
+            search_base="ou=users,dc=example,dc=com",
+            search_filter="(&(objectClass=person)(department=engineering))",
+            use_ssl=False,
+        )
+        configure_ldap(good_config)
+        assert get_ldap_config() is not None
