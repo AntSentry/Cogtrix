@@ -19,20 +19,19 @@ COPY pyproject.toml uv.lock ./
 # Install all production extras; strip test trees and dist-info RECORD files
 # to reduce the layer size before the venv is copied to the runtime stage.
 # __pycache__ cleanup is included for safety (no-op without --compile-bytecode).
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project \
+RUN uv sync --frozen --no-dev --no-install-project \
     --extra search \
     --extra anthropic \
     --extra google \
     --extra mcp \
     --extra science \
-    --extra api \
-    --extra rag && \
+    --extra api && \
     find /app/.venv -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true && \
     find /app/.venv -type d -name tests     -exec rm -rf {} + 2>/dev/null || true && \
     find /app/.venv -type d -name test      -exec rm -rf {} + 2>/dev/null || true && \
     find /app/.venv -name '*.dist-info/RECORD' -delete 2>/dev/null || true && \
-    find /app/.venv -name 'direct_url.json' -delete 2>/dev/null || true
+    find /app/.venv -name 'direct_url.json' -delete 2>/dev/null || true && \
+    rm -rf /root/.cache/uv
 
 # ── Stage 2: Runtime ─────────────────────────────────────────
 FROM python:3.13-slim@sha256:a0779d7c12fc20be6ec6b4ddc901a4fd7657b8a6bc9def9d3fde89ed5efe0a3d AS runtime
@@ -102,12 +101,13 @@ COPY --from=builder --link /app/.venv /app/.venv
 RUN mkdir -p \
         /data/history \
         /data/knowledge \
-        /data/log \
-        /data/output \
         /data/vectordb \
         /data/api/uploads \
         /data/assistant \
-        /data/workflows && \
+        /data/workflows \
+        /data/output \
+        /data/log \
+        /data/documents && \
     chown -R cogtrix:cogtrix /data && \
     mkdir -p /run/cogtrix && \
     chown cogtrix:cogtrix /run/cogtrix
@@ -118,6 +118,7 @@ RUN chmod +x /app/docker-entrypoint.sh
 COPY alembic/ ./alembic/
 COPY cogtrix.py ./
 COPY src/ ./src/
+COPY docs/ ./docs/
 
 VOLUME /data
 
