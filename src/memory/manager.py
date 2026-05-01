@@ -226,6 +226,7 @@ class BaseMemoryManager(ABC):
 
         # Optional vector recall (set via set_embeddings())
         self._vector_store: Any = None  # SessionVectorStore | None
+        self._facts_store: Any = None
 
         # Lazy embedding config — populated by set_embedding_config(); the
         # provider is instantiated on first actual use to avoid blocking startup.
@@ -395,6 +396,19 @@ class BaseMemoryManager(ABC):
         except Exception as exc:
             log.warning("Failed to load hybrid meta: %s", exc)
 
+    def _get_facts_store(self) -> Any:
+        """Return the persistent facts store for this session."""
+        if self._facts_store is None:
+            from src.memory.facts import PersistentFactsStore
+
+            base: Path = getattr(self.store, "base_path", Path("data/history"))
+            storage_dir = base.parent / "memory" / "facts"
+            self._facts_store = PersistentFactsStore(
+                self.session_id,
+                storage_dir=str(storage_dir),
+            )
+        return self._facts_store
+
     def _get_summary_max_age_hours(self) -> float | int | None:
         """Return the configured summary TTL in hours, if any."""
         mode_config = getattr(self, "_mode_config", None)
@@ -422,7 +436,7 @@ class BaseMemoryManager(ABC):
                 age_hours,
                 max_age_hours,
             )
-            self._reset_summary_state()
+            self.reset_summary()
 
     def _check_summary_token_ttl(self) -> None:
         """Reset the rolling summary when token churn exceeds threshold."""
@@ -828,6 +842,11 @@ class BaseMemoryManager(ABC):
             summary = self._summary
         if summary:
             parts.append(f"Conversation summary (older context):\n{summary}")
+
+        facts_snapshot = self._get_facts_store().load()
+        if facts_snapshot and facts_snapshot.facts:
+            parts.append("Persistent context from prior sessions:")
+            parts.extend(f"• {fact}" for fact in facts_snapshot.facts)
 
         # Materialise the embedding provider on first use if only config was stored.
         self._ensure_embeddings_initialized()
@@ -1298,9 +1317,25 @@ class BaseMemoryManager(ABC):
         only the incremental summary and its coverage index are reset.
         """
         self.join_background()
+        should_distill = bool(
+            self._summary and self._llm is not None and self.config.get("distill_on_expire", True)
+        )
+        if should_distill:
+            try:
+                from src.memory.distillation import distill_summary
+
+                facts = distill_summary(self._llm, self._summary or "")
+                if facts:
+                    self._get_facts_store().save(
+                        facts,
+                        ttl_days=int(self.config.get("facts_ttl_days", 7)),
+                    )
+            except Exception as exc:
+                log.warning("Fact distillation failed: %s", exc)
         with self._hybrid_lock:
             self._summary = None
             self._summary_msg_idx = 0
+            self._summary_last_updated_at = None
         self._save_hybrid_meta()
         log.info("Rolling summary reset for session %s", self.session_id)
 
@@ -1318,6 +1353,7 @@ class BaseMemoryManager(ABC):
             self._tier_cache_ready = False
         if self._vector_store is not None:
             self._vector_store.clear()
+        self._get_facts_store().clear()
         # Remove persisted meta file
         try:
             meta_path = self._hybrid_meta_path()

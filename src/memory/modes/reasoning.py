@@ -82,6 +82,8 @@ class ReasoningMemoryManager(BaseMemoryManager):
         "prefix_max_stale_turns": 3,
         "summary_max_age_hours": 24,
         "summary_max_uncovered_tokens": 32_000,
+        "distill_on_expire": True,
+        "facts_ttl_days": 7,
     }
 
     def __init__(

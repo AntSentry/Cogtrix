@@ -51,6 +51,8 @@ class ConversationMemoryManager(BaseMemoryManager):
         "summary_threshold": 35,
         "summary_max_age_hours": None,
         "summary_max_uncovered_tokens": 16_000,
+        "distill_on_expire": False,
+        "facts_ttl_days": 7,
         "entity_extraction": False,
         "rag_enabled": False,
         "rag_top_k": 3,
