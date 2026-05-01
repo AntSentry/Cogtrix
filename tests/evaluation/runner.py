@@ -160,8 +160,13 @@ class EvalResult:
 # ── LLM instantiation ─────────────────────────────────────────────────────────
 
 
-def _build_llm(model: ModelConfig) -> Any:
+def _build_llm(model: ModelConfig, temperature: float | None = None) -> Any:
     """Return a LangChain-compatible LLM for the given model config.
+
+    Args:
+        model: Model configuration.
+        temperature: Optional sampling temperature (0.0 = deterministic).
+            Passed through to the provider constructor when supported.
 
     Raises:
         ImportError: If the required provider package is not installed.
@@ -171,27 +176,31 @@ def _build_llm(model: ModelConfig) -> Any:
     if not api_key:
         raise OSError(f"Model '{model.id}' requires env var {model.env_key} to be set.")
 
+    kwargs: dict[str, Any] = {}
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+
     if model.provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
-        return ChatAnthropic(model=model.model_id, api_key=api_key)
+        return ChatAnthropic(model=model.model_id, api_key=api_key, **kwargs)
 
     if model.provider == "openai":
         from langchain_openai import ChatOpenAI
 
-        return ChatOpenAI(model=model.model_id, api_key=api_key)
+        return ChatOpenAI(model=model.model_id, api_key=api_key, **kwargs)
 
     if model.provider == "openai_compatible":
         from langchain_openai import ChatOpenAI
 
         if not model.base_url:
             raise ValueError(f"Model '{model.id}' is openai_compatible but has no base_url.")
-        return ChatOpenAI(model=model.model_id, api_key=api_key, base_url=model.base_url)
+        return ChatOpenAI(model=model.model_id, api_key=api_key, base_url=model.base_url, **kwargs)
 
     if model.provider == "google":
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        return ChatGoogleGenerativeAI(model=model.model_id, google_api_key=api_key)
+        return ChatGoogleGenerativeAI(model=model.model_id, google_api_key=api_key, **kwargs)
 
     if model.provider == "deepseek":
         from langchain_openai import ChatOpenAI
@@ -200,6 +209,7 @@ def _build_llm(model: ModelConfig) -> Any:
             model=model.model_id,
             api_key=api_key,
             base_url="https://api.deepseek.com/v1",
+            **kwargs,
         )
 
     raise ValueError(f"Unknown provider '{model.provider}' for model '{model.id}'.")
