@@ -77,6 +77,8 @@ class CodeDevelopmentMemoryManager(BaseMemoryManager):
         "max_files": 20,
         "summary_max_age_hours": None,
         "summary_max_uncovered_tokens": 16_000,
+        "distill_on_expire": False,
+        "facts_ttl_days": 7,
     }
 
     # Patterns for extracting file references
