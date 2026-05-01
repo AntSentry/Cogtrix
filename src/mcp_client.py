@@ -957,6 +957,11 @@ class MCPManager:
 
                 if tool_name != original_name:
                     lc_tool.name = tool_name
+                    loaded_as_note = f"(loaded as {tool_name})"
+                    if loaded_as_note not in lc_tool.description:
+                        lc_tool.description = (
+                            f"{lc_tool.description.rstrip()} {loaded_as_note}".strip()
+                        )
 
                 all_tools[tool_name] = lc_tool
                 self._tool_server_map[tool_name] = cfg.name

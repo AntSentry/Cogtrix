@@ -562,6 +562,8 @@ class TestMCPManager:
         manager.close_all()
         assert "duplicate_tool" in tools
         assert "server2_duplicate_tool" in tools
+        assert "(loaded as server2_duplicate_tool)" in tools["server2_duplicate_tool"].description
+        assert "(loaded as" not in tools["duplicate_tool"].description
 
     def test_call_tool_unknown_server_returns_error(self):
         manager = MCPManager()
