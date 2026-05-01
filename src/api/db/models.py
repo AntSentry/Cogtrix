@@ -253,6 +253,7 @@ class Organization(Base):
         DateTime(timezone=True), nullable=False, default=_now_utc, onupdate=_now_utc
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
 
     subscription: Mapped[Plan | None] = relationship("Plan")
 

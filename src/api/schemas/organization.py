@@ -125,3 +125,17 @@ class OrganizationUpdate(BaseModel):
         if v is not None and v not in _VALID_PLANS:
             raise ValueError(f"plan must be one of {sorted(_VALID_PLANS)}")
         return v
+
+
+class OrgSummary(BaseModel):
+    """Lightweight organization record for admin list views."""
+
+    id: str = Field(..., description="UUID v4 of the organization.")
+    name: str = Field(..., description="Human-readable organization name.")
+    slug: str = Field(..., description="URL-safe identifier.")
+    status: str = Field(..., description="Organization status: active, inactive, or suspended.")
+    plan: str = Field(..., description="Subscription plan.")
+    member_count: int = Field(..., description="Number of users in the organization.")
+    created_at: datetime = Field(..., description="UTC timestamp of creation.")
+
+    _ensure_created_utc = field_validator("created_at", mode="before")(ensure_utc)
