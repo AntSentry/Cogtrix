@@ -27,6 +27,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +63,22 @@ _scheduler: CronScheduler | None = None
 _llm_factory: Callable[[], Any] | None = None  # () -> BaseChatModel
 _job_runner: Callable[[CronJob], str] | None = None
 _data_dir: pathlib.Path = pathlib.Path("data/cron")
+
+# Per-request owner ID scopes all cron operations to the calling session (#424).
+# Set via set_cron_session_id() at session start; empty string = no isolation
+# (single-tenant / legacy deployments).
+_cron_session_id: ContextVar[str] = ContextVar("cron_session_id", default="")
+
+
+def set_cron_session_id(session_id: str) -> None:
+    """Bind all cron operations in the current context to *session_id*."""
+    _cron_session_id.set(session_id)
+
+
+def get_cron_session_id() -> str:
+    """Return the session ID bound to the current execution context."""
+    return _cron_session_id.get()
+
 
 _CHECK_INTERVAL = 10  # seconds between scheduler tick
 
@@ -130,6 +147,7 @@ class CronJob:
         "schedule",
         "prompt",
         "context",
+        "owner_id",
         "created_at",
         "last_run",
         "next_run",
@@ -144,6 +162,7 @@ class CronJob:
         prompt: str,
         created_at: float,
         context: str = "fresh",
+        owner_id: str = "",
         last_run: float | None = None,
         next_run: float | None = None,
         run_count: int = 0,
@@ -153,6 +172,7 @@ class CronJob:
         self.schedule = schedule
         self.prompt = prompt
         self.context = context
+        self.owner_id = owner_id
         self.created_at = created_at
         self.last_run = last_run
         self.next_run = next_run
@@ -170,6 +190,7 @@ class CronJob:
             "schedule": self.schedule,
             "prompt": self.prompt,
             "context": self.context,
+            "owner_id": self.owner_id,
             "created_at": self.created_at,
             "last_run": self.last_run,
             "next_run": self.next_run,
@@ -184,6 +205,7 @@ class CronJob:
             schedule=str(d["schedule"]),
             prompt=str(d["prompt"]),
             context=str(d.get("context", "fresh")),
+            owner_id=str(d.get("owner_id", "")),
             created_at=float(d.get("created_at", time.time())),
             last_run=float(d["last_run"]) if d.get("last_run") is not None else None,
             next_run=float(d["next_run"]) if d.get("next_run") is not None else None,
@@ -225,6 +247,7 @@ class CronScheduler:
         prompt: str,
         name: str = "",
         context: str = "fresh",
+        owner_id: str = "",
     ) -> CronJob:
         if not _HAS_CRONITER or _croniter is None:
             raise RuntimeError(
@@ -246,6 +269,7 @@ class CronScheduler:
                     and existing.prompt == prompt
                     and existing.name == effective_name
                     and existing.context == context
+                    and existing.owner_id == owner_id
                 ):
                     return existing
         next_run = _croniter(schedule, time.time()).get_next(float)
@@ -256,30 +280,48 @@ class CronScheduler:
             prompt=prompt,
             created_at=time.time(),
             context=context,
+            owner_id=owner_id,
             next_run=next_run,
         )
         with self._lock:
             self._jobs[job.id] = job
         self._save()
         log.info(
-            "Cron job %s added: schedule=%r next=%s",
+            "Cron job %s added: owner=%r schedule=%r next=%s",
             job.id,
+            owner_id or "(global)",
             schedule,
             job.next_run_human(),
         )
         return job
 
-    def remove(self, job_id: str) -> None:
+    def remove(self, job_id: str, owner_id: str = "") -> None:
+        """Remove a cron job by ID.
+
+        When *owner_id* is non-empty, raises PermissionError if the job
+        belongs to a different owner — prevents cross-tenant deletion (#424).
+        """
         with self._lock:
             if job_id not in self._jobs:
                 raise KeyError(f"No cron job with ID {job_id!r}.")
+            job = self._jobs[job_id]
+            if owner_id and job.owner_id and job.owner_id != owner_id:
+                raise PermissionError(f"Cron job {job_id!r} belongs to a different session.")
             del self._jobs[job_id]
         self._save()
-        log.info("Cron job %s removed", job_id)
+        log.info("Cron job %s removed by owner=%r", job_id, owner_id or "(global)")
 
-    def list_jobs(self) -> list[dict]:
+    def list_jobs(self, owner_id: str = "") -> list[dict]:
+        """Return jobs visible to *owner_id*.
+
+        When *owner_id* is non-empty, only jobs with a matching or empty
+        owner_id are returned, preventing cross-tenant enumeration (#424).
+        """
         with self._lock:
-            jobs = list(self._jobs.values())
+            if owner_id:
+                jobs = [j for j in self._jobs.values() if not j.owner_id or j.owner_id == owner_id]
+            else:
+                jobs = list(self._jobs.values())
         return [{**j.to_dict(), "next_run_human": j.next_run_human()} for j in jobs]
 
     # ── Internal loop ─────────────────────────────────────────────────────────
@@ -462,8 +504,9 @@ class CronRemoveInput(BaseModel):
 
 def cron_add(schedule: str, prompt: str, name: str = "", context: str = "fresh") -> str:
     """Add a recurring LLM prompt on a cron schedule."""
+    owner_id = get_cron_session_id()
     try:
-        job = _get_scheduler().add(schedule, prompt, name, context=context)
+        job = _get_scheduler().add(schedule, prompt, name, context=context, owner_id=owner_id)
     except (ValueError, RuntimeError) as exc:
         return f"Error: {exc}"
     return (
@@ -477,8 +520,8 @@ def cron_add(schedule: str, prompt: str, name: str = "", context: str = "fresh")
 
 
 def cron_list() -> str:
-    """List all scheduled cron jobs."""
-    jobs = _get_scheduler().list_jobs()
+    """List scheduled cron jobs visible to the current session."""
+    jobs = _get_scheduler().list_jobs(owner_id=get_cron_session_id())
     if not jobs:
         return "No cron jobs are scheduled."
     lines: list[str] = []
@@ -503,16 +546,18 @@ def cron_remove(job_id: str) -> str:
     - The job name (case-insensitive substring match).
     - The cron schedule expression (exact match).
 
+    Only jobs belonging to the current session can be removed (#424).
     If multiple jobs share the same name, all matching jobs are removed.
     """
+    owner_id = get_cron_session_id()
     scheduler = _get_scheduler()
-    jobs = scheduler.list_jobs()
+    jobs = scheduler.list_jobs(owner_id=owner_id)
 
     # Exact ID match first
     if any(j["id"] == job_id for j in jobs):
         try:
-            scheduler.remove(job_id)
-        except KeyError as exc:
+            scheduler.remove(job_id, owner_id=owner_id)
+        except (KeyError, PermissionError) as exc:
             return f"Error: {exc}"
         return f"Cron job {job_id!r} removed."
 
@@ -529,9 +574,9 @@ def cron_remove(job_id: str) -> str:
     removed = []
     for j in matches:
         try:
-            scheduler.remove(j["id"])
+            scheduler.remove(j["id"], owner_id=owner_id)
             removed.append(f"{j['id']} ({j.get('name', j.get('schedule'))})")
-        except KeyError:
+        except (KeyError, PermissionError):
             pass
     return f"Removed {len(removed)} cron job(s): {', '.join(removed)}."
 
