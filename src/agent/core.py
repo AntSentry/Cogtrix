@@ -311,6 +311,14 @@ def format_milestone_instructions(milestones: list) -> str:
 
 
 _DELEGATE_TOOL_NAMES: frozenset[str] = frozenset({"delegate_task", "delegate_parallel"})
+_MERGE_TOOL_NAMES: frozenset[str] = frozenset({"merge_pull_request", "github_merge_pull_request"})
+_MERGE_CI_GUARD_PROMPT = """### GitHub Merge Safety
+
+- Before every `merge_pull_request` call, fetch the current CI status first with `get_pull_request_status`.
+- Only proceed if the CI Summary check is `completed/success`.
+- If any check is `in_progress`, `queued`, `failure`, or missing, do not attempt the merge.
+- After `Repository rule violations`, do not retry the merge in the same session unless CI state has changed.
+"""
 
 
 def build_system_prompt(
@@ -387,6 +395,10 @@ def build_system_prompt(
 
     if milestone_instructions:
         parts.append(milestone_instructions)
+
+    merge_guard_enabled = bool(active_tool_names and active_tool_names & _MERGE_TOOL_NAMES)
+    if merge_guard_enabled:
+        parts.append(_MERGE_CI_GUARD_PROMPT)
 
     if decision_accountability_prompt:
         parts.append(decision_accountability_prompt)

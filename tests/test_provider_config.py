@@ -839,6 +839,17 @@ class TestBuildSystemPrompt:
         assert "reasoning" in prompt
         assert "ollama/qwen3:4b" in prompt
 
+    def test_merge_guard_included_only_for_merge_tools(self):
+        """The merge CI guard is injected only when merge tools are active."""
+        from src.agent.core import build_system_prompt
+
+        guarded = build_system_prompt(active_tool_names={"merge_pull_request"})
+        assert "Before every `merge_pull_request` call" in guarded
+        assert "get_pull_request_status" in guarded
+
+        unguarded = build_system_prompt(active_tool_names={"report_progress"})
+        assert "Before every `merge_pull_request` call" not in unguarded
+
 
 class TestContextCompressionConfig:
     """Tests for context_compression config parsing."""
