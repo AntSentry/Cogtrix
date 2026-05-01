@@ -199,7 +199,7 @@ async def login(
         detail={"code": "UNAUTHORIZED", "message": "Invalid username or password."},
     )
 
-    if user is None:
+    if user is None or not user.is_active:
         raise _invalid
 
     if not verify_password(body.password, user.password_hash):
@@ -267,7 +267,7 @@ async def refresh(
     # Get user for role
     user_repo = UserRepository(db)
     user = await user_repo.get_by_id(token_record.user_id)
-    if user is None:
+    if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},
