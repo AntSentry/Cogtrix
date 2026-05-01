@@ -190,6 +190,8 @@ markers = [
     "tier1: all Tier 1 metric scenarios",
     "tier2: Tier 2 warning metric scenarios",
     "live_llm: integration tests backed by the local Gemma 3 270M container (localhost:18080)",
+    "eval: Gate 2 live-LLM evaluation scenarios (call real APIs, incur cost — never on PR push)",
+    "smoke: Gate 2 smoke subset — one model per provider, ~$0.45/run, for release candidates",
 ]
 
 [tool.coverage.run]
