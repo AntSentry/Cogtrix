@@ -254,6 +254,35 @@ def _stable_tool_call_value(value: Any, seen: set[int] | None = None) -> Any:
     }
 
 
+def _apply_context_budget_guard(
+    response: Any,
+    *,
+    max_context_tokens: int | None,
+    tool_context_limit_pct: float,
+) -> Any:
+    """Return a warning AIMessage when tool calls exceed the turn budget."""
+    if not max_context_tokens or not getattr(response, "tool_calls", None):
+        return response
+
+    um = getattr(response, "usage_metadata", None)
+    if not um or not isinstance(um, dict):
+        return response
+
+    turn_input = um.get("input_tokens", 0)
+    if not isinstance(turn_input, int) or turn_input <= max_context_tokens * tool_context_limit_pct:
+        return response
+
+    from langchain_core.messages import AIMessage
+
+    pct_used = int(turn_input * 100 / max_context_tokens)
+    warning = (
+        f"[Context budget reached — {pct_used}% of {max_context_tokens:,} "
+        f"tokens used this turn (limit: {int(tool_context_limit_pct * 100)}%). "
+        "Tool execution halted. Summarising based on available information.]"
+    )
+    return AIMessage(content=warning, id=getattr(response, "id", None))
+
+
 _TOPIC_SWITCH_MESSAGE_WINDOW = 8
 _TOPIC_SWITCH_MAX_WORDS = 15
 _TOPIC_SWITCH_MIN_SIMILARITY = 0.40
@@ -2154,21 +2183,11 @@ def build_agent_graph(
         # If the model wants more tool calls but we've already consumed a large
         # fraction of the context window this turn, abort the loop by stripping
         # tool_calls from the response and injecting a warning.
-        if max_context_tokens and getattr(response, "tool_calls", None):
-            um = getattr(response, "usage_metadata", None)
-            if um and isinstance(um, dict):
-                turn_input = um.get("input_tokens", 0)
-                if turn_input > max_context_tokens * tool_context_limit_pct:
-                    pct_used = int(turn_input * 100 / max_context_tokens)
-                    warning = (
-                        f"[Context budget reached — {pct_used}% of {max_context_tokens:,} "
-                        f"tokens used this turn (limit: {int(tool_context_limit_pct * 100)}%). "
-                        "Tool execution halted. Summarising based on available information.]"
-                    )
-                    response = AIMessage(
-                        content=warning,
-                        id=getattr(response, "id", None),
-                    )
+        response = _apply_context_budget_guard(
+            response,
+            max_context_tokens=max_context_tokens,
+            tool_context_limit_pct=tool_context_limit_pct,
+        )
         # ── Decision accountability parsing (ADR-0052 M2) ────────────────────
         # When the feature is enabled, extract any structured plan/counter-plan
         # from the agent response, log it, and append an uncertainty note when

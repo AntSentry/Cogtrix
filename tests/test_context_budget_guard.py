@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock
 
+import pytest
 from langchain_core.messages import AIMessage
 
 
@@ -97,6 +98,37 @@ def test_guard_triggered_when_over_threshold():
     # The guard should have replaced the over-budget tool_call response with a warning
     assert not getattr(last, "tool_calls", []), "tool_calls should be stripped when over budget"
     assert "Context budget reached" in getattr(last, "content", "")
+
+
+@pytest.mark.parametrize(
+    ("input_tokens", "should_warn"),
+    [
+        (7_999, False),
+        (8_000, False),
+        (8_001, True),
+    ],
+)
+def test_apply_context_budget_guard_boundary_conditions(input_tokens, should_warn):
+    """The helper should only warn when the turn input exceeds the configured budget."""
+    from src.orchestration.graph import _apply_context_budget_guard
+
+    response = _make_ai_message(
+        tool_calls=[{"name": "search_web", "args": {}, "id": "c1", "type": "tool_call"}],
+        input_tokens=input_tokens,
+    )
+    guarded = _apply_context_budget_guard(
+        response,
+        max_context_tokens=10_000,
+        tool_context_limit_pct=0.80,
+    )
+
+    if should_warn:
+        assert guarded is not response
+        assert not getattr(guarded, "tool_calls", [])
+        assert "Context budget reached" in getattr(guarded, "content", "")
+    else:
+        assert guarded is response
+        assert getattr(guarded, "tool_calls", [])
 
 
 def test_guard_not_triggered_at_exact_threshold():
