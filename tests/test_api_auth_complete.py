@@ -65,6 +65,7 @@ def app():
                     raise
 
         _app.dependency_overrides[get_db] = _override
+        _app.state.test_session_factory = factory
         yield _app
 
     _asyncio.run(engine.dispose())
@@ -278,6 +279,30 @@ class TestLogin:
         r = client.post("/api/v1/auth/login", json={})
         assert r.status_code == 422
 
+    def test_login_inactive_user_returns_401(self, client):
+        """BUG-122: deactivated users must not be able to log in."""
+        import asyncio as _asyncio
+
+        from src.api.db.repositories.users import UserRepository
+
+        uname = f"inactive_login_{uuid.uuid4().hex[:6]}"
+        pw = _VALID_PASSWORD
+        _register(client, username=uname, password=pw)
+
+        async def _deactivate():
+            factory = client.app.state.test_session_factory
+            async with factory() as db:
+                repo = UserRepository(db)
+                user = await repo.get_by_username(uname)
+                await repo.set_active(user.id, False)
+                await db.commit()
+
+        _asyncio.run(_deactivate())
+
+        r = client.post("/api/v1/auth/login", json={"username": uname, "password": pw})
+        assert r.status_code == 401
+        assert r.json()["error"]["code"] == "UNAUTHORIZED"
+
 
 # ---------------------------------------------------------------------------
 # Refresh
@@ -368,6 +393,30 @@ class TestRefresh:
                 json={"refresh_token": "any.token.here"},
             )
         assert resp.status_code == 401
+
+    def test_refresh_inactive_user_returns_401(self, client):
+        """BUG-122: deactivated users must not be able to refresh tokens."""
+        import asyncio as _asyncio
+
+        from src.api.db.repositories.users import UserRepository
+
+        uname = f"inactive_refresh_{uuid.uuid4().hex[:6]}"
+        r = _register(client, username=uname)
+        refresh_token = r.json()["data"]["refresh_token"]
+
+        async def _deactivate():
+            factory = client.app.state.test_session_factory
+            async with factory() as db:
+                repo = UserRepository(db)
+                user = await repo.get_by_username(uname)
+                await repo.set_active(user.id, False)
+                await db.commit()
+
+        _asyncio.run(_deactivate())
+
+        resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+        assert resp.status_code == 401
+        assert resp.json()["error"]["code"] == "UNAUTHORIZED"
 
 
 # ---------------------------------------------------------------------------
