@@ -1364,10 +1364,15 @@ class TestDuplicateToolCallDetection:
         assert "Duplicate" not in tool_msgs[1].content
         assert mock_tool.invoke.call_count == 2
 
-    def test_non_serializable_args_still_deduplicate(self, caplog):
-        """Non-JSON tool args should still deduplicate via the repr fallback (#431)."""
-        call_a = {"name": "echo_tool", "args": {"payload": b"hello"}, "id": "c1"}
-        call_b = {"name": "echo_tool", "args": {"payload": b"hello"}, "id": "c2"}
+    def test_custom_object_args_still_deduplicate(self, caplog):
+        """BUG-489: structurally equal custom objects should deduplicate deterministically."""
+
+        class Payload:
+            def __init__(self, value: str) -> None:
+                self.value = value
+
+        call_a = {"name": "echo_tool", "args": {"payload": Payload("hello")}, "id": "c1"}
+        call_b = {"name": "echo_tool", "args": {"payload": Payload("hello")}, "id": "c2"}
         ai_msg_1 = AIMessage(content="", tool_calls=[call_a], id="m1")
         ai_msg_2 = AIMessage(content="", tool_calls=[call_b], id="m2")
         final = AIMessage(content="done", id="m3")
@@ -1396,7 +1401,9 @@ class TestDuplicateToolCallDetection:
         assert "Duplicate call" in tool_msgs[1].content
         assert "world" in tool_msgs[1].content
         assert mock_tool.invoke.call_count == 1
-        assert any("serialization failed" in record.message.lower() for record in caplog.records)
+        assert not any(
+            "serialization failed" in record.message.lower() for record in caplog.records
+        )
 
     def test_request_tools_exempt_from_dedup(self):
         """request_tools calls should never be deduplicated."""

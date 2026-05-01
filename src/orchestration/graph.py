@@ -15,7 +15,7 @@ import time
 import types
 import typing
 from collections import Counter, OrderedDict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -142,6 +142,116 @@ def _is_context_overflow_error(exc: Exception) -> bool:
     # String fallback — covers providers that embed the message in the exc string
     msg = str(exc).lower()
     return any(p in msg for p in _CONTEXT_OVERFLOW_PATTERNS)
+
+
+def _stable_tool_call_value(value: Any, seen: set[int] | None = None) -> Any:
+    """Return a deterministic JSON-safe representation for tool-call args."""
+    if seen is None:
+        seen = set()
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, bytes):
+        return {"__type__": "builtins.bytes", "__value__": value.hex()}
+    if isinstance(value, bytearray):
+        return {"__type__": "builtins.bytearray", "__value__": bytes(value).hex()}
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            "__type__": f"{type(value).__module__}.{type(value).__qualname__}",
+            "__state__": _stable_tool_call_value(asdict(value), seen),
+        }
+
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        try:
+            dumped = model_dump()
+        except Exception:
+            pass
+        else:
+            return {
+                "__type__": f"{type(value).__module__}.{type(value).__qualname__}",
+                "__state__": _stable_tool_call_value(dumped, seen),
+            }
+
+    obj_id = id(value)
+    if obj_id in seen:
+        return {
+            "__type__": f"{type(value).__module__}.{type(value).__qualname__}",
+            "__cycle__": True,
+        }
+
+    if isinstance(value, dict):
+        seen.add(obj_id)
+        try:
+            return {
+                str(key): _stable_tool_call_value(value[key], seen)
+                for key in sorted(value, key=lambda key: str(key))
+            }
+        finally:
+            seen.discard(obj_id)
+
+    if isinstance(value, list):
+        seen.add(obj_id)
+        try:
+            return [_stable_tool_call_value(item, seen) for item in value]
+        finally:
+            seen.discard(obj_id)
+
+    if isinstance(value, tuple):
+        seen.add(obj_id)
+        try:
+            return {
+                "__type__": "builtins.tuple",
+                "__items__": [_stable_tool_call_value(item, seen) for item in value],
+            }
+        finally:
+            seen.discard(obj_id)
+
+    if isinstance(value, (set, frozenset)):
+        seen.add(obj_id)
+        try:
+            items = [_stable_tool_call_value(item, seen) for item in value]
+            items.sort(key=lambda item: _json.dumps(item, sort_keys=True, separators=(",", ":")))
+            return {
+                "__type__": f"{type(value).__module__}.{type(value).__qualname__}",
+                "__items__": items,
+            }
+        finally:
+            seen.discard(obj_id)
+
+    if hasattr(value, "__dict__"):
+        seen.add(obj_id)
+        try:
+            return {
+                "__type__": f"{type(value).__module__}.{type(value).__qualname__}",
+                "__state__": {
+                    key: _stable_tool_call_value(attr, seen)
+                    for key, attr in sorted(vars(value).items())
+                    if not key.startswith("__")
+                },
+            }
+        finally:
+            seen.discard(obj_id)
+
+    slots = getattr(value, "__slots__", None)
+    if slots:
+        seen.add(obj_id)
+        try:
+            state: dict[str, Any] = {}
+            slot_names = (slots,) if isinstance(slots, str) else tuple(slots)
+            for slot in slot_names:
+                if hasattr(value, slot):
+                    state[slot] = _stable_tool_call_value(getattr(value, slot), seen)
+            return {
+                "__type__": f"{type(value).__module__}.{type(value).__qualname__}",
+                "__state__": state,
+            }
+        finally:
+            seen.discard(obj_id)
+
+    return {
+        "__type__": f"{type(value).__module__}.{type(value).__qualname__}",
+        "__value__": str(value),
+    }
 
 
 _TOPIC_SWITCH_MESSAGE_WINDOW = 8
@@ -2193,17 +2303,7 @@ def build_agent_graph(
         tool_obj = _tool_lookup.get(tool_name)
         if tool_obj is not None:
             tool_name = getattr(tool_obj, "name", tool_name) or tool_name
-        try:
-            args_json = _json.dumps(call.get("args", {}), sort_keys=True)
-        except (TypeError, ValueError):
-            _graph_log.warning(
-                "duplicate detection serialization failed for tool %s; using repr fallback",
-                tool_name,
-            )
-            try:
-                args_json = _json.dumps(call.get("args", {}), sort_keys=True, default=repr)
-            except (TypeError, ValueError):
-                args_json = repr(call.get("args", {}))
+        args_json = _json.dumps(_stable_tool_call_value(call.get("args", {})), sort_keys=True)
         return tool_name + ":" + args_json
 
     def _identical_error_signature(call: dict) -> str | None:
