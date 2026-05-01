@@ -1,26 +1,39 @@
 """Admin endpoints (admin role required).
 
 Endpoints:
-    GET /api/v1/admin/orgs — list all organizations (paginated, filterable)
+    GET /api/v1/admin/orgs  — list all organizations (paginated, filterable)
+    GET /api/v1/admin/stats — global system statistics (read-only)
 """
 
 from __future__ import annotations
 
 import base64
 import logging
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.auth import TokenData, require_admin
 from src.api.db import get_db
 from src.api.db.repositories.organization import OrganizationRepository
+from src.api.db.repositories.sessions import SessionRepository
+from src.api.db.repositories.users import UserRepository
 from src.api.schemas.common import APIResponse, CursorPage
-from src.api.schemas.organization import OrgSummary
+from src.api.schemas.organization import AdminStats, OrgSummary
 
 log = logging.getLogger("cogtrix.api.admin")
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
+
+
+def _get_mcp_server_count(request: Request) -> int:
+    """Return the number of configured MCP servers from app state config."""
+    cfg: Any = getattr(request.app.state, "config", None)
+    if cfg is None:
+        return 0
+    servers: dict[str, Any] = dict(getattr(cfg, "mcp_servers", {}) or {})
+    return len(servers)
 
 
 # ---------------------------------------------------------------------------
@@ -133,3 +146,50 @@ async def list_orgs(
         total=total,
     )
     return APIResponse(data=page)
+
+
+# ---------------------------------------------------------------------------
+# Global system stats
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/stats",
+    summary="Global system statistics",
+    description=(
+        "Return high-level system counters: total organizations, active sessions, "
+        "total users, and configured MCP servers. Admin only."
+    ),
+    response_model=APIResponse[AdminStats],
+    responses={
+        200: {"description": "Statistics returned."},
+        401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
+    },
+)
+async def get_stats(
+    request: Request,
+    current_user: TokenData = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> APIResponse[AdminStats]:
+    """Return global system statistics. Admin only.
+
+    Auth: admin bearer token required.
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
+    """
+    org_repo = OrganizationRepository(db)
+    session_repo = SessionRepository(db)
+    user_repo = UserRepository(db)
+
+    total_orgs = await org_repo.count_orgs()
+    active_sessions = await session_repo.count_all_active()
+    total_users = await user_repo.count_all()
+    mcp_server_count = _get_mcp_server_count(request)
+
+    stats = AdminStats(
+        total_orgs=total_orgs,
+        active_sessions=active_sessions,
+        total_users=total_users,
+        mcp_server_count=mcp_server_count,
+    )
+    return APIResponse(data=stats)

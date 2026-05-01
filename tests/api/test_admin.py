@@ -27,6 +27,7 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 from src.api.app import app  # noqa: E402
 from src.api.db.engine import Base  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
+from src.api.db.repositories.sessions import SessionRepository  # noqa: E402
 from src.api.db.repositories.users import UserRepository  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -309,3 +310,94 @@ class TestAdminOrgListMemberCount:
         data = response.json()["data"]
         assert len(data["items"]) == 1
         assert data["items"][0]["member_count"] == 3
+
+
+class TestAdminStatsAuth:
+    def test_non_admin_gets_403(self, client):
+        response = client.get(
+            "/api/v1/admin/stats",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    def test_admin_gets_200(self, client):
+        response = client.get(
+            "/api/v1/admin/stats",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert "total_orgs" in data
+        assert "active_sessions" in data
+        assert "total_users" in data
+        assert "mcp_server_count" in data
+
+
+class TestAdminStatsCounts:
+    def test_stats_match_seeded_data(self, client, sf):
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                session_repo = SessionRepository(session)
+
+                # Seed 2 orgs
+                org1 = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Stats Org 1",
+                    slug="stats-org-1",
+                    plan="free",
+                )
+                org2 = await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Stats Org 2",
+                    slug="stats-org-2",
+                    plan="pro",
+                )
+                await session.commit()
+
+                # Seed 4 users (2 per org)
+                for i in range(2):
+                    await user_repo.create(
+                        user_id=str(uuid.uuid4()),
+                        username=f"user{i}",
+                        email=f"user{i}@example.com",
+                        password_hash=hash_password("secret"),
+                        role="user",
+                        org_id=org1.id,
+                    )
+                for i in range(2, 4):
+                    await user_repo.create(
+                        user_id=str(uuid.uuid4()),
+                        username=f"user{i}",
+                        email=f"user{i}@example.com",
+                        password_hash=hash_password("secret"),
+                        role="user",
+                        org_id=org2.id,
+                    )
+                await session.commit()
+
+                # Seed 3 active sessions for the first user
+                first_user = await user_repo.get_by_username("user0")
+                assert first_user is not None
+                for i in range(3):
+                    await session_repo.create(
+                        user_id=first_user.id,
+                        name=f"Session {i}",
+                    )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        response = client.get(
+            "/api/v1/admin/stats",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["total_orgs"] == 2
+        assert data["total_users"] == 4
+        assert data["active_sessions"] == 3
