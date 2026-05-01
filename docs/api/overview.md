@@ -158,6 +158,19 @@ Pass `next_cursor` as the `?cursor=` query parameter to fetch the next page. Tre
 | Workflows | `/api/v1/assistant/workflows` | Manage workflow definitions and chat bindings |
 | Users | `/api/v1/users` | Admin-only user management |
 | System | `/api/v1/system` | System info and debug controls |
+| Agents | `/api/v1/agents` | Named agent configurations |
+| Tasks | `/api/v1/tasks` | Background task queue |
+| Teams | `/api/v1/teams` | Team management (org-scoped, admin) |
+| Workspaces | `/api/v1/workspaces` | Workspace management (org-scoped, admin) |
+| Cross-Workspace | `/api/v1/cross-workspace` | Inter-workspace messaging |
+| Plans | `/api/v1/plans` | Subscription plan definitions |
+| Usage | `/api/v1/usage` | Usage metering and records |
+| Enforcement | `/api/v1/enforcement` | Plan limit enforcement status |
+| Billing | `/api/v1/billing` | Stripe checkout and subscriptions |
+| SAML | `/api/v1/saml` | SAML 2.0 SSO |
+| LDAP | `/api/v1/ldap` | LDAP/AD sync |
+| JIT | `/api/v1/jit` | Just-in-time user provisioning |
+| SCIM | `/scim/v2/` | SCIM 2.0 user provisioning |
 | WebSocket — Session | `/ws/v1/sessions/{id}` | Real-time agent output and event streaming |
 | WebSocket — Logs | `/ws/v1/logs` | Live log streaming (admin only) |
 
@@ -217,4 +230,5 @@ The `docker/Dockerfile` healthcheck probes `GET /api/v1/health` and exits immedi
 - Building the React frontend? Start with `client-contract.md` for TypeScript types, then `webui-development-guide.md` for the full page-by-page integration guide.
 - Integrating with the WebSocket in detail? Read `websocket-protocol.md`.
 - Writing backend tests? Read `test-specification.md`.
+- Integrating with enterprise features (SAML, SCIM, billing, workspaces, teams)? Read `enterprise.md`.
 - Exploring interactively? Open `http://localhost:8000/api/v1/docs` (Swagger UI) with the server running.

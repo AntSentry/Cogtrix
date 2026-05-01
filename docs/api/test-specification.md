@@ -1187,7 +1187,156 @@ Every error code defined in `ERROR_CODES` must have at least one test case that 
 
 ---
 
-## Part 11 — Gaps and Risk Notes
+## Part 11 — Enterprise Endpoint Tests
+
+### 11.1 Agents
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-AGT-001 | `GET /api/v1/agents` | List agents | Bearer | 200, list of AgentOut |
+| EP-AGT-002 | `GET /api/v1/agents/{name}` | Get agent by name | Bearer | 200, AgentOut |
+| EP-AGT-003 | `GET /api/v1/agents/{name}` | Agent not found | Bearer | 404, AGENT_NOT_FOUND |
+
+### 11.2 Tasks
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-TSK-001 | `POST /api/v1/tasks` | Submit task | Bearer | 201, TaskOut |
+| EP-TSK-002 | `GET /api/v1/tasks` | List tasks | Bearer | 200, list of TaskOut |
+| EP-TSK-003 | `GET /api/v1/tasks?status=pending` | Filter by status | Bearer | 200, filtered list |
+| EP-TSK-004 | `GET /api/v1/tasks/{id}` | Get task | Bearer | 200, TaskOut |
+| EP-TSK-005 | `DELETE /api/v1/tasks/{id}` | Cancel task | Bearer | 200 |
+| EP-TSK-006 | `GET /api/v1/tasks/{id}/log` | Stream task log | Bearer | 200, text/plain |
+| EP-TSK-007 | `GET /api/v1/tasks/{id}` | Cross-user task access | Bearer (other user) | 403, TASK_ACCESS_DENIED |
+
+### 11.3 SAML
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-SAML-001 | `GET /api/v1/saml/metadata` | SP metadata | None | 200, XML |
+| EP-SAML-002 | `GET /api/v1/saml/sso` | Initiate SSO | None | 302 redirect |
+| EP-SAML-003 | `POST /api/v1/saml/acs` | ACS callback | None | 302 redirect or error |
+| EP-SAML-004 | `GET /api/v1/saml/metadata` | SAML not installed | None | 503, SAML_NOT_INSTALLED |
+
+### 11.4 LDAP
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-LDAP-001 | `GET /api/v1/ldap/status` | LDAP config status | Admin | 200, configured/ldap3_installed |
+| EP-LDAP-002 | `POST /api/v1/ldap/sync` | Trigger sync | Admin | 200 |
+| EP-LDAP-003 | `POST /api/v1/ldap/sync` | LDAP not configured | Admin | 503, LDAP_NOT_CONFIGURED |
+| EP-LDAP-004 | `POST /api/v1/ldap/sync` | LDAP not installed | Admin | 503, LDAP_NOT_INSTALLED |
+
+### 11.5 Teams
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-TEAM-001 | `GET /api/v1/teams` | List teams | Admin | 200, list of TeamOut |
+| EP-TEAM-002 | `POST /api/v1/teams` | Create team | Admin | 201, TeamOut |
+| EP-TEAM-003 | `GET /api/v1/teams/{id}` | Get team | Admin | 200, TeamOut |
+| EP-TEAM-004 | `PATCH /api/v1/teams/{id}` | Update team | Admin | 200, TeamOut |
+| EP-TEAM-005 | `DELETE /api/v1/teams/{id}` | Delete team | Admin | 200 |
+| EP-TEAM-006 | `GET /api/v1/teams/{id}/members` | List members | Admin | 200, list of MemberOut |
+| EP-TEAM-007 | `POST /api/v1/teams/{id}/members` | Add member | Admin | 201, MemberOut |
+| EP-TEAM-008 | `DELETE /api/v1/teams/{id}/members/{uid}` | Remove member | Admin | 200 |
+| EP-TEAM-009 | `GET /api/v1/teams/{id}` | Cross-org team | Admin (other org) | 404, NOT_FOUND |
+
+### 11.6 JIT
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-JIT-001 | `GET /api/v1/jit/status` | JIT status | Admin | 200, enabled/allowed_domains |
+| EP-JIT-002 | `POST /api/v1/jit/test` | Test email | Admin | 200, allowed=true/false |
+| EP-JIT-003 | `POST /api/v1/jit/test` | JIT disabled | Admin | 200, allowed=false |
+
+### 11.7 Workspaces
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-WS-001 | `GET /api/v1/workspaces` | List workspaces | Admin | 200, list of WorkspaceOut |
+| EP-WS-002 | `POST /api/v1/workspaces` | Create workspace | Admin | 201, WorkspaceOut |
+| EP-WS-003 | `GET /api/v1/workspaces/{id}` | Get workspace | Admin | 200, WorkspaceOut |
+| EP-WS-004 | `PATCH /api/v1/workspaces/{id}` | Update workspace | Admin | 200, WorkspaceOut |
+| EP-WS-005 | `DELETE /api/v1/workspaces/{id}` | Delete workspace | Admin | 200 |
+| EP-WS-006 | `GET /api/v1/workspaces/{id}/members` | List members | Admin | 200, list of WorkspaceMemberOut |
+| EP-WS-007 | `POST /api/v1/workspaces/{id}/members` | Add member | Admin | 201, WorkspaceMemberOut |
+| EP-WS-008 | `DELETE /api/v1/workspaces/{id}/members/{uid}` | Remove member | Admin | 200 |
+| EP-WS-009 | `GET /api/v1/workspaces/{id}/config` | Read config | Admin | 200, dict |
+| EP-WS-010 | `PATCH /api/v1/workspaces/{id}/config` | Update config | Admin | 200, dict |
+
+### 11.8 Cross-Workspace
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-XWS-001 | `POST /api/v1/cross-workspace/messages` | Send message | Bearer | 201 |
+| EP-XWS-002 | `GET /api/v1/cross-workspace/inbox/{ws_id}` | Read inbox | Bearer | 200, list |
+| EP-XWS-003 | `DELETE /api/v1/cross-workspace/inbox/{ws_id}/{msg_id}` | Delete message | Bearer | 200 |
+| EP-XWS-004 | `POST /api/v1/cross-workspace/messages` | Policy disabled | Bearer | 503, CROSS_WS_DISABLED |
+
+### 11.9 Plans
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-PLAN-001 | `GET /api/v1/plans` | List public plans | Bearer | 200, list of PlanOut |
+| EP-PLAN-002 | `GET /api/v1/plans/{id}` | Get plan | Bearer | 200, PlanOut |
+| EP-PLAN-003 | `POST /api/v1/plans` | Create plan | Admin | 201, PlanOut |
+| EP-PLAN-004 | `PATCH /api/v1/plans/{id}` | Update plan | Admin | 200, PlanOut |
+| EP-PLAN-005 | `DELETE /api/v1/plans/{id}` | Deactivate plan | Admin | 200 |
+| EP-PLAN-006 | `PATCH /api/v1/organizations/{id}/plan` | Assign plan | Admin | 200 |
+
+### 11.10 Usage
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-USG-001 | `GET /api/v1/usage/summary` | Monthly summary | Bearer | 200, totals dict |
+| EP-USG-002 | `GET /api/v1/usage/records` | Recent records | Admin | 200, list of dict |
+| EP-USG-003 | `POST /api/v1/usage/record` | Record event | Admin | 201 |
+
+### 11.11 Enforcement
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-ENF-001 | `GET /api/v1/enforcement/status` | Plan limits | Bearer | 200, limits/usage/headroom |
+
+### 11.12 Billing
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-BILL-001 | `POST /api/v1/billing/checkout` | Create checkout | Admin | 200, session URL |
+| EP-BILL-002 | `GET /api/v1/billing/portal` | Customer portal | Admin | 200, portal URL |
+| EP-BILL-003 | `GET /api/v1/billing/subscription` | Subscription | Admin | 200, subscription dict |
+| EP-BILL-004 | `POST /api/v1/billing/webhook` | Stripe webhook | None | 200 |
+
+### 11.13 SCIM 2.0
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-SCIM-001 | `GET /scim/v2/ServiceProviderConfig` | Capabilities | Admin | 200, SCIM JSON |
+| EP-SCIM-002 | `GET /scim/v2/Users` | List users | Admin | 200, SCIMListResponse |
+| EP-SCIM-003 | `POST /scim/v2/Users` | Create user | Admin | 201, SCIM user |
+| EP-SCIM-004 | `GET /scim/v2/Users/{id}` | Get user | Admin | 200, SCIM user |
+| EP-SCIM-005 | `PUT /scim/v2/Users/{id}` | Replace user | Admin | 200, SCIM user |
+| EP-SCIM-006 | `PATCH /scim/v2/Users/{id}` | Patch user | Admin | 200, SCIM user |
+| EP-SCIM-007 | `DELETE /scim/v2/Users/{id}` | Deactivate user | Admin | 204 |
+| EP-SCIM-008 | `GET /scim/v2/Users` | Filter + pagination | Admin | 200, SCIMListResponse |
+| EP-SCIM-009 | `POST /scim/v2/Users` | Duplicate user | Admin | 409, uniqueness error |
+| EP-SCIM-010 | `PATCH /scim/v2/Users/{id}` | Invalid path | Admin | 400, invalidPath |
+
+### 11.14 Users
+
+| ID | Endpoint | Description | Auth | Expected |
+|----|----------|-------------|------|----------|
+| EP-USER-001 | `GET /api/v1/users/me/quota` | My quota | Bearer | 200, quota dict |
+| EP-USER-002 | `GET /api/v1/users` | List users | Admin | 200, list of UserOut |
+| EP-USER-003 | `POST /api/v1/users` | Create user | Admin | 201, UserOut |
+| EP-USER-004 | `PATCH /api/v1/users/{id}` | Update role | Admin | 200, UserOut |
+| EP-USER-005 | `DELETE /api/v1/users/{id}` | Delete user | Admin | 200 |
+| EP-USER-006 | `POST /api/v1/users` | Duplicate username | Admin | 409, CONFLICT |
+| EP-USER-007 | `PATCH /api/v1/users/{id}` | Self-demotion | Admin (self) | 400, BAD_REQUEST |
+
+---
+
+## Part 12 — Gaps and Risk Notes
 
 The following items were identified during schema analysis as requiring clarification or additional attention during implementation and testing.
 
