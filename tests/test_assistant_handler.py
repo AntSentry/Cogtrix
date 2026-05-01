@@ -354,6 +354,37 @@ class TestKnowledgeRecall:
 
         assert captured_prefix[0] == "Memory prefix"
 
+    def test_run_config_carries_session_memory_manager(self):
+        """The handler passes the live session memory manager into AgentRunConfig."""
+        channel = MagicMock()
+        session = _make_session(context_prefix="Memory prefix")
+        session_mgr = MagicMock()
+        session_mgr.get_or_create.return_value = session
+
+        captured_configs: list[object] = []
+
+        def _fake_run_agent(**kwargs: object) -> str:
+            captured_configs.append(kwargs["config"])
+            return "OK"
+
+        handler = MessageHandler(
+            session_mgr=session_mgr,
+            config={},
+            llm=MagicMock(),
+            system_prompt="sys",
+            registry=MagicMock(),
+            approvals=set(),
+            available_tools={},
+            active_tools=[],
+            knowledge_store=None,
+            agent_runner=_fake_run_agent,
+        )
+
+        handler.handle(_make_msg(), channel)
+
+        assert captured_configs
+        assert captured_configs[0].memory_manager is session.memory_manager
+
 
 # ---------------------------------------------------------------------------
 # TestAgentErrorHandling

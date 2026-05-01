@@ -1899,3 +1899,126 @@ class TestToolQualityGate:
 
         assert len(recorded) >= 1
         assert self._has_quality_gate(recorded[0])
+
+
+class TestTopicSwitchDetection:
+    """Tests for automatic summary reset on short topic switches (#353)."""
+
+    def _recording_mock_llm(self, responses: list):
+        """Return a mock LLM and a list that records every (messages,) call."""
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = mock_llm
+        recorded: list[list] = []
+
+        def _invoke(messages, config=None):
+            recorded.append(list(messages))
+            return responses.pop(0)
+
+        mock_llm.invoke.side_effect = _invoke
+        return mock_llm, recorded
+
+    def _has_topic_switch_nudge(self, msgs: list) -> bool:
+        """Return True if the hidden topic-switch nudge is present."""
+        return any(
+            getattr(msg, "type", None) == "system"
+            and "The user has changed topic" in getattr(msg, "content", "")
+            for msg in msgs
+        )
+
+    def test_short_off_topic_question_resets_summary_and_injects_nudge(self):
+        """Short off-topic questions should reset rolling summary state."""
+        mock_llm, recorded = self._recording_mock_llm([AIMessage(content="42", id="m1")])
+        memory_manager = MagicMock()
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(
+                memory_manager=memory_manager,
+                topic_switch_detection_enabled=True,
+            ),
+        )
+
+        state = {
+            "messages": [
+                HumanMessage(content="Find the hiring manager for Neologix", id="h1"),
+                AIMessage(content="Working on it.", id="a1"),
+                HumanMessage(content="What's the company size?", id="h2"),
+            ]
+        }
+
+        graph.invoke(state)
+
+        memory_manager.reset_summary_state.assert_called_once()
+        assert len(recorded) == 1
+        assert self._has_topic_switch_nudge(recorded[0])
+
+    def test_short_same_topic_follow_up_does_not_reset_summary(self):
+        """Short follow-ups about the same topic should keep the rolling summary."""
+        mock_llm, recorded = self._recording_mock_llm(
+            [AIMessage(content="It is 12 people", id="m1")]
+        )
+        memory_manager = MagicMock()
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(
+                memory_manager=memory_manager,
+                topic_switch_detection_enabled=True,
+            ),
+        )
+
+        state = {
+            "messages": [
+                HumanMessage(content="Find the hiring manager for Neologix", id="h1"),
+                AIMessage(content="Searching the contact list.", id="a1"),
+                HumanMessage(content="What is the hiring manager's email?", id="h2"),
+            ]
+        }
+
+        graph.invoke(state)
+
+        memory_manager.reset_summary_state.assert_not_called()
+        assert len(recorded) == 1
+        assert not self._has_topic_switch_nudge(recorded[0])
+
+    def test_disabled_flag_skips_detection(self):
+        """When disabled, topic-switch detection must not reset memory state."""
+        mock_llm, recorded = self._recording_mock_llm([AIMessage(content="12", id="m1")])
+        memory_manager = MagicMock()
+
+        graph = _build_agent_graph(
+            llm=mock_llm,
+            system_prompt="",
+            active_tools_list=[],
+            available_tools={},
+            registry=_make_registry(),
+            approvals=set(),
+            config=AgentRunConfig(
+                memory_manager=memory_manager,
+                topic_switch_detection_enabled=False,
+            ),
+        )
+
+        state = {
+            "messages": [
+                HumanMessage(content="Find the hiring manager for Neologix", id="h1"),
+                AIMessage(content="Working on it.", id="a1"),
+                HumanMessage(content="What's the company size?", id="h2"),
+            ]
+        }
+
+        graph.invoke(state)
+
+        memory_manager.reset_summary_state.assert_not_called()
+        assert len(recorded) == 1
+        assert not self._has_topic_switch_nudge(recorded[0])

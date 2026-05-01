@@ -845,6 +845,7 @@ def run_agent(
     context_max_tokens: int = 40_000,
     tool_call_guard: Any | None = None,
     session_state: Any = None,
+    memory_manager: Any | None = None,
     confirmation_ui: Any | None = None,
     on_tool_expansion: Any | None = None,
     parallel_tool_execution: bool = True,
@@ -905,6 +906,7 @@ def run_agent(
             context_max_tokens=context_max_tokens,
             tool_call_guard=tool_call_guard,
             session_state=session_state,
+            memory_manager=memory_manager,
             confirmation_ui=confirmation_ui,
             on_tool_expansion=on_tool_expansion,
             parallel_tool_execution=parallel_tool_execution,
@@ -922,6 +924,8 @@ def run_agent(
         )
     elif tools_ready is not None and getattr(config, "tools_ready", None) is None:
         config.tools_ready = tools_ready
+    if memory_manager is not None and getattr(config, "memory_manager", None) is None:
+        config.memory_manager = memory_manager
 
     _base_system_prompt = config.system_prompt
     _run_system_prompt = _base_system_prompt

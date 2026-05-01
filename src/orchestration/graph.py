@@ -14,7 +14,7 @@ import threading
 import time
 import types
 import typing
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
@@ -103,6 +103,105 @@ def _is_context_overflow_error(exc: Exception) -> bool:
     # String fallback — covers providers that embed the message in the exc string
     msg = str(exc).lower()
     return any(p in msg for p in _CONTEXT_OVERFLOW_PATTERNS)
+
+
+_TOPIC_SWITCH_MESSAGE_WINDOW = 8
+_TOPIC_SWITCH_MAX_WORDS = 15
+_TOPIC_SWITCH_MIN_SIMILARITY = 0.40
+_TOPIC_SWITCH_NUDGE = (
+    "The user has changed topic. Answer the new question directly without reference "
+    "to the prior task."
+)
+_TOPIC_SWITCH_STOPWORDS = {
+    "a",
+    "about",
+    "an",
+    "and",
+    "are",
+    "at",
+    "be",
+    "for",
+    "from",
+    "how",
+    "i",
+    "in",
+    "is",
+    "it",
+    "me",
+    "of",
+    "on",
+    "or",
+    "our",
+    "please",
+    "that",
+    "the",
+    "their",
+    "this",
+    "to",
+    "what",
+    "what's",
+    "whats",
+    "with",
+    "you",
+    "your",
+}
+
+
+def _topic_switch_tokens(text: str) -> list[str]:
+    """Return normalized content tokens used by the topic-switch heuristic."""
+    normalized = text.lower().replace("'s", "")
+    return [
+        token
+        for token in re.findall(r"[a-z0-9]+", normalized)
+        if len(token) > 2 and token not in _TOPIC_SWITCH_STOPWORDS
+    ]
+
+
+def _should_reset_summary_for_topic_switch(messages: list[Any]) -> bool:
+    """Return True when the latest user message appears to switch topics."""
+    if not messages:
+        return False
+
+    last_human_idx = -1
+    last_human_text = ""
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if getattr(msg, "type", None) == "human":
+            last_human_idx = idx
+            content = getattr(msg, "content", "")
+            last_human_text = content if isinstance(content, str) else ""
+            break
+
+    if last_human_idx <= 0 or not last_human_text:
+        return False
+
+    if "?" not in last_human_text:
+        return False
+
+    if len(last_human_text.split()) >= _TOPIC_SWITCH_MAX_WORDS:
+        return False
+
+    current_tokens = _topic_switch_tokens(last_human_text)
+    if not current_tokens:
+        return False
+
+    reference_messages = messages[
+        max(0, last_human_idx - _TOPIC_SWITCH_MESSAGE_WINDOW) : last_human_idx
+    ]
+    reference_tokens: list[str] = []
+    for msg in reference_messages:
+        content = getattr(msg, "content", "")
+        if isinstance(content, str) and content:
+            reference_tokens.extend(_topic_switch_tokens(content))
+
+    if not reference_tokens:
+        return False
+
+    current_counts = Counter(current_tokens)
+    reference_counts = Counter(reference_tokens)
+    overlap = sum(min(count, reference_counts[token]) for token, count in current_counts.items())
+    similarity = overlap / max(len(current_tokens), len(reference_tokens))
+    return overlap <= 1 and similarity < _TOPIC_SWITCH_MIN_SIMILARITY
 
 
 # ── Action-intent detection ───────────────────────────────────────────────────
@@ -1013,6 +1112,7 @@ def build_agent_graph(
             tool_call_guard = config.tool_call_guard
         if config.session_state is not None:
             session_state = config.session_state
+        memory_manager = getattr(config, "memory_manager", None)
         if config.confirmation_ui is not None:
             confirmation_ui = config.confirmation_ui
         if config.on_tool_expansion is not None:
@@ -1042,6 +1142,7 @@ def build_agent_graph(
         _context_max_messages = context_max_messages or 0
         _context_max_tokens = context_max_tokens or 0
         tools_ready = None
+        memory_manager = None
         _tier_cache_enabled = False
         _da_enabled = False
         _da_report_uncertainty = True
@@ -1194,6 +1295,9 @@ def build_agent_graph(
     _last_tool_health_check_at = [0]
     _TOOL_QUALITY_GATE_ENABLED = (
         getattr(config, "tool_quality_gate_enabled", True) if config is not None else True
+    )
+    _TOPIC_SWITCH_DETECTION_ENABLED = (
+        getattr(config, "topic_switch_detection_enabled", True) if config is not None else True
     )
 
     # ── Stuck detection ───────────────────────────────────────────────
@@ -1563,6 +1667,21 @@ def build_agent_graph(
         # before every model.invoke() — catches mid-turn context growth that
         # the previous token-based check (using stale _last_input_tokens) would miss.
         msgs = _maybe_compress(msgs)
+
+        if (
+            _TOPIC_SWITCH_DETECTION_ENABLED
+            and memory_manager is not None
+            and _should_reset_summary_for_topic_switch(msgs)
+        ):
+            _reset_summary_state = getattr(memory_manager, "reset_summary_state", None)
+            if callable(_reset_summary_state):
+                _reset_summary_state()
+            else:
+                _legacy_reset_summary = getattr(memory_manager, "_reset_summary_state", None)
+                if callable(_legacy_reset_summary):
+                    _legacy_reset_summary()
+            msgs.append(SystemMessage(content=_TOPIC_SWITCH_NUDGE))
+            _graph_log.info("Topic switch detected — resetting summary state and nudging model")
 
         # ── Calibrate stuck threshold on first call ─────────────────
         # Scale the checkpoint-based stuck threshold based on the user's
