@@ -594,6 +594,8 @@ class MCPManager:
         # the model against stale tool state during MCP churn.
         self.tools_ready = threading.Event()
         self.tools_ready.set()
+        # Guard against auto-reconnect races during shutdown.
+        self._closing = False
 
     # ── Internal event loop management ───────────────────────────────────────
 
@@ -664,6 +666,9 @@ class MCPManager:
         winner's ``_exit_stack`` unclosed, leaking file descriptors.
         """
         log = get_logger()
+        if self._closing:
+            log.debug("MCP: skipping reconnect for '%s' — manager is shutting down", server_name)
+            return
         cfg = self._configs.get(server_name)
         if cfg is None:
             raise RuntimeError(f"Unknown server '{server_name}'")
@@ -671,6 +676,8 @@ class MCPManager:
         # always bound to the correct running loop.
         lock = self._reconnect_locks.setdefault(server_name, asyncio.Lock())
         async with lock:
+            if self._closing:
+                return
             old_conn = self._connections.pop(server_name, None)
             if old_conn is not None:
                 try:
@@ -1039,6 +1046,7 @@ class MCPManager:
         import sys
 
         log = get_logger()
+        self._closing = True
         # The MCP SSE library prints "Error in post_writer" + a full traceback
         # to sys.stderr when its background task hits a shutdown race.  Capture
         # that output and redirect it to the debug log so users never see it.

@@ -417,6 +417,12 @@ class Config:
     for consent before irreversible operations. Off by default — opt in via
     pre_action_confirmation.enabled in .cogtrix.yaml."""
 
+    # ── Metrics endpoint security ────────────────────────────────────────────
+    metrics_auth_enabled: bool = True
+    """When True (default), the Prometheus metrics endpoint requires
+    authentication. Disable only for in-cluster scrapers that cannot
+    present a bearer token."""
+
     # ── Service key accessors ─────────────────────────────────────
     # These provide a clean API for tool configuration code, reading
     # from the consolidated ``services`` dict.
