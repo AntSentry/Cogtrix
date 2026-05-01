@@ -394,6 +394,7 @@ def configure_cron_tool(
             llm_factory=llm_factory,
             job_runner=job_runner,
             initial_jobs=list(config.cron) if getattr(config, "cron", None) else None,
+            llm_timeout=getattr(config, "cron_llm_timeout", None),
         )
     except (ImportError, OSError):
         pass

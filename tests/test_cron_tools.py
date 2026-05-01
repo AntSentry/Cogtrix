@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
+import threading
 import time
 
 import pytest
@@ -24,6 +25,7 @@ def reset_cron_module():
     orig_factory = _mod._llm_factory
     orig_job_runner = _mod._job_runner
     orig_data_dir = _mod._data_dir
+    orig_timeout = _mod._cron_llm_timeout_seconds
 
     yield
 
@@ -33,6 +35,7 @@ def reset_cron_module():
     _mod._llm_factory = orig_factory
     _mod._job_runner = orig_job_runner
     _mod._data_dir = orig_data_dir
+    _mod._cron_llm_timeout_seconds = orig_timeout
 
 
 # ── CronJob ───────────────────────────────────────────────────────────────────
@@ -386,6 +389,64 @@ class TestCronScheduler:
         # No leftover .tmp file from the atomic write
         tmp_files = list(data_dir.glob("*.tmp"))
         assert not tmp_files, f"Leftover temp files found: {tmp_files}"
+
+    def test_tick_continues_after_llm_timeout(self, data_dir, caplog, monkeypatch):
+        """A hung LLM call must time out so the scheduler can fire other jobs."""
+        import logging
+
+        import src.tools.cron_tools as _mod
+        from src.tools.cron_tools import CronScheduler
+
+        release = threading.Event()
+        outputs: list[str] = []
+        factory_calls: list[str] = []
+
+        class SlowLLM:
+            def invoke(self, msgs):
+                release.wait(0.2)
+
+                class R:
+                    content = "slow"
+
+                return R()
+
+        class FastLLM:
+            def invoke(self, msgs):
+                class R:
+                    content = "fast"
+
+                return R()
+
+        def factory():
+            factory_calls.append("call")
+            return SlowLLM() if len(factory_calls) == 1 else FastLLM()
+
+        monkeypatch.setattr(_mod, "_llm_factory", factory)
+        monkeypatch.setattr(_mod, "_cron_llm_timeout_seconds", 0.01)
+        monkeypatch.setattr(
+            _mod,
+            "_print_cron_output",
+            lambda job_name, prompt, response: outputs.append(response),
+        )
+
+        s = CronScheduler(data_dir)
+        slow_job = s.add("*/5 * * * *", "slow-job", name="slow")
+        fast_job = s.add("*/5 * * * *", "fast-job", name="fast")
+        with s._lock:
+            slow_job.next_run = time.time() - 1
+            fast_job.next_run = time.time() - 1
+
+        with caplog.at_level(logging.WARNING, logger="cogtrix.tools.cron"):
+            s._tick()
+
+        release.set()
+
+        assert any("timed out" in record.message for record in caplog.records)
+        timeout_label = f"{_mod._cron_llm_timeout_seconds:g}"
+        assert outputs == [
+            f"[LLM timeout after {timeout_label}s — will retry]",
+            "fast",
+        ]
 
 
 # ── Tool functions ─────────────────────────────────────────────────────────────

@@ -63,6 +63,7 @@ _scheduler: CronScheduler | None = None
 _llm_factory: Callable[[], Any] | None = None  # () -> BaseChatModel
 _job_runner: Callable[[CronJob], str] | None = None
 _data_dir: pathlib.Path = pathlib.Path("data/cron")
+_cron_llm_timeout_seconds: float = 120.0  # per-call LLM timeout for cron jobs
 
 # Per-request owner ID scopes all cron operations to the calling session (#424).
 # Set via set_cron_session_id() at session start; empty string = no isolation
@@ -91,6 +92,7 @@ def configure_cron(
     llm_factory: Callable[[], Any] | None = None,
     job_runner: Callable[[CronJob], str] | None = None,
     initial_jobs: list[dict[str, Any]] | None = None,
+    llm_timeout: float | None = None,
 ) -> None:
     """Configure and start the cron scheduler.
 
@@ -101,14 +103,17 @@ def configure_cron(
         job_runner: Optional callable used for ``context: inherit`` jobs.
         initial_jobs: Optional list of serialized cron job definitions to seed
             after the scheduler is started.
+        llm_timeout: Optional per-call LLM timeout in seconds (default: 120).
     """
-    global _scheduler, _llm_factory, _job_runner, _data_dir
+    global _scheduler, _llm_factory, _job_runner, _data_dir, _cron_llm_timeout_seconds
     if data_dir is not None:
         _data_dir = pathlib.Path(data_dir)
     if llm_factory is not None:
         _llm_factory = llm_factory
     if job_runner is not None:
         _job_runner = job_runner
+    if llm_timeout is not None:
+        _cron_llm_timeout_seconds = llm_timeout
     if _scheduler is None:
         _scheduler = CronScheduler(_data_dir)
         _scheduler.start()
@@ -398,7 +403,28 @@ class CronScheduler:
                         "falling back to direct LLM invocation.",
                         job.id,
                     )
-                response = llm.invoke([_HumanMessage(content=job.prompt)])
+                # Mirror graph.py pattern — ThreadPoolExecutor with timeout so a
+                # hung provider does not block the scheduler thread (#488).
+                import concurrent.futures as _cf
+
+                _pool = _cf.ThreadPoolExecutor(max_workers=1)
+                _fut = _pool.submit(llm.invoke, [_HumanMessage(content=job.prompt)])
+                _pool.shutdown(wait=False)
+                try:
+                    response = _fut.result(timeout=_cron_llm_timeout_seconds)
+                except _cf.TimeoutError:
+                    log.warning(
+                        "Cron job %s LLM call timed out after %.0f seconds; "
+                        "job will retry on the next schedule.",
+                        job.id,
+                        _cron_llm_timeout_seconds,
+                    )
+                    _print_cron_output(
+                        job.name,
+                        job.prompt,
+                        f"[LLM timeout after {_cron_llm_timeout_seconds:g}s — will retry]",
+                    )
+                    return
                 content = getattr(response, "content", str(response))
             _print_cron_output(job.name, job.prompt, content)
         except Exception as exc:
