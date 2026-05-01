@@ -12,8 +12,8 @@ Metrics
 * ``cogtrix_requests_active`` — Gauge
 * ``cogtrix_request_latency_seconds`` — Histogram (labels: method, endpoint)
 * ``cogtrix_sessions_total`` — Counter
-* ``cogtrix_tool_calls_total`` — Counter
-* ``cogtrix_llm_tokens_total`` — Counter (labels: model)
+* ``cogtrix_tool_calls_total`` — Counter (labels: tool_name, status)
+* ``cogtrix_llm_tokens_total`` — Counter (labels: provider, model)
 * ``cogtrix_errors_total`` — Counter (labels: status_code)
 """
 
@@ -56,12 +56,13 @@ SESSIONS_TOTAL = Counter(
 TOOL_CALLS_TOTAL = Counter(
     "cogtrix_tool_calls_total",
     "Total tool calls executed",
+    ["tool_name", "status"],
 )
 
 LLM_TOKENS_TOTAL = Counter(
     "cogtrix_llm_tokens_total",
     "Total LLM tokens consumed",
-    ["model"],
+    ["provider", "model"],
 )
 
 ERRORS_TOTAL = Counter(

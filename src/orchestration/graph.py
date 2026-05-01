@@ -69,6 +69,45 @@ def _get_tool_executor() -> concurrent.futures.ThreadPoolExecutor:
     return _TOOL_EXECUTOR
 
 
+def _extract_llm_labels(llm: Any) -> tuple[str, str]:
+    """Extract provider and model labels from a LangChain LLM instance.
+
+    Falls back to ``"unknown"`` when the LLM object does not expose the
+    expected attributes.
+    """
+    if llm is None:
+        return "unknown", "unknown"
+
+    # Model name — try common attribute names across LangChain providers.
+    model = getattr(llm, "model_name", None) or getattr(llm, "model", None) or ""
+    if not model:
+        _ident = getattr(llm, "_identifying_params", None) or {}
+        model = _ident.get("model_name") or _ident.get("model") or "unknown"
+
+    # Provider — normalize from _llm_type or class name.
+    _llm_type = getattr(llm, "_llm_type", None)
+    if _llm_type:
+        provider = _llm_type.lower().replace("chat-", "").replace("-chat", "")
+    else:
+        cls_name = type(llm).__name__.lower()
+        if "openai" in cls_name:
+            provider = "openai"
+        elif "anthropic" in cls_name:
+            provider = "anthropic"
+        elif "google" in cls_name:
+            provider = "google"
+        elif "ollama" in cls_name:
+            provider = "ollama"
+        elif "deepseek" in cls_name:
+            provider = "deepseek"
+        elif "xai" in cls_name:
+            provider = "xai"
+        else:
+            provider = "unknown"
+
+    return provider, model
+
+
 _INVALID_TOOL_RE = re.compile(r"^Error:\s*(\S+)\s+is not a valid tool")
 
 _CONTEXT_OVERFLOW_PATTERNS = (
@@ -1958,6 +1997,15 @@ def build_agent_graph(
             _resp_input = _resp_um.get("input_tokens", 0)
             if isinstance(_resp_input, int) and _resp_input > 0:
                 _last_input_tokens[0] = _resp_input
+            # Wire llm_tokens_total metric
+            _total_tokens = _resp_um.get("total_tokens", 0)
+            if not _total_tokens:
+                _total_tokens = _resp_um.get("input_tokens", 0) + _resp_um.get("output_tokens", 0)
+            if isinstance(_total_tokens, int) and _total_tokens > 0:
+                _provider, _model = _extract_llm_labels(llm)
+                from src.api.routes.metrics import LLM_TOKENS_TOTAL
+
+                LLM_TOKENS_TOTAL.labels(provider=_provider, model=_model).inc(_total_tokens)
         # ── Per-turn context budget guard ────────────────────────────────────
         # If the model wants more tool calls but we've already consumed a large
         # fraction of the context window this turn, abort the loop by stripping
