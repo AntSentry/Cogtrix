@@ -1,7 +1,11 @@
 """Tests for src/orchestration/graph.py helper functions."""
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from cogtrix import _build_agent_graph
 from src.orchestration.graph import (
     _detect_tool_request,
     _extract_llm_labels,
@@ -160,55 +164,75 @@ class TestDetectToolRequest:
 class TestParallelToolTimeout:
     """BUG-202: parallel tool futures must time out instead of hanging indefinitely."""
 
-    def test_future_timeout_produces_error_message(self):
-        """Simulate the timeout path: future.result(timeout=0) raises TimeoutError."""
-        import concurrent.futures
+    def test_parallel_timeout_returns_error_message_and_keeps_other_results(self, caplog):
+        """BUG-492: timeout behavior should be exercised by the graph, not source text."""
 
-        from langchain_core.messages import ToolMessage
+        class _FakeFuture:
+            def __init__(self, result=None, exc: Exception | None = None):
+                self._result = result
+                self._exc = exc
+                self.cancelled = False
 
-        call = {"name": "slow_tool", "id": "tc-slow", "args": {}}
-        future: concurrent.futures.Future = concurrent.futures.Future()
+            def result(self, timeout=None):  # noqa: ANN001 - mirrors concurrent.futures.Future
+                if self._exc is not None:
+                    raise self._exc
+                return self._result
 
-        try:
-            future.result(timeout=0)
-            raise AssertionError("Should have raised TimeoutError")
-        except (TimeoutError, concurrent.futures.TimeoutError):
-            msg = ToolMessage(
-                content=f"Error: tool '{call['name']}' timed out after 10 minutes",
-                tool_call_id=call["id"],
-                name=call["name"],
+            def cancel(self):
+                self.cancelled = True
+
+        class _FakeExecutor:
+            def __init__(self, futures_by_call_id: dict[str, _FakeFuture]):
+                self._futures_by_call_id = futures_by_call_id
+
+            def submit(self, fn, call, run_config):  # noqa: ANN001 - mirrors executor API
+                return self._futures_by_call_id[call["id"]]
+
+        slow_call = {"name": "slow_tool", "args": {}, "id": "tc-slow"}
+        fast_call = {"name": "fast_tool", "args": {}, "id": "tc-fast"}
+        ai_msg_1 = AIMessage(content="", tool_calls=[slow_call, fast_call], id="m1")
+        final = AIMessage(content="done", id="m2")
+
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = mock_llm
+        mock_llm.invoke.side_effect = [ai_msg_1, final]
+
+        slow_tool = MagicMock()
+        slow_tool.name = "slow_tool"
+        fast_tool = MagicMock()
+        fast_tool.name = "fast_tool"
+
+        fake_executor = _FakeExecutor(
+            {
+                "tc-slow": _FakeFuture(exc=TimeoutError()),
+                "tc-fast": _FakeFuture(
+                    result=ToolMessage(content="fast ok", tool_call_id="tc-fast", name="fast_tool")
+                ),
+            }
+        )
+        registry = MagicMock()
+        registry.requires_confirmation.return_value = False
+
+        with (
+            patch("src.orchestration.graph._get_tool_executor", return_value=fake_executor),
+            caplog.at_level("WARNING", logger="cogtrix"),
+        ):
+            graph = _build_agent_graph(
+                llm=mock_llm,
+                system_prompt="",
+                active_tools_list=[slow_tool, fast_tool],
+                available_tools={},
+                registry=registry,
+                approvals=set(),
             )
+            result = graph.invoke({"messages": [HumanMessage(content="go")]})
 
-        assert "timed out" in msg.content
-        assert "slow_tool" in msg.content
-        assert msg.tool_call_id == "tc-slow"
-
-    def test_source_uses_600s_timeout(self):
-        """Verify the timeout constant is 600 seconds (10 minutes) in graph.py."""
-        import inspect
-
-        from src.orchestration import graph
-
-        source = inspect.getsource(graph)
-        assert "future.result(timeout=600)" in source
-
-    def test_source_handles_both_timeout_exception_types(self):
-        """Both built-in TimeoutError and concurrent.futures.TimeoutError are caught."""
-        import inspect
-
-        from src.orchestration import graph
-
-        source = inspect.getsource(graph)
-        assert "concurrent.futures.TimeoutError" in source
-
-    def test_timeout_error_message_format(self):
-        """The error ToolMessage content matches the expected human-readable format."""
-        import inspect
-
-        from src.orchestration import graph
-
-        source = inspect.getsource(graph)
-        assert "timed out after 10 minutes" in source
+        tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+        assert [msg.tool_call_id for msg in tool_msgs] == ["tc-slow", "tc-fast"]
+        assert tool_msgs[0].content == "Error: tool 'slow_tool' timed out after 10 minutes"
+        assert tool_msgs[1].content == "fast ok"
+        assert fake_executor._futures_by_call_id["tc-slow"].cancelled is True
+        assert any("timed out after 600s" in record.message for record in caplog.records)
 
 
 class TestDetectToolRequestEdgeCases:
