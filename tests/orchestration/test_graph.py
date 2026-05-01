@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from src.orchestration.graph import (
     _detect_tool_request,
+    _extract_llm_labels,
     _is_action_intent,
     _looks_like_phantom_tool_markup,
     _should_reset_summary_for_topic_switch,
@@ -695,3 +696,50 @@ class TestSubstancelessEmptyJson:
         # Sanity: a real list response shouldn't be classified as substanceless
         content = '[{"number": 1, "title": "Issue one"}]'
         assert len(content) > 20
+
+
+class TestExtractLlmLabels:
+    """Unit tests for _extract_llm_labels."""
+
+    def test_openai_chat(self):
+        llm = SimpleNamespace(model_name="gpt-4", _llm_type="openai-chat")
+        assert _extract_llm_labels(llm) == ("openai", "gpt-4")
+
+    def test_ollama_chat(self):
+        llm = SimpleNamespace(model="llama3", _llm_type="chat-ollama")
+        assert _extract_llm_labels(llm) == ("ollama", "llama3")
+
+    def test_none_llm(self):
+        assert _extract_llm_labels(None) == ("unknown", "unknown")
+
+    def test_fallback_class_name(self):
+        llm = SimpleNamespace(model_name="claude-3")
+        assert _extract_llm_labels(llm) == ("unknown", "claude-3")
+
+    def test_fallback_identifying_params(self):
+        llm = SimpleNamespace(_identifying_params={"model": "gemini-pro"})
+        assert _extract_llm_labels(llm) == ("unknown", "gemini-pro")
+
+    def test_deepseek_from_class_name(self):
+        class FakeDeepSeek:
+            model_name = "deepseek-chat"
+
+        assert _extract_llm_labels(FakeDeepSeek()) == ("deepseek", "deepseek-chat")
+
+    def test_xai_from_class_name(self):
+        class FakeXAI:
+            model = "grok-1"
+
+        assert _extract_llm_labels(FakeXAI()) == ("xai", "grok-1")
+
+    def test_google_from_class_name(self):
+        class FakeGoogle:
+            model_name = "gemini-pro"
+
+        assert _extract_llm_labels(FakeGoogle()) == ("google", "gemini-pro")
+
+    def test_anthropic_from_class_name(self):
+        class FakeAnthropic:
+            model_name = "claude-3-opus"
+
+        assert _extract_llm_labels(FakeAnthropic()) == ("anthropic", "claude-3-opus")

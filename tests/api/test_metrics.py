@@ -72,3 +72,15 @@ class TestMetricsEndpoint:
         assert "cogtrix_request_latency_seconds_bucket" in text
         assert "cogtrix_request_latency_seconds_count" in text
         assert "cogtrix_request_latency_seconds_sum" in text
+
+    def test_tool_calls_metric_labels(self):
+        """tool_calls_total is defined with the expected labels."""
+        from src.api.routes.metrics import TOOL_CALLS_TOTAL
+
+        assert TOOL_CALLS_TOTAL._labelnames == ("tool_name", "status")
+
+    def test_llm_tokens_metric_labels(self):
+        """llm_tokens_total is defined with the expected labels."""
+        from src.api.routes.metrics import LLM_TOKENS_TOTAL
+
+        assert LLM_TOKENS_TOTAL._labelnames == ("provider", "model")
