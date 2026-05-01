@@ -147,12 +147,12 @@ class TestDockerDataDirectories:
         )
         output = r.stdout.decode()
         expected = [
-            "/app/data/history",
-            "/app/data/knowledge",
-            "/app/data/vectordb",
-            "/app/data/api/uploads",
-            "/app/data/assistant",
-            "/app/data/workflows",
+            "/data/history",
+            "/data/knowledge",
+            "/data/vectordb",
+            "/data/api/uploads",
+            "/data/assistant",
+            "/data/workflows",
         ]
         for d in expected:
             assert d in output, f"Missing data directory: {d}\nActual:\n{output}"
@@ -167,7 +167,7 @@ class TestDockerDataDirectories:
                 "sh",
                 docker_image,
                 "-c",
-                "touch /app/data/test_write && echo ok",
+                "touch /data/test_write && echo ok",
             ],
             capture_output=True,
             timeout=10,
@@ -188,7 +188,7 @@ class TestDockerDataDirectories:
             timeout=10,
         )
         volumes = json.loads(r.stdout.decode())
-        assert volumes and "/app/data" in volumes, f"Expected VOLUME at /app/data, got: {volumes}"
+        assert volumes and "/data" in volumes, f"Expected VOLUME at /data, got: {volumes}"
 
 
 # ── CLI mode tests ────────────────────────────────────────────────
