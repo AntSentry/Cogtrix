@@ -1121,7 +1121,6 @@ class MCPManager:
         # to sys.stderr when its background task hits a shutdown race.  Capture
         # that output and redirect it to the debug log so users never see it.
         _stderr_buf = io.StringIO()
-        _old_stderr = sys.stderr
         sys.stderr = _stderr_buf
         try:
             self._close_all_inner(log)
