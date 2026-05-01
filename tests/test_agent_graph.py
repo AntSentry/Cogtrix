@@ -33,7 +33,7 @@ from src.orchestration.compression import (
     apply_message_compression,
     compress_tool_message,
 )
-from src.orchestration.graph import _correct_tool_args
+from src.orchestration.graph import _correct_tool_args, _tool_arg_schema_cache
 from src.orchestration.intent import OwnershipMode, OwnershipResult, TaskComplexity
 from src.orchestration.run_config import AgentRunConfig
 
@@ -1285,6 +1285,56 @@ class TestCorrectToolArgs:
         tool.args_schema = _ValAliasSchema
         result = _correct_tool_args(tool, {"cmd": "ls -la"})
         assert result == {"command": "ls -la"}
+
+    def test_schema_cache_reused_across_recreated_mcp_schema(self):
+        """Equivalent recreated schemas should reuse one cache entry (BUG-521)."""
+        from pydantic import create_model
+
+        snapshot = dict(_tool_arg_schema_cache)
+        _tool_arg_schema_cache.clear()
+        try:
+            schema_a = create_model("ReconnectSchemaA", command=(str, ...), timeout=(int, 30))
+            schema_b = create_model("ReconnectSchemaB", command=(str, ...), timeout=(int, 30))
+
+            tool = MagicMock()
+            tool.name = "mcp_shell"
+            tool.args_schema = schema_a
+            _correct_tool_args(tool, {"command": "ls", "timeout": 10})
+            assert len(_tool_arg_schema_cache) == 1
+
+            tool.args_schema = schema_b
+            _correct_tool_args(tool, {"command": "pwd", "timeout": 10})
+            assert len(_tool_arg_schema_cache) == 1
+            assert ("mcp_shell", ("command", "timeout")) in _tool_arg_schema_cache
+        finally:
+            _tool_arg_schema_cache.clear()
+            _tool_arg_schema_cache.update(snapshot)
+
+    def test_schema_cache_key_scopes_by_tool_name(self):
+        """Different tool names should keep separate entries for same field set."""
+        from pydantic import create_model
+
+        snapshot = dict(_tool_arg_schema_cache)
+        _tool_arg_schema_cache.clear()
+        try:
+            schema = create_model("SharedSchema", command=(str, ...), timeout=(int, 30))
+
+            tool_a = MagicMock()
+            tool_a.name = "mcp_shell"
+            tool_a.args_schema = schema
+            _correct_tool_args(tool_a, {"command": "ls", "timeout": 10})
+
+            tool_b = MagicMock()
+            tool_b.name = "mcp_exec"
+            tool_b.args_schema = schema
+            _correct_tool_args(tool_b, {"command": "pwd", "timeout": 10})
+
+            assert len(_tool_arg_schema_cache) == 2
+            assert ("mcp_shell", ("command", "timeout")) in _tool_arg_schema_cache
+            assert ("mcp_exec", ("command", "timeout")) in _tool_arg_schema_cache
+        finally:
+            _tool_arg_schema_cache.clear()
+            _tool_arg_schema_cache.update(snapshot)
 
 
 # ---------------------------------------------------------------------------

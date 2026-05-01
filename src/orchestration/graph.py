@@ -1001,10 +1001,12 @@ def _apply_context_message_cap(
 
 
 # Cache for _correct_tool_args schema introspection results.
-# Keyed by id(tool.args_schema); value is (expected_fields, alias_map, well_known_remaps).
-# Schema objects are long-lived (module-level or class-level), so id() is stable for
-# the process lifetime and does not require a WeakRef.
-_tool_arg_schema_cache: dict[int, tuple[dict, dict[str, str], dict[str, str]]] = {}
+# Keyed by logical schema identity (tool name + sorted field names) so MCP
+# reconnects that recreate equivalent Pydantic models reuse the same cache entry.
+_ToolArgSchemaCacheKey = tuple[str, tuple[str, ...]]
+_tool_arg_schema_cache: dict[
+    _ToolArgSchemaCacheKey, tuple[dict[str, Any], dict[str, str], dict[str, str]]
+] = {}
 
 _FUZZY_ARG_BLOCKLIST: frozenset[str] = frozenset(
     {
@@ -1047,21 +1049,25 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
     if schema is None:
         return args
 
-    schema_id = id(schema)
-    _cached = _tool_arg_schema_cache.get(schema_id)
+    try:
+        expected: dict[str, Any] = {}
+        if hasattr(schema, "model_fields"):
+            expected = schema.model_fields  # Pydantic v2
+        elif hasattr(schema, "__fields__"):
+            expected = schema.__fields__  # Pydantic v1
+        if not expected:
+            return args
+    except Exception:
+        return args
+
+    expected = dict(expected)
+    tool_name = str(getattr(tool, "name", "") or "<unknown_tool>")
+    cache_key: _ToolArgSchemaCacheKey = (tool_name, tuple(sorted(expected.keys())))
+
+    _cached = _tool_arg_schema_cache.get(cache_key)
     if _cached is not None:
         expected, alias_map, _well_known_remaps_cached = _cached
     else:
-        try:
-            expected: dict[str, Any] = {}
-            if hasattr(schema, "model_fields"):
-                expected = schema.model_fields  # Pydantic v2
-            elif hasattr(schema, "__fields__"):
-                expected = schema.__fields__  # Pydantic v1
-            if not expected:
-                return args
-        except Exception:
-            return args
 
         # --- Alias resolution -------------------------------------------------
         # Pydantic aliases (Field(alias=...)) are not visible as field names.
@@ -1078,7 +1084,7 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
                 alias_map[_valias] = fname
 
         _well_known_remaps_cached: dict[str, str] = {}
-        _tool_arg_schema_cache[schema_id] = (expected, alias_map, _well_known_remaps_cached)
+        _tool_arg_schema_cache[cache_key] = (expected, alias_map, _well_known_remaps_cached)
 
     expected_names = set(expected.keys())
     provided_names = set(args.keys())
