@@ -49,7 +49,7 @@ def test_close_all_clears_tools_ready_before_connection_close():
     manager = _make_manager()
     loop = manager._loop
     heartbeat_cancelled = []
-    run_calls: list[str] = []
+    scheduled: list[str] = []
 
     class _FakeConnection:
         async def close(self) -> None:
@@ -62,24 +62,19 @@ def test_close_all_clears_tools_ready_before_connection_close():
     )
 
     def fake_run_coroutine_threadsafe(coro, loop):  # noqa: ARG001
+        assert not manager.tools_ready.is_set()
+        coro_name = getattr(getattr(coro, "cr_code", None), "co_name", "<unknown>")
+        scheduled.append(coro_name)
         heartbeat_cancelled.append("scheduled")
         coro.close()
         return _FakeFuture()
 
-    def fake_run(coro, timeout=30):  # noqa: ARG002
-        assert heartbeat_cancelled, "heartbeat cancellation should be scheduled before _run"
-        assert not manager.tools_ready.is_set()
-        run_calls.append("close")
-        coro.close()
-        return None
-
     with patch(
         "src.mcp_client.asyncio.run_coroutine_threadsafe", side_effect=fake_run_coroutine_threadsafe
     ):
-        with patch.object(manager, "_run", side_effect=fake_run):
-            manager.close_all()
+        manager.close_all()
 
-    assert run_calls == ["close"]
+    assert scheduled == ["_cancel_heartbeat", "_cancel_all"]
     assert manager._heartbeat_task is None
     assert manager.tools_ready.is_set() is False
     assert loop is not None

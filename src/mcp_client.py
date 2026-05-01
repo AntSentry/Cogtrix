@@ -1103,6 +1103,33 @@ class MCPManager:
             # I/O after the loop is stopped (→ RuntimeError: cannot schedule
             # new futures after shutdown).
             async def _cancel_all() -> None:
+                # Close connection transports first while the loop is still alive.
+                # This prevents SSE post_writer cleanup from attempting DNS/executor
+                # work after loop shutdown (#504).
+                for name, conn in list(self._connections.items()):
+                    exit_stack = getattr(conn, "_exit_stack", None)
+                    if exit_stack is None:
+                        continue
+                    closed_here = False
+                    try:
+                        await exit_stack.aclose()
+                        closed_here = True
+                    except RuntimeError as exc:
+                        if "cancel scope" in str(exc):
+                            log.debug(
+                                "MCP: connection '%s' pre-close hit anyio task boundary: %s",
+                                name,
+                                exc,
+                            )
+                        else:
+                            log.warning("MCP: error pre-closing connection '%s': %s", name, exc)
+                    except Exception as exc:
+                        log.warning("MCP: error pre-closing connection '%s': %s", name, exc)
+                    finally:
+                        if closed_here:
+                            conn._exit_stack = None
+                            conn._session = None
+
                 # Exclude ourselves to avoid self-cancellation.
                 #
                 # Python 3.13 changed Task.cancel() to propagate recursively
@@ -1145,8 +1172,11 @@ class MCPManager:
             # Close connections AFTER background tasks are cancelled/awaited so
             # the SSE post_writer task does not write to an already-closed connection.
             for name, conn in list(self._connections.items()):
+                if getattr(conn, "_exit_stack", None) is None:
+                    continue
                 try:
-                    self._run(conn.close(), timeout=10)
+                    future = asyncio.run_coroutine_threadsafe(conn.close(), self._loop)
+                    future.result(timeout=10)
                 except Exception as exc:
                     log.warning("MCP: error closing connection '%s': %s", name, exc)
             self._connections.clear()

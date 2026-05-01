@@ -1474,6 +1474,67 @@ class TestMCPShutdownTraceback:
         finally:
             sys.stderr = real_stderr
 
+    def test_close_all_precloses_exit_stack_before_loop_stop(self) -> None:
+        """Regression #504: transport exit stack is closed while loop is still running."""
+        manager = MCPManager()
+        manager._ensure_loop()
+        assert manager._loop is not None
+        loop = manager._loop
+
+        calls: list[tuple[str, bool, bool]] = []
+
+        class _FakeExitStack:
+            async def aclose(self) -> None:
+                running = asyncio.get_running_loop()
+                calls.append(("aclose", running is loop, loop.is_closed()))
+
+        class _FakeConn:
+            def __init__(self) -> None:
+                self._exit_stack = _FakeExitStack()
+                self._session: Any | None = object()
+
+            async def close(self) -> None:
+                running = asyncio.get_running_loop()
+                calls.append(("close", running is loop, loop.is_closed()))
+
+        manager._connections["srv"] = _FakeConn()  # type: ignore[assignment]
+        manager._tool_server_map["test_tool"] = "srv"
+
+        manager.close_all()
+
+        assert ("aclose", True, False) in calls
+        assert not any(name == "close" for name, _, _ in calls)
+        assert manager._connections == {}
+
+    def test_close_all_falls_back_when_preclose_fails(self) -> None:
+        """If pre-close fails, close_all() falls back to connection.close()."""
+        manager = MCPManager()
+        manager._ensure_loop()
+        assert manager._loop is not None
+
+        calls: list[str] = []
+
+        class _FailingExitStack:
+            async def aclose(self) -> None:
+                calls.append("aclose")
+                raise RuntimeError("Attempted to exit cancel scope in a different task")
+
+        class _FallbackConn:
+            def __init__(self) -> None:
+                self._exit_stack = _FailingExitStack()
+                self._session: Any | None = object()
+
+            async def close(self) -> None:
+                calls.append("close")
+
+        manager._connections["srv"] = _FallbackConn()  # type: ignore[assignment]
+        manager._tool_server_map["test_tool"] = "srv"
+
+        manager.close_all()
+
+        assert calls == ["aclose", "close"]
+        assert manager._connections == {}
+
     def test_close_all_idempotent(self) -> None:
         """Fix C: close_all() called multiple times must not raise."""
         manager = MCPManager()
