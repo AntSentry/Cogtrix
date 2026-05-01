@@ -199,6 +199,13 @@ def parse_date(date_str: str, output_format: str = "%Y-%m-%d %H:%M:%S") -> str:
             dt = date_parser.parse(date_str)
             return dt.strftime(output_format)
         else:
+            # Try ISO 8601 first — handles "2026-05-01T14:30:00" without dateutil
+            try:
+                dt = datetime.fromisoformat(date_str)
+                return dt.strftime(output_format)
+            except ValueError:
+                pass
+
             # Try common formats without dateutil
             formats = [
                 "%Y-%m-%d %H:%M:%S",
