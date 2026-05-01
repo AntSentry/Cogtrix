@@ -16,6 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 from src.logging_config import get_logger
+from src.utils.text import _FALLBACK_MAX_CHARS, truncate_tool_output
 
 try:
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -43,7 +44,6 @@ _EMERGENCY_TOKEN_THRESHOLD_RATIO = (
     0.90  # trigger emergency min_age=0 pass when token pressure >= 90%
 )
 _DEFAULT_HUMAN_MSG_MAX_CHARS = 20_000  # HumanMessage cap; 0 = disabled
-_FALLBACK_MAX_CHARS = 30_000
 _COMPRESSION_TOTAL_TIMEOUT_SECS: int = 120  # 2-minute hard deadline for entire compression pass
 _COMPRESSION_PER_CALL_TIMEOUT_SECS: int = 30  # 30-second per-LLM-call timeout
 
@@ -72,19 +72,6 @@ def _content_len(msg: Any) -> int:
     if isinstance(c, list):
         return sum(len(s) for s in c if isinstance(s, str))
     return 0
-
-
-def truncate_tool_output(text: str, max_chars: int) -> str:
-    """Middle-truncate *text* if it exceeds *max_chars*."""
-    if len(text) <= max_chars:
-        return text
-    keep = max_chars // 2
-    removed = len(text) - max_chars
-    return (
-        text[:keep] + f"\n\n[... {removed:,} chars truncated to fit context budget — "
-        f"use start_line/max_lines to page through, or search to "
-        f"find specific sections ...]\n\n" + text[-keep:]
-    )
 
 
 def compress_tool_message(content: str, tool_name: str, llm: Any) -> str:

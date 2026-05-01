@@ -187,7 +187,7 @@ def compress_to_tier(
     import re
     import secrets
 
-    from src.orchestration.compression import _FALLBACK_MAX_CHARS, truncate_tool_output
+    from src.utils.text import _FALLBACK_MAX_CHARS, truncate_tool_output
 
     safe_name = re.sub(r"[\r\n\x00]", "", tool_name)[:100]
 
@@ -234,7 +234,7 @@ def compress_to_tier(
     except Exception as exc:
         log.warning("compress_to_tier(%d) failed for %r: %s", tier, safe_name, exc)
         fallback_len = max(len(content) * 3 // 4, min(len(content), 200))
-        from src.orchestration.compression import _FALLBACK_MAX_CHARS, truncate_tool_output
+        from src.utils.text import _FALLBACK_MAX_CHARS, truncate_tool_output
 
         return truncate_tool_output(content, min(fallback_len, _FALLBACK_MAX_CHARS))
 
@@ -267,7 +267,7 @@ def roll_forward(
     Returns a new :class:`TierCacheSnapshot` with updated boundaries and
     token counts.
     """
-    from src.orchestration.compression import _FALLBACK_MAX_CHARS, truncate_tool_output
+    from src.utils.text import _FALLBACK_MAX_CHARS, truncate_tool_output
 
     if not messages:
         return TierCacheSnapshot()
