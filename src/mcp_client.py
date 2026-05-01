@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
 import re
 import socket
 import threading
@@ -295,9 +296,11 @@ def _result_to_str(result: Any) -> str:
         if "path outside allowed directories" in text or (
             "Access denied" in text and "allowed directories" in text
         ):
+            workspace_prefix = _get_workspace_prefix()
             text += (
-                "\nHint: For Cogtrix workspace files prefix the path with /workspace/ "
-                "(e.g. /workspace/src/tools/foo.py, /workspace/.github/workflows/ci.yml). "
+                f"\nHint: For Cogtrix workspace files prefix the path with {workspace_prefix}/ "
+                f"(e.g. {workspace_prefix}/src/tools/foo.py, "
+                f"{workspace_prefix}/.github/workflows/ci.yml). "
                 "For GitHub-hosted content use get_file_contents instead of read_text_file."
             )
     return text
@@ -464,6 +467,27 @@ _PATH_ARG_NAMES: frozenset[str] = frozenset(
     {"path", "file_path", "directory", "dir", "src", "dest", "source", "target"}
 )
 
+_DEFAULT_MCP_WORKSPACE_PREFIX = "/workspace"
+_MCP_WORKSPACE_PREFIX_ENV = "COGTRIX_MCP_WORKSPACE_PREFIX"
+
+
+def _get_workspace_prefix() -> str:
+    """Resolve filesystem path prefix for MCP tools.
+
+    Reads ``COGTRIX_MCP_WORKSPACE_PREFIX`` and normalizes it to an absolute
+    path without trailing slash. Invalid values (empty or root ``/``) fall back
+    to ``/workspace``.
+    """
+    raw_prefix = os.getenv(_MCP_WORKSPACE_PREFIX_ENV, _DEFAULT_MCP_WORKSPACE_PREFIX).strip()
+    if not raw_prefix:
+        return _DEFAULT_MCP_WORKSPACE_PREFIX
+
+    normalized = raw_prefix if raw_prefix.startswith("/") else f"/{raw_prefix}"
+    normalized = normalized.rstrip("/")
+    if not normalized or normalized == "/":
+        return _DEFAULT_MCP_WORKSPACE_PREFIX
+    return normalized
+
 
 def _is_filesystem_tool(tool_name: str) -> bool:
     """Return True when *tool_name* is a known filesystem MCP tool.
@@ -485,10 +509,11 @@ def _normalize_mcp_paths(tool_name: str, kwargs: dict[str, Any]) -> dict[str, An
     """
     if not _is_filesystem_tool(tool_name):
         return kwargs
+    workspace_prefix = _get_workspace_prefix()
     normalized: dict[str, Any] = {}
     for k, v in kwargs.items():
         if k in _PATH_ARG_NAMES and isinstance(v, str) and v and not v.startswith("/"):
-            normalized[k] = f"/workspace/{v}"
+            normalized[k] = f"{workspace_prefix}/{v.lstrip('/')}"
         else:
             normalized[k] = v
     return normalized

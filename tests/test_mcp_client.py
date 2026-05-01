@@ -1143,6 +1143,46 @@ class TestCreateMcpToolWrapper:
             {"path": "/workspace/todo.md", "content": "buy milk"},
         )
 
+    def test_filesystem_tool_uses_configured_workspace_prefix(self):
+        schema = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="read_text_file",
+            schema=schema,
+            server_name="fs",
+        )
+        assert tool is not None
+        with patch.dict("os.environ", {"COGTRIX_MCP_WORKSPACE_PREFIX": "/app/workspace"}):
+            tool.invoke({"path": "src/tools/cron_tools.py"})
+        manager.call_tool.assert_called_once_with(
+            "fs",
+            "read_text_file",
+            {"path": "/app/workspace/src/tools/cron_tools.py"},
+        )
+
+    def test_filesystem_tool_invalid_workspace_prefix_falls_back_to_default(self):
+        schema = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        }
+        tool, manager = self._build_tool_wrapper(
+            tool_name="read_text_file",
+            schema=schema,
+            server_name="fs",
+        )
+        assert tool is not None
+        with patch.dict("os.environ", {"COGTRIX_MCP_WORKSPACE_PREFIX": "/"}):
+            tool.invoke({"path": "src/tools/cron_tools.py"})
+        manager.call_tool.assert_called_once_with(
+            "fs",
+            "read_text_file",
+            {"path": "/workspace/src/tools/cron_tools.py"},
+        )
+
 
 # ── Config integration ─────────────────────────────────────────────────────────
 
