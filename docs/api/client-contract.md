@@ -806,6 +806,7 @@ export interface DonePayload {
   output_tokens: number;
   duration_ms: number;
   tool_calls: number;
+  text: string;  // full assembled agent response text for this turn
 }
 
 /**
@@ -1314,7 +1315,7 @@ function handleApiError(error: APIError): void {
 **WebSocket (`/ws/v1/sessions/{id}`):**
 - Query params: `token=<jwt>`, `last_seq=<n>` (for reconnect/replay)
 - Messages with `seq > last_seq` are replayed on reconnect (30-second replay buffer)
-- Idle timeout: 90 seconds (server closes with 1001 on silence)
+- Idle timeout: 300 seconds (default; override with `COGTRIX_WS_IDLE_TIMEOUT` env var). Server closes with 1001 on silence.
 - Send `ping` every 30 seconds; server responds with `pong`
 - Close codes: `4000` (registry unavailable), `4001` (unauthorized/expired), `4003` (forbidden — not session owner), `4004` (session not found)
 
@@ -1492,7 +1493,7 @@ function handleApiError(error: APIError): void {
 **Live log WebSocket (`/ws/v1/logs`):**
 - Query params: `token=<jwt>`, `level=INFO` (default; valid: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`)
 - Close codes: `4001` (no token or invalid token), `4003` (not admin)
-- Idle timeout: 90 seconds
+- Idle timeout: 90 seconds (hardcoded for log stream; separate from session WebSocket)
 - **Log messages are NOT wrapped in the standard `ServerMessage` envelope.** Each message is a raw JSON object matching `LogLinePayload`: `{ type: "log_line", level, logger, message, timestamp }`.
 
 ---
