@@ -773,7 +773,7 @@ Fields (all optional):
 | ID | Description | Setup | Expected |
 |----|-------------|-------|----------|
 | EP-SYS-001 | GET /api/v1/system/info | Authenticated | 200; SystemInfoOut |
-| EP-SYS-002 | SystemInfoOut fields | Any | version, api_version, platform, python_version, debug, verbose, uptime_s, started_at |
+| EP-SYS-002 | SystemInfoOut fields | Any | version, api_version, platform, python_version, debug, verbose, verbosity, uptime_s, started_at |
 | EP-SYS-003 | Uptime increases over time | Two calls with delay | uptime_s[1] > uptime_s[0] |
 | EP-SYS-004 | Admin-only info endpoint | Non-admin | 403 if admin-gated |
 | EP-SYS-005 | No auth | No header | 401 |
