@@ -1,7 +1,9 @@
 """Tests for src/logging_config — secret scrubbing, observability handler, stream routing."""
 
+import json
 import logging
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,12 @@ from src.logging_config import (
     _MaxLevelFilter,
     _scrub_secrets,
     log_tool_call,
+    clear_request_id,
+    clear_session_id,
+    get_request_id,
+    get_session_id,
+    new_request_id,
+    set_session_id,
     setup_logging,
 )
 
@@ -249,3 +257,59 @@ class TestLogToolCallSecurityLevel:
         records = self._capture_records("search_web", error="ConnectionRefusedError: [Errno 111]")
         levels = {r.levelno for r in records if r.levelno >= logging.WARNING}
         assert logging.ERROR in levels, "Unexpected failures must still be ERROR"
+
+
+class TestStructuredJsonLogging:
+    def _fresh_logger(self) -> logging.Logger:
+        lg = logging.getLogger("cogtrix")
+        lg.handlers.clear()
+        return lg
+
+    def test_json_mode_emits_context_fields(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("LOG_FORMAT", "json")
+        log_path = tmp_path / "structured.log"
+        request_id = new_request_id()
+        set_session_id("sess-123")
+        try:
+            setup_logging(log_file=str(log_path), debug=False)
+            logging.getLogger("cogtrix").info("hello world")
+
+            records = [json.loads(line) for line in log_path.read_text().splitlines()]
+            record = next(item for item in records if item["message"] == "hello world")
+            assert record["level"] == "INFO"
+            assert record["logger"] == "cogtrix"
+            assert record["session_id"] == "sess-123"
+            assert record["request_id"] == request_id
+            assert record["timestamp"].endswith("Z")
+        finally:
+            clear_request_id()
+            clear_session_id()
+            self._fresh_logger()
+
+    def test_text_mode_remains_plain_text(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.delenv("LOG_FORMAT", raising=False)
+        log_path = tmp_path / "plain.log"
+        setup_logging(log_file=str(log_path), debug=False)
+        logging.getLogger("cogtrix").info("hello world")
+
+        line = log_path.read_text().splitlines()[-1]
+        assert "[INFO] hello world" in line
+        assert not line.lstrip().startswith("{")
+        assert '"session_id"' not in line
+        self._fresh_logger()
+
+    def test_session_context_helpers_round_trip(self) -> None:
+        set_session_id("sess-999")
+        assert get_session_id() == "sess-999"
+        clear_session_id()
+        assert get_session_id() == "-"
+
+    def test_request_context_helpers_round_trip(self) -> None:
+        req_id = new_request_id()
+        assert get_request_id() == req_id
+        clear_request_id()
+        assert get_request_id() == "-"
