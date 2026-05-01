@@ -535,22 +535,18 @@ class TestBuildAgentGraph:
 class TestRunAgent:
     """Tests for run_agent()."""
 
-    def _base_kwargs(self, mock_llm: MagicMock) -> dict:
-        return {
-            "user_input": "Hello",
-            "history_messages": [],
-            "registry": _make_registry(),
-            "approvals": set(),
-            "llm": mock_llm,
-            "system_prompt": "You are helpful.",
-            "available_tools": {},
-            "active_tools_list": [],
-        }
+    def _base_config(self, mock_llm: MagicMock) -> AgentRunConfig:
+        return AgentRunConfig(
+            llm=mock_llm,
+            system_prompt="You are helpful.",
+            available_tools={},
+            active_tools_list=[],
+        )
 
     def test_returns_response_string(self):
         """run_agent() returns a non-empty string response."""
         mock_llm = _make_mock_llm([AIMessage(content="Hi there!", id="r1")])
-        result = run_agent(**self._base_kwargs(mock_llm))
+        result = run_agent("Hello", [], _make_registry(), set(), config=self._base_config(mock_llm))
         assert isinstance(result, str)
         assert len(result) > 0
 
@@ -558,7 +554,14 @@ class TestRunAgent:
         """When result_messages is provided it gets populated with graph messages."""
         mock_llm = _make_mock_llm([AIMessage(content="Populated!", id="r2")])
         collected: list = []
-        run_agent(**self._base_kwargs(mock_llm), result_messages=collected)
+        run_agent(
+            "Hello",
+            [],
+            _make_registry(),
+            set(),
+            config=self._base_config(mock_llm),
+            result_messages=collected,
+        )
         assert len(collected) > 0
         ai_contents = [m.content for m in collected if isinstance(m, AIMessage)]
         assert any("Populated!" in c for c in ai_contents)
@@ -596,10 +599,12 @@ class TestRunAgent:
                 history_messages=[],
                 registry=_make_registry(),
                 approvals=set(),
-                llm=mock_llm,
-                system_prompt="",
-                available_tools=available_tools,
-                active_tools_list=active_tools_list,
+                config=AgentRunConfig(
+                    llm=mock_llm,
+                    system_prompt="",
+                    available_tools=available_tools,
+                    active_tools_list=active_tools_list,
+                ),
             )
 
         # new_tool must NOT be auto-loaded into active_tools_list

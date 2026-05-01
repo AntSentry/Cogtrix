@@ -207,3 +207,44 @@ class AgentRunConfig:
     tool_quality_gate_enabled: bool = True
     # Layer-3: topic-switch detection; reset rolling summary on short off-topic questions
     topic_switch_detection_enabled: bool = True
+
+    @classmethod
+    def from_app_config(cls, config: Any) -> AgentRunConfig:
+        """Build an AgentRunConfig from the application Config object."""
+        if config is None:
+            return cls()
+        return cls(
+            context_compression=getattr(config, "context_compression", True),
+            compression_min_age=getattr(config, "context_compression_min_age", None),
+            compression_min_chars=getattr(config, "context_compression_min_chars", None),
+            context_max_messages=getattr(config, "context_max_messages", 200),
+            context_max_tokens=getattr(config, "context_max_tokens", 40_000),
+            parallel_tool_execution=getattr(config, "parallel_tool_execution", True),
+            git_native=getattr(config, "git_native", False),
+            tool_context_limit_pct=getattr(config, "tool_context_limit_pct", 0.80),
+            tier_cache_enabled=getattr(config, "tier_cache_enabled", True),
+            decision_accountability_enabled=getattr(
+                config, "decision_accountability_enabled", False
+            ),
+            decision_accountability_report_uncertainty=getattr(
+                config, "decision_accountability_report_uncertainty", True
+            ),
+            decision_accountability_min_confidence=getattr(
+                config, "decision_accountability_min_confidence", 7.0
+            ),
+            task_ownership_classifier_enabled=getattr(
+                config, "task_ownership_classifier_enabled", True
+            ),
+            task_ownership_classifier_llm_fallback=getattr(
+                config, "task_ownership_classifier_llm_fallback", False
+            ),
+            task_ownership_ambiguous_action=getattr(
+                config, "task_ownership_ambiguous_action", "ask"
+            ),
+            pre_action_confirmation_enabled=getattr(
+                config, "pre_action_confirmation_enabled", False
+            ),
+            tool_health_check_interval=getattr(config, "tool_health_check_interval", 20),
+            tool_quality_gate_enabled=getattr(config, "tool_quality_gate_enabled", True),
+            topic_switch_detection_enabled=getattr(config, "topic_switch_detection_enabled", True),
+        )

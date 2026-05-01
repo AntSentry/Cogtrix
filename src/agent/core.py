@@ -763,5 +763,6 @@ class AgentRunner(Protocol):
         callbacks: list | None = None,
         result_messages: list | None = None,
         *,
-        config: AgentRunConfig | None = None,
+        config: AgentRunConfig,
+        task_complexity: Any | None = None,
     ) -> str: ...

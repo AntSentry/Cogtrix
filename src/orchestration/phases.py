@@ -913,25 +913,12 @@ def run_execution_phase(
     context_prefix: str | None = None,
     callbacks: list | None = None,
     *,
-    config: AgentRunConfig | None = None,
-    llm: Any = None,
-    system_prompt: str | None = None,
-    available_tools: dict | None = None,
-    active_tools_list: list | None = None,
-    max_context_tokens: int | None = None,
-    preset_tools: set[str] | None = None,
-    session_state: Any = None,
-    on_tool_expansion: Any = None,
-    parallel_tool_execution: bool = True,
-    git_native: bool = False,
+    config: AgentRunConfig,
 ) -> tuple[str, list]:
     """Feed the analysis back to the agent with an explicit 'execute now' prompt.
 
     Returns ``(output_text, agent_messages)`` from the execution pass.
     If the execution pass fails or produces nothing, returns ``("", [])``.
-
-    When *config* is provided it is forwarded directly to ``run_agent``;
-    individual keyword arguments are used only when *config* is ``None``.
     """
     from src.orchestration.runner import run_agent
 
@@ -958,42 +945,21 @@ def run_execution_phase(
 
     exec_msgs: list = []
     try:
-        if config is not None:
-            exec_config = copy(config)
-            if exec_config.available_tools is not None:
-                exec_config.available_tools = dict(exec_config.available_tools)
-            if exec_config.active_tools_list is not None:
-                exec_config.active_tools_list = list(exec_config.active_tools_list)
-            result = run_agent(
-                exec_prompt,
-                context_messages,
-                registry,
-                approvals,
-                context_prefix=context_prefix,
-                callbacks=callbacks,
-                result_messages=exec_msgs,
-                config=exec_config,
-            )
-        else:
-            result = run_agent(
-                exec_prompt,
-                context_messages,
-                registry,
-                approvals,
-                context_prefix=context_prefix,
-                callbacks=callbacks,
-                result_messages=exec_msgs,
-                llm=llm,
-                system_prompt=system_prompt,
-                available_tools=dict(available_tools) if available_tools else available_tools,
-                active_tools_list=active_tools_list,
-                max_context_tokens=max_context_tokens,
-                preset_tools=preset_tools,
-                session_state=session_state,
-                on_tool_expansion=on_tool_expansion,
-                parallel_tool_execution=parallel_tool_execution,
-                git_native=git_native,
-            )
+        exec_config = copy(config)
+        if exec_config.available_tools is not None:
+            exec_config.available_tools = dict(exec_config.available_tools)
+        if exec_config.active_tools_list is not None:
+            exec_config.active_tools_list = list(exec_config.active_tools_list)
+        result = run_agent(
+            exec_prompt,
+            context_messages,
+            registry,
+            approvals,
+            context_prefix=context_prefix,
+            callbacks=callbacks,
+            result_messages=exec_msgs,
+            config=exec_config,
+        )
         if result and result.strip():
             wrote = agent_performed_writes(exec_msgs)
             log.info(

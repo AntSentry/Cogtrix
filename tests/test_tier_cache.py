@@ -1671,37 +1671,6 @@ class TestPhase5GetStats:
 
 
 # ---------------------------------------------------------------------------
-# Regression: run_agent() must accept tier_cache_enabled kwarg
-# ---------------------------------------------------------------------------
-
-
-class TestRunAgentTierCacheEnabledKwarg:
-    """run_agent() must forward tier_cache_enabled to AgentRunConfig.
-
-    Regression: the kwarg was added to AgentRunConfig but not to run_agent(),
-    causing TypeError at runtime when cogtrix.py passed it through.
-    """
-
-    def test_run_agent_accepts_tier_cache_enabled(self):
-        import inspect
-
-        from src.orchestration.runner import run_agent
-
-        sig = inspect.signature(run_agent)
-        assert (
-            "tier_cache_enabled" in sig.parameters
-        ), "run_agent() must accept tier_cache_enabled kwarg"
-
-    def test_run_agent_tier_cache_enabled_defaults_true(self):
-        import inspect
-
-        from src.orchestration.runner import run_agent
-
-        sig = inspect.signature(run_agent)
-        param = sig.parameters["tier_cache_enabled"]
-        assert param.default is True
-
-
 # ---------------------------------------------------------------------------
 # Regression: /compact must produce visible output (print, not console.print)
 # ---------------------------------------------------------------------------

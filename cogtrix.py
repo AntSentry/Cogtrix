@@ -106,6 +106,7 @@ from src.orchestration.reflection_delegate import (
     ACCOUNTABILITY_PROMPT,
     PRE_ACTION_CONFIRMATION_PROMPT,
 )
+from src.orchestration.run_config import AgentRunConfig
 from src.orchestration.runner import (  # noqa: F401
     ToolCallLogger,
     build_tool_results_response,
@@ -4806,6 +4807,23 @@ def run_single_prompt(
             if _preflight_output:
                 output = _preflight_output
             else:
+                _run_config = AgentRunConfig.from_app_config(config)
+                _run_config.llm = llm
+                _run_config.system_prompt = _run_sys_prompt
+                _run_config.available_tools = (
+                    dict(available_tools) if available_tools else available_tools
+                )
+                _run_config.active_tools_list = active_tools_list
+                _run_config.max_context_tokens = max_context_tokens
+                _run_config.preset_tools = (
+                    TOOL_PRESETS.get(config.memory_mode, set()) if config else set()
+                )
+                _run_config.compression_llm = compression_llm
+                _run_config.session_state = _session
+                _run_config.memory_manager = memory_manager
+                _run_config.confirmation_ui = _rich_ui
+                _run_config.on_tool_expansion = _tool_expansion_ui
+                _run_config.tools_ready = _MCP_TOOLS_READY_EVENT
                 output = run_agent(
                     prompt_text,
                     context.messages,
@@ -4814,50 +4832,7 @@ def run_single_prompt(
                     context_prefix=context.context_prefix,
                     callbacks=_agent_cbs,
                     result_messages=agent_msgs,
-                    llm=llm,
-                    system_prompt=_run_sys_prompt,
-                    available_tools=dict(available_tools) if available_tools else available_tools,
-                    active_tools_list=active_tools_list,
-                    max_context_tokens=max_context_tokens,
-                    preset_tools=(TOOL_PRESETS.get(config.memory_mode, set()) if config else set()),
-                    context_compression=config.context_compression if config else True,
-                    compression_min_age=(
-                        config.context_compression_min_age if config else COMPRESSION_MIN_AGE_CYCLES
-                    ),
-                    compression_min_chars=(
-                        config.context_compression_min_chars if config else COMPRESSION_MIN_CHARS
-                    ),
-                    compression_llm=compression_llm,
-                    context_max_messages=config.context_max_messages if config else 200,
-                    context_max_tokens=(
-                        getattr(config, "context_max_tokens", 40_000) if config else 40_000
-                    ),
-                    session_state=_session,
-                    memory_manager=memory_manager,
-                    confirmation_ui=_rich_ui,
-                    on_tool_expansion=_tool_expansion_ui,
-                    parallel_tool_execution=config.parallel_tool_execution if config else True,
-                    git_native=config.git_native if config else False,
-                    tool_context_limit_pct=config.tool_context_limit_pct if config else 0.80,
-                    tools_ready=_MCP_TOOLS_READY_EVENT,
-                    decision_accountability_enabled=(
-                        config.decision_accountability_enabled if config else False
-                    ),
-                    decision_accountability_report_uncertainty=(
-                        config.decision_accountability_report_uncertainty if config else True
-                    ),
-                    decision_accountability_min_confidence=(
-                        config.decision_accountability_min_confidence if config else 7.0
-                    ),
-                    task_ownership_classifier_enabled=(
-                        config.task_ownership_classifier_enabled if config else True
-                    ),
-                    task_ownership_classifier_llm_fallback=(
-                        config.task_ownership_classifier_llm_fallback if config else False
-                    ),
-                    task_ownership_ambiguous_action=(
-                        config.task_ownership_ambiguous_action if config else "ask"
-                    ),
+                    config=_run_config,
                 )
         finally:
             _spinner.stop()
@@ -4966,6 +4941,19 @@ def run_single_prompt(
             )
             _spinner.start()
             try:
+                _exec_run_config = AgentRunConfig.from_app_config(config)
+                _exec_run_config.llm = llm
+                _exec_run_config.system_prompt = system_prompt
+                _exec_run_config.available_tools = (
+                    dict(available_tools) if available_tools else available_tools
+                )
+                _exec_run_config.active_tools_list = active_tools_list
+                _exec_run_config.max_context_tokens = max_context_tokens
+                _exec_run_config.preset_tools = (
+                    TOOL_PRESETS.get(config.memory_mode, set()) if config else set()
+                )
+                _exec_run_config.session_state = _session
+                _exec_run_config.on_tool_expansion = _tool_expansion_ui
                 exec_output, exec_msgs = run_execution_phase(
                     output,
                     prompt_text,
@@ -4974,16 +4962,7 @@ def run_single_prompt(
                     approvals,
                     context_prefix=context.context_prefix,
                     callbacks=_agent_cbs,
-                    llm=llm,
-                    system_prompt=system_prompt,
-                    available_tools=dict(available_tools) if available_tools else available_tools,
-                    active_tools_list=active_tools_list,
-                    max_context_tokens=max_context_tokens,
-                    preset_tools=(TOOL_PRESETS.get(config.memory_mode, set()) if config else set()),
-                    session_state=_session,
-                    on_tool_expansion=_tool_expansion_ui,
-                    parallel_tool_execution=config.parallel_tool_execution if config else True,
-                    git_native=config.git_native if config else False,
+                    config=_exec_run_config,
                 )
             finally:
                 _spinner.stop()
@@ -5367,37 +5346,24 @@ def main():
                 else str(cron_context.system_additions)
             )
 
+        _cron_run_config = AgentRunConfig.from_app_config(config)
+        _cron_run_config.llm = _cron_llm_ref[0] if _cron_llm_ref else llm
+        _cron_run_config.system_prompt = inherited_system_prompt
+        _cron_run_config.available_tools = dict(available_tools) if available_tools else None
+        _cron_run_config.active_tools_list = list(tools) if tools else None
+        _cron_run_config.max_context_tokens = max_context_tokens
+        _cron_run_config.preset_tools = TOOL_PRESETS.get(config.memory_mode, set())
+        _cron_run_config.compression_llm = compression_llm
+        _cron_run_config.session_state = inherited_session
+        _cron_run_config.tools_ready = _MCP_TOOLS_READY_EVENT
+        _cron_run_config.checkpoint_store = _session.checkpoint_store
         return run_agent(
             job.prompt,
             cron_context.messages if cron_context is not None else [],
             registry,
             set(approvals),
             context_prefix=(cron_context.context_prefix if cron_context is not None else None),
-            llm=_cron_llm_ref[0] if _cron_llm_ref else llm,
-            system_prompt=inherited_system_prompt,
-            available_tools=dict(available_tools) if available_tools else None,
-            active_tools_list=list(tools) if tools else None,
-            max_context_tokens=max_context_tokens,
-            preset_tools=TOOL_PRESETS.get(config.memory_mode, set()),
-            context_compression=config.context_compression,
-            compression_min_age=config.context_compression_min_age,
-            compression_min_chars=config.context_compression_min_chars,
-            compression_llm=compression_llm,
-            context_max_messages=config.context_max_messages,
-            session_state=inherited_session,
-            parallel_tool_execution=config.parallel_tool_execution,
-            git_native=config.git_native,
-            tool_context_limit_pct=config.tool_context_limit_pct,
-            tools_ready=_MCP_TOOLS_READY_EVENT,
-            checkpoint_store=_session.checkpoint_store,
-            decision_accountability_enabled=config.decision_accountability_enabled,
-            decision_accountability_report_uncertainty=(
-                config.decision_accountability_report_uncertainty
-            ),
-            decision_accountability_min_confidence=(config.decision_accountability_min_confidence),
-            task_ownership_classifier_enabled=config.task_ownership_classifier_enabled,
-            task_ownership_classifier_llm_fallback=(config.task_ownership_classifier_llm_fallback),
-            task_ownership_ambiguous_action=config.task_ownership_ambiguous_action,
+            config=_cron_run_config,
         )
 
     configure_cron_tool(
@@ -5886,49 +5852,27 @@ def main():
                     try:
                         # Start with just request_tools — the agent loads
                         # what it needs on demand (same as a fresh session).
+                        _tq_run_config = AgentRunConfig.from_app_config(config)
+                        _tq_run_config.llm = _tq_llm
+                        _tq_run_config.system_prompt = _sp
+                        _tq_run_config.available_tools = (
+                            dict(_tq_available_tools) if _tq_available_tools else None
+                        )
+                        _tq_run_config.active_tools_list = list(_tq_tools) if _tq_tools else None
+                        _tq_run_config.max_context_tokens = _tq_max_context_tokens
+                        _tq_run_config.session_state = SessionState(no_confirm=True)
+                        _tq_run_config.memory_manager = memory_manager
+                        _tq_run_config.parallel_tool_execution = (
+                            _tq_config.parallel_tool_execution if _tq_config else True
+                        )
+                        _tq_run_config.checkpoint_store = _session.checkpoint_store
+                        _tq_run_config.tools_ready = _MCP_TOOLS_READY_EVENT
                         result = run_agent(
                             record.prompt,
                             [],
                             _tq_registry,
                             set(),
-                            llm=_tq_llm,
-                            system_prompt=_sp,
-                            available_tools=(
-                                dict(_tq_available_tools) if _tq_available_tools else None
-                            ),
-                            active_tools_list=list(_tq_tools) if _tq_tools else None,
-                            max_context_tokens=_tq_max_context_tokens,
-                            context_max_messages=config.context_max_messages if config else 200,
-                            context_max_tokens=(
-                                getattr(config, "context_max_tokens", 40_000) if config else 40_000
-                            ),
-                            session_state=SessionState(no_confirm=True),
-                            memory_manager=memory_manager,
-                            parallel_tool_execution=(
-                                _tq_config.parallel_tool_execution if _tq_config else True
-                            ),
-                            checkpoint_store=_session.checkpoint_store,
-                            tools_ready=_MCP_TOOLS_READY_EVENT,
-                            decision_accountability_enabled=(
-                                config.decision_accountability_enabled if config else False
-                            ),
-                            decision_accountability_report_uncertainty=(
-                                config.decision_accountability_report_uncertainty
-                                if config
-                                else True
-                            ),
-                            decision_accountability_min_confidence=(
-                                config.decision_accountability_min_confidence if config else 7.0
-                            ),
-                            task_ownership_classifier_enabled=(
-                                config.task_ownership_classifier_enabled if config else True
-                            ),
-                            task_ownership_classifier_llm_fallback=(
-                                config.task_ownership_classifier_llm_fallback if config else False
-                            ),
-                            task_ownership_ambiguous_action=(
-                                config.task_ownership_ambiguous_action if config else "ask"
-                            ),
+                            config=_tq_run_config,
                         )
                         return result or "[no output]"
                     except Exception as _exc:  # noqa: BLE001
@@ -6700,6 +6644,26 @@ def main():
 
                             _spinner.start()
                             try:
+                                _gather_run_config = AgentRunConfig.from_app_config(config)
+                                _gather_run_config.llm = llm
+                                _gather_run_config.system_prompt = system_prompt
+                                _gather_run_config.available_tools = (
+                                    dict(available_tools)
+                                    if (available_tools or TOOL_PRESETS.get(config.memory_mode))
+                                    else None
+                                )
+                                _gather_run_config.active_tools_list = tools
+                                _gather_run_config.max_context_tokens = max_context_tokens
+                                _gather_run_config.preset_tools = TOOL_PRESETS.get(
+                                    config.memory_mode, set()
+                                )
+                                _gather_run_config.compression_llm = _think_compression_llm
+                                _gather_run_config.session_state = _session
+                                _gather_run_config.memory_manager = memory_manager
+                                _gather_run_config.confirmation_ui = _rich_ui
+                                _gather_run_config.on_tool_expansion = _tool_expansion_ui
+                                _gather_run_config.tools_ready = _MCP_TOOLS_READY_EVENT
+                                _gather_run_config.checkpoint_store = _session.checkpoint_store
                                 gather_output = run_agent(
                                     gather_prompt,
                                     gather_context.messages,
@@ -6708,32 +6672,7 @@ def main():
                                     context_prefix=gather_context.context_prefix,
                                     callbacks=callbacks if callbacks else None,
                                     result_messages=gather_msgs,
-                                    llm=llm,
-                                    system_prompt=system_prompt,
-                                    available_tools=(
-                                        dict(available_tools)
-                                        if (available_tools or TOOL_PRESETS.get(config.memory_mode))
-                                        else None
-                                    ),
-                                    active_tools_list=tools,
-                                    max_context_tokens=max_context_tokens,
-                                    preset_tools=TOOL_PRESETS.get(config.memory_mode, set()),
-                                    context_compression=config.context_compression,
-                                    compression_min_age=config.context_compression_min_age,
-                                    compression_min_chars=config.context_compression_min_chars,
-                                    compression_llm=_think_compression_llm,
-                                    context_max_messages=config.context_max_messages,
-                                    context_max_tokens=getattr(
-                                        config, "context_max_tokens", 40_000
-                                    ),
-                                    session_state=_session,
-                                    memory_manager=memory_manager,
-                                    confirmation_ui=_rich_ui,
-                                    on_tool_expansion=_tool_expansion_ui,
-                                    parallel_tool_execution=config.parallel_tool_execution,
-                                    git_native=_git_native,
-                                    tools_ready=_MCP_TOOLS_READY_EVENT,
-                                    checkpoint_store=_session.checkpoint_store,
+                                    config=_gather_run_config,
                                 )
                             finally:
                                 _spinner.stop()
@@ -7229,6 +7168,27 @@ def main():
                     output = _preflight_output_i
                     _spinner.stop()
                 else:
+                    _repl_run_config = AgentRunConfig.from_app_config(config)
+                    _repl_run_config.llm = _routed_llm
+                    _repl_run_config.system_prompt = _run_sys_prompt_interactive
+                    _repl_run_config.available_tools = (
+                        dict(available_tools)
+                        if (available_tools or TOOL_PRESETS.get(config.memory_mode))
+                        else None
+                    )
+                    _repl_run_config.active_tools_list = tools
+                    _repl_run_config.max_context_tokens = max_context_tokens
+                    _repl_run_config.preset_tools = TOOL_PRESETS.get(config.memory_mode, set())
+                    _repl_run_config.context_compression = (
+                        False if _quick_mode else config.context_compression
+                    )
+                    _repl_run_config.compression_llm = compression_llm
+                    _repl_run_config.session_state = _session
+                    _repl_run_config.memory_manager = memory_manager
+                    _repl_run_config.confirmation_ui = _rich_ui
+                    _repl_run_config.on_tool_expansion = _tool_expansion_ui
+                    _repl_run_config.tools_ready = _MCP_TOOLS_READY_EVENT
+                    _repl_run_config.checkpoint_store = _session.checkpoint_store
                     output = run_agent(
                         user_input,
                         context.messages,
@@ -7237,39 +7197,8 @@ def main():
                         context_prefix=context.context_prefix,
                         callbacks=_agent_cbs,
                         result_messages=agent_msgs,
-                        llm=_routed_llm,
-                        system_prompt=_run_sys_prompt_interactive,
-                        available_tools=(
-                            dict(available_tools)
-                            if (available_tools or TOOL_PRESETS.get(config.memory_mode))
-                            else None
-                        ),
-                        active_tools_list=tools,
-                        max_context_tokens=max_context_tokens,
-                        preset_tools=TOOL_PRESETS.get(config.memory_mode, set()),
-                        context_compression=False if _quick_mode else config.context_compression,
-                        compression_min_age=config.context_compression_min_age,
-                        compression_min_chars=config.context_compression_min_chars,
-                        compression_llm=compression_llm,
-                        context_max_messages=config.context_max_messages,
-                        context_max_tokens=getattr(config, "context_max_tokens", 40_000),
-                        session_state=_session,
-                        memory_manager=memory_manager,
-                        confirmation_ui=_rich_ui,
-                        on_tool_expansion=_tool_expansion_ui,
-                        parallel_tool_execution=config.parallel_tool_execution,
-                        git_native=_git_native,
-                        tool_context_limit_pct=config.tool_context_limit_pct,
-                        tier_cache_enabled=config.tier_cache_enabled,
+                        config=_repl_run_config,
                         task_complexity=_task_complexity_i,
-                        tools_ready=_MCP_TOOLS_READY_EVENT,
-                        checkpoint_store=_session.checkpoint_store,
-                        decision_accountability_enabled=config.decision_accountability_enabled,
-                        decision_accountability_report_uncertainty=config.decision_accountability_report_uncertainty,
-                        decision_accountability_min_confidence=config.decision_accountability_min_confidence,
-                        task_ownership_classifier_enabled=config.task_ownership_classifier_enabled,
-                        task_ownership_classifier_llm_fallback=config.task_ownership_classifier_llm_fallback,
-                        task_ownership_ambiguous_action=config.task_ownership_ambiguous_action,
                     )
                 log.debug(
                     "⏱ run_agent total: %.0fms",
@@ -7372,6 +7301,17 @@ def main():
                     )
                     _spinner.start()
                     try:
+                        _exec_run_config = AgentRunConfig.from_app_config(config)
+                        _exec_run_config.llm = llm
+                        _exec_run_config.system_prompt = system_prompt
+                        _exec_run_config.available_tools = (
+                            dict(available_tools) if available_tools else available_tools
+                        )
+                        _exec_run_config.active_tools_list = tools
+                        _exec_run_config.max_context_tokens = max_context_tokens
+                        _exec_run_config.preset_tools = TOOL_PRESETS.get(config.memory_mode, set())
+                        _exec_run_config.session_state = _session
+                        _exec_run_config.on_tool_expansion = _tool_expansion_ui
                         exec_output, exec_msgs = run_execution_phase(
                             output,
                             user_input,
@@ -7380,18 +7320,7 @@ def main():
                             approvals,
                             context_prefix=context.context_prefix,
                             callbacks=_agent_cbs,
-                            llm=llm,
-                            system_prompt=system_prompt,
-                            available_tools=(
-                                dict(available_tools) if available_tools else available_tools
-                            ),
-                            active_tools_list=tools,
-                            max_context_tokens=max_context_tokens,
-                            preset_tools=TOOL_PRESETS.get(config.memory_mode, set()),
-                            session_state=_session,
-                            on_tool_expansion=_tool_expansion_ui,
-                            parallel_tool_execution=config.parallel_tool_execution,
-                            git_native=_git_native,
+                            config=_exec_run_config,
                         )
                     finally:
                         _spinner.stop()

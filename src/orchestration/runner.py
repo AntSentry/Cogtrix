@@ -834,37 +834,8 @@ def run_agent(
     callbacks: list | None = None,
     result_messages: list | None = None,
     *,
-    config: AgentRunConfig | None = None,
-    llm: Any = None,
-    system_prompt: str | None = None,
-    available_tools: dict | None = None,
-    active_tools_list: list | None = None,
-    max_context_tokens: int | None = None,
-    preset_tools: set[str] | None = None,
-    context_compression: bool = True,
-    compression_min_age: int | None = None,
-    compression_min_chars: int | None = None,
-    compression_llm: Any = None,
-    context_max_messages: int = 200,
-    context_max_tokens: int = 40_000,
-    tool_call_guard: Any | None = None,
-    session_state: Any = None,
-    memory_manager: Any | None = None,
-    confirmation_ui: Any | None = None,
-    on_tool_expansion: Any | None = None,
-    parallel_tool_execution: bool = True,
-    git_native: bool = False,
-    tool_context_limit_pct: float = 0.80,
-    tier_cache_enabled: bool = True,
-    tools_ready: Any | None = None,
-    checkpoint_store: Any | None = None,
-    decision_accountability_enabled: bool = False,
-    decision_accountability_report_uncertainty: bool = True,
-    decision_accountability_min_confidence: float = 7.0,
+    config: AgentRunConfig,
     task_complexity: TaskComplexity | None = None,
-    task_ownership_classifier_enabled: bool = True,
-    task_ownership_classifier_llm_fallback: bool = False,
-    task_ownership_ambiguous_action: str = "ask",
 ) -> str:
     """Run agent using a custom LangGraph StateGraph.
 
@@ -881,55 +852,14 @@ def run_agent(
         recursion_limit: Maximum graph node visits (default: 150, ~75 tool calls)
         callbacks: Optional callback handlers for LLM observability
         result_messages: Optional output list for caller inspection
-        config: Session-constant parameters bundle (preferred over individual kwargs)
-        llm: Pre-created LLM instance (fallback when config is None)
-        system_prompt: System prompt (fallback when config is None)
-        available_tools: {name: tool} of tools available on request (fallback when config is None)
-        active_tools_list: List of tool objects currently active (fallback when config is None)
-        max_context_tokens: Context budget (fallback when config is None)
-        preset_tools: Tool names that cannot be released (fallback when config is None)
+        config: Session-constant parameters bundle (required)
+        task_complexity: Optional precomputed complexity; when omitted the
+            function classifies the task automatically.
 
     Returns:
         Agent response as string
     """
     from src.orchestration.phases import is_step_limit_apology, recover_from_step_limit
-
-    if config is None:
-        config = AgentRunConfig(
-            llm=llm,
-            system_prompt=system_prompt,
-            available_tools=available_tools,
-            active_tools_list=active_tools_list,
-            max_context_tokens=max_context_tokens,
-            preset_tools=preset_tools,
-            context_compression=context_compression,
-            compression_min_age=compression_min_age,
-            compression_min_chars=compression_min_chars,
-            compression_llm=compression_llm,
-            context_max_messages=context_max_messages,
-            context_max_tokens=context_max_tokens,
-            tool_call_guard=tool_call_guard,
-            session_state=session_state,
-            memory_manager=memory_manager,
-            confirmation_ui=confirmation_ui,
-            on_tool_expansion=on_tool_expansion,
-            parallel_tool_execution=parallel_tool_execution,
-            git_native=git_native,
-            tool_context_limit_pct=tool_context_limit_pct,
-            tier_cache_enabled=tier_cache_enabled,
-            tools_ready=tools_ready,
-            checkpoint_store=checkpoint_store,
-            decision_accountability_enabled=decision_accountability_enabled,
-            decision_accountability_report_uncertainty=decision_accountability_report_uncertainty,
-            decision_accountability_min_confidence=decision_accountability_min_confidence,
-            task_ownership_classifier_enabled=task_ownership_classifier_enabled,
-            task_ownership_classifier_llm_fallback=task_ownership_classifier_llm_fallback,
-            task_ownership_ambiguous_action=task_ownership_ambiguous_action,
-        )
-    elif tools_ready is not None and getattr(config, "tools_ready", None) is None:
-        config.tools_ready = tools_ready
-    if memory_manager is not None and getattr(config, "memory_manager", None) is None:
-        config.memory_manager = memory_manager
 
     _base_system_prompt = config.system_prompt
     _run_system_prompt = _base_system_prompt
