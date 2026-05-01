@@ -39,6 +39,7 @@ dependencies = [
     "requests~=2.33.0",
     "slowapi~=0.1",
     "pyyaml~=6.0.3",           # YAML config file support
+    "prometheus-client~=0.21.0",  # Prometheus metrics export
     # Tools Dependencies
     "python-dateutil~=2.9.0",   # datetime_tool.py
     "pytz~=2026.1",             # datetime_tool.py (calendar-versioned)

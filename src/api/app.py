@@ -52,6 +52,7 @@ from src.api.routes import (
     mcp,
     memory,
     messages,
+    metrics,
     plans,
     rag,
     saml,
@@ -562,6 +563,9 @@ def create_app() -> FastAPI:
         expose_headers=["X-Request-ID"],
     )
 
+    # Prometheus request metrics — must wrap all HTTP requests
+    app.add_middleware(metrics.PrometheusMiddleware)
+
     # Exception handlers
     app.add_exception_handler(HTTPException, _http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_exception_handler)  # type: ignore[arg-type]
@@ -570,6 +574,7 @@ def create_app() -> FastAPI:
     # REST routers — all prefixed /api/v1
     api_prefix = "/api/v1"
     app.include_router(health.router, prefix=api_prefix)
+    app.include_router(metrics.router, prefix=api_prefix)
     app.include_router(auth.router, prefix=api_prefix)
     app.include_router(agents.router, prefix=api_prefix)
     app.include_router(sessions.router, prefix=api_prefix)
