@@ -8,8 +8,8 @@ from src.tools.checkpoint import CheckpointStore, create_checkpoint_tool
 class TestCheckpointStore:
     def test_add_valid_finding_returns_index(self) -> None:
         store = CheckpointStore()
-        assert store.add("found it") == 1
-        assert store.add("second") == 2
+        assert store.add("found it") == (1, False)
+        assert store.add("second") == (2, False)
 
     def test_add_strips_whitespace(self) -> None:
         store = CheckpointStore()
@@ -31,8 +31,10 @@ class TestCheckpointStore:
         store.add("a")
         store.add("b")
         store.add("c")
-        store.add("d")
+        idx, evicted = store.add("d")
         assert store._findings == ["b", "c", "d"]
+        assert idx == 4
+        assert evicted is True
 
     def test_summary_empty_returns_empty(self) -> None:
         store = CheckpointStore()
@@ -64,7 +66,17 @@ class TestCreateCheckpointTool:
         store = CheckpointStore()
         tool = create_checkpoint_tool(store)
         result = tool.invoke({"finding": "discovery"})
-        assert "Checkpoint #1 recorded" in result
+        assert "Checkpoint #1 recorded." in result
+        assert "evicted" not in result
+
+    def test_checkpoint_tool_warns_on_eviction(self) -> None:
+        store = CheckpointStore(max_checkpoints=2)
+        tool = create_checkpoint_tool(store)
+        tool.invoke({"finding": "a"})
+        tool.invoke({"finding": "b"})
+        result = tool.invoke({"finding": "c"})
+        assert "Checkpoint #3 recorded." in result
+        assert "oldest checkpoint evicted" in result
 
     def test_checkpoint_tool_rejects_empty(self) -> None:
         store = CheckpointStore()
@@ -82,5 +94,5 @@ class TestCreateCheckpointTool:
         store = CheckpointStore()
         tool = create_checkpoint_tool(store)
         result = tool.invoke({"finding": "  stripped  "})
-        assert "Checkpoint #1 recorded" in result
+        assert "Checkpoint #1 recorded." in result
         assert store._findings == ["stripped"]

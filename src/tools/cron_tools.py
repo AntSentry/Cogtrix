@@ -253,7 +253,9 @@ class CronScheduler:
         name: str = "",
         context: str = "fresh",
         owner_id: str = "",
-    ) -> CronJob:
+    ) -> tuple[CronJob, bool]:
+        """Add a cron job. Returns (job, is_new) where *is_new* is False if an
+        identical job already existed."""
         if not _HAS_CRONITER or _croniter is None:
             raise RuntimeError(
                 "croniter package is required for cron scheduling. Run: uv add croniter"
@@ -276,7 +278,7 @@ class CronScheduler:
                     and existing.context == context
                     and existing.owner_id == owner_id
                 ):
-                    return existing
+                    return existing, False
         next_run = _croniter(schedule, time.time()).get_next(float)
         job = CronJob(
             id=str(uuid.uuid4())[:8],
@@ -298,7 +300,7 @@ class CronScheduler:
             schedule,
             job.next_run_human(),
         )
-        return job
+        return job, True
 
     def remove(self, job_id: str, owner_id: str = "") -> None:
         """Remove a cron job by ID.
@@ -533,11 +535,14 @@ def cron_add(schedule: str, prompt: str, name: str = "", context: str = "fresh")
     """Add a recurring LLM prompt on a cron schedule."""
     owner_id = get_cron_session_id()
     try:
-        job = _get_scheduler().add(schedule, prompt, name, context=context, owner_id=owner_id)
+        job, is_new = _get_scheduler().add(
+            schedule, prompt, name, context=context, owner_id=owner_id
+        )
     except (ValueError, RuntimeError) as exc:
         return f"Error: {exc}"
+    action = "scheduled" if is_new else "already exists"
     return (
-        f"Cron job scheduled.\n"
+        f"Cron job {action}.\n"
         f"  ID:       {job.id}\n"
         f"  Name:     {job.name}\n"
         f"  Schedule: {job.schedule}\n"

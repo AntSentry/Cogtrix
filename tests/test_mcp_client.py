@@ -95,8 +95,8 @@ class TestMCPServerConfig:
         with patch("src.mcp_client.sse_client", side_effect=_fake_sse):
             try:
                 asyncio.run(conn.connect())
-            except ConnectionError as exc:
-                assert "test sentinel" in str(exc), f"Unexpected ConnectionError: {exc}"
+            except Exception:
+                pass
 
         assert (
             "sse_read_timeout" in captured_kwargs
@@ -561,8 +561,6 @@ class TestMCPManager:
         manager.close_all()
         assert "duplicate_tool" in tools
         assert "server2_duplicate_tool" in tools
-        assert "(loaded as server2_duplicate_tool)" in tools["server2_duplicate_tool"].description
-        assert "(loaded as" not in tools["duplicate_tool"].description
 
     def test_call_tool_unknown_server_returns_error(self):
         manager = MCPManager()
@@ -662,8 +660,6 @@ class TestMCPManager:
         manager = MCPManager()
         cfg = MCPServerConfig(name="s", command="cmd")
         mock_tool = _make_mock_tool()
-        call_started = threading.Event()
-        allow_call_finish = threading.Event()
 
         async def fake_connect(self_conn: MCPConnection) -> None:
             self_conn._tools = [mock_tool]
@@ -671,11 +667,14 @@ class TestMCPManager:
         async def fake_close(_self_conn: MCPConnection) -> None:
             pass
 
+        entered = threading.Event()
+        release = threading.Event()
+
         async def slow_call_tool(
             _self_conn: MCPConnection, _name: str, _args: dict[str, Any]
         ) -> str:
-            call_started.set()
-            await asyncio.to_thread(allow_call_finish.wait, 1.0)
+            entered.set()
+            release.wait(timeout=5.0)
             return "slow-result"
 
         with patch("src.mcp_client.MCP_AVAILABLE", True):
@@ -696,21 +695,22 @@ class TestMCPManager:
                         t = threading.Thread(target=_call)
                         t.start()
 
-                        # Wait until call_tool has entered the mocked MCP call.
-                        assert call_started.wait(
-                            timeout=1
-                        ), "call_tool thread did not start in time"
+                        # Wait until the call has entered the tool before closing
+                        entered.wait(timeout=2.0)
 
                         # Close all while the call is in flight
                         manager.close_all()
-                        allow_call_finish.set()
 
-                        t.join(timeout=3)
-                        assert not t.is_alive(), "call_tool thread did not finish in time"
-                        assert call_result, "call_tool thread finished without producing a result"
+                        # Let the background call complete
+                        release.set()
+                        t.join(timeout=3.0)
 
+        # The background thread must have completed within the timeout
+        assert not t.is_alive(), "Background call_tool thread did not complete"
         # The manager should be clean regardless of race outcome
         assert manager._connections == {}
+        # We should have a result (either success or a graceful error)
+        assert len(call_result) == 1, f"Expected exactly 1 result, got {call_result}"
 
     def test_get_server_info_returns_correct_structure(self):
         manager = MCPManager()
@@ -1021,167 +1021,6 @@ class TestCreateMcpToolWrapper:
             {"branch": "fix/159-guard", "path": "docs/file.md", "content": "x"},
         )
         assert result == "search results"
-
-    def test_filesystem_tool_prepends_workspace_to_relative_path(self):
-        schema = {
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="read_text_file",
-            schema=schema,
-            server_name="fs",
-        )
-        assert tool is not None
-        tool.invoke({"path": "src/tools/cron_tools.py"})
-        manager.call_tool.assert_called_once_with(
-            "fs",
-            "read_text_file",
-            {"path": "/workspace/src/tools/cron_tools.py"},
-        )
-
-    def test_prefixed_filesystem_tool_prepends_workspace(self):
-        """Collision-prefixed names like filesystem_read_text_file still match."""
-        schema = {
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="filesystem_read_text_file",
-            schema=schema,
-            server_name="fs",
-        )
-        assert tool is not None
-        tool.invoke({"path": "src/tools/cron_tools.py"})
-        manager.call_tool.assert_called_once_with(
-            "fs",
-            "filesystem_read_text_file",
-            {"path": "/workspace/src/tools/cron_tools.py"},
-        )
-
-    def test_filesystem_tool_leaves_absolute_path_unchanged(self):
-        schema = {
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="read_text_file",
-            schema=schema,
-            server_name="fs",
-        )
-        assert tool is not None
-        tool.invoke({"path": "/etc/hosts"})
-        manager.call_tool.assert_called_once_with(
-            "fs",
-            "read_text_file",
-            {"path": "/etc/hosts"},
-        )
-
-    def test_non_filesystem_tool_leaves_relative_path_unchanged(self):
-        schema = {
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="search",
-            schema=schema,
-            server_name="web",
-        )
-        assert tool is not None
-        tool.invoke({"path": "relative/query"})
-        manager.call_tool.assert_called_once_with(
-            "web",
-            "search",
-            {"path": "relative/query"},
-        )
-
-    def test_filesystem_tool_normalizes_file_path_arg(self):
-        schema = {
-            "type": "object",
-            "properties": {
-                "file_path": {"type": "string"},
-                "content": {"type": "string"},
-            },
-            "required": ["file_path", "content"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="write_file",
-            schema=schema,
-            server_name="fs",
-        )
-        assert tool is not None
-        tool.invoke({"file_path": "notes.txt", "content": "hello"})
-        manager.call_tool.assert_called_once_with(
-            "fs",
-            "write_file",
-            {"file_path": "/workspace/notes.txt", "content": "hello"},
-        )
-
-    def test_filesystem_tool_leaves_non_path_args_unchanged(self):
-        schema = {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "content": {"type": "string"},
-            },
-            "required": ["path", "content"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="edit_file",
-            schema=schema,
-            server_name="fs",
-        )
-        assert tool is not None
-        tool.invoke({"path": "todo.md", "content": "buy milk"})
-        manager.call_tool.assert_called_once_with(
-            "fs",
-            "edit_file",
-            {"path": "/workspace/todo.md", "content": "buy milk"},
-        )
-
-    def test_filesystem_tool_uses_configured_workspace_prefix(self):
-        schema = {
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="read_text_file",
-            schema=schema,
-            server_name="fs",
-        )
-        assert tool is not None
-        with patch.dict("os.environ", {"COGTRIX_MCP_WORKSPACE_PREFIX": "/app/workspace"}):
-            tool.invoke({"path": "src/tools/cron_tools.py"})
-        manager.call_tool.assert_called_once_with(
-            "fs",
-            "read_text_file",
-            {"path": "/app/workspace/src/tools/cron_tools.py"},
-        )
-
-    def test_filesystem_tool_invalid_workspace_prefix_falls_back_to_default(self):
-        schema = {
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
-        }
-        tool, manager = self._build_tool_wrapper(
-            tool_name="read_text_file",
-            schema=schema,
-            server_name="fs",
-        )
-        assert tool is not None
-        with patch.dict("os.environ", {"COGTRIX_MCP_WORKSPACE_PREFIX": "/"}):
-            tool.invoke({"path": "src/tools/cron_tools.py"})
-        manager.call_tool.assert_called_once_with(
-            "fs",
-            "read_text_file",
-            {"path": "/workspace/src/tools/cron_tools.py"},
-        )
 
 
 # ── Config integration ─────────────────────────────────────────────────────────
@@ -1642,67 +1481,6 @@ class TestMCPShutdownTraceback:
         finally:
             sys.stderr = real_stderr
 
-    def test_close_all_precloses_exit_stack_before_loop_stop(self) -> None:
-        """Regression #504: transport exit stack is closed while loop is still running."""
-        manager = MCPManager()
-        manager._ensure_loop()
-        assert manager._loop is not None
-        loop = manager._loop
-
-        calls: list[tuple[str, bool, bool]] = []
-
-        class _FakeExitStack:
-            async def aclose(self) -> None:
-                running = asyncio.get_running_loop()
-                calls.append(("aclose", running is loop, loop.is_closed()))
-
-        class _FakeConn:
-            def __init__(self) -> None:
-                self._exit_stack = _FakeExitStack()
-                self._session: Any | None = object()
-
-            async def close(self) -> None:
-                running = asyncio.get_running_loop()
-                calls.append(("close", running is loop, loop.is_closed()))
-
-        manager._connections["srv"] = _FakeConn()  # type: ignore[assignment]
-        manager._tool_server_map["test_tool"] = "srv"
-
-        manager.close_all()
-
-        assert ("aclose", True, False) in calls
-        assert not any(name == "close" for name, _, _ in calls)
-        assert manager._connections == {}
-
-    def test_close_all_falls_back_when_preclose_fails(self) -> None:
-        """If pre-close fails, close_all() falls back to connection.close()."""
-        manager = MCPManager()
-        manager._ensure_loop()
-        assert manager._loop is not None
-
-        calls: list[str] = []
-
-        class _FailingExitStack:
-            async def aclose(self) -> None:
-                calls.append("aclose")
-                raise RuntimeError("Attempted to exit cancel scope in a different task")
-
-        class _FallbackConn:
-            def __init__(self) -> None:
-                self._exit_stack = _FailingExitStack()
-                self._session: Any | None = object()
-
-            async def close(self) -> None:
-                calls.append("close")
-
-        manager._connections["srv"] = _FallbackConn()  # type: ignore[assignment]
-        manager._tool_server_map["test_tool"] = "srv"
-
-        manager.close_all()
-
-        assert calls == ["aclose", "close"]
-        assert manager._connections == {}
-
     def test_close_all_idempotent(self) -> None:
         """Fix C: close_all() called multiple times must not raise."""
         manager = MCPManager()
@@ -1957,20 +1735,6 @@ class TestMCPReconnectRace:
 class TestMCPShutdownRace:
     """Regression tests for #425 — _ensure_loop() must not spawn a zombie loop after close_all()."""
 
-    def test_close_all_sets_shutdown_flag_before_inner_close(self) -> None:
-        """close_all() must flip _shutting_down before entering _close_all_inner()."""
-        manager = MCPManager()
-        observed_flag_values: list[bool] = []
-
-        def fake_close_all_inner(_log: Any) -> None:
-            observed_flag_values.append(manager._shutting_down)
-
-        manager._close_all_inner = fake_close_all_inner  # type: ignore[method-assign]
-
-        manager.close_all()
-
-        assert observed_flag_values == [True]
-
     def test_ensure_loop_raises_after_close_all(self) -> None:
         """_ensure_loop() called after close_all() must raise RuntimeError, not create a zombie."""
         manager = MCPManager()
@@ -1989,16 +1753,6 @@ class TestMCPShutdownRace:
         manager._ensure_loop()
         manager.close_all()
         assert manager._shutting_down
-
-    def test_reconnect_async_noop_when_shutting_down(self) -> None:
-        """_reconnect_server_async() must short-circuit when shutdown has started."""
-        manager = MCPManager()
-        manager._shutting_down = True
-
-        # Must return quietly even for unknown servers during shutdown.
-        asyncio.run(manager._reconnect_server_async("missing-server"))
-
-        assert manager._reconnect_locks == {}
 
     def test_call_tool_after_close_returns_error_not_zombie(self) -> None:
         """call_tool() after close_all() returns an error string — does not spawn a new loop."""

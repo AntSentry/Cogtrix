@@ -1203,45 +1203,48 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
     # --- Well-known parameter variations ────────────────────────────
     # LLMs frequently use common synonyms that fall below the fuzzy
     # threshold (0.75).  Explicit remaps for the most common cases.
-    _WELL_KNOWN_REMAPS: dict[str, str] = {
-        "filename": "path",
-        "file_path": "path",
-        "filepath": "path",
-        "file_name": "path",
-        "file_content": "content",
-        "text": "content",
-        "body": "content",
-        "cmd": "command",
-        "query_string": "query",
-        "search_query": "query",
-        "dir": "path",
-        "directory": "path",
+    _WELL_KNOWN_REMAPS: dict[str, list[str]] = {
+        "filename": ["path"],
+        "file_path": ["path"],
+        "filepath": ["path"],
+        "file_name": ["path"],
+        "file_content": ["content"],
+        "text": ["content", "prompt"],
+        "body": ["content"],
+        "cmd": ["command"],
+        "query_string": ["query"],
+        "search_query": ["query"],
+        "dir": ["path"],
+        "directory": ["path"],
         # Additional common LLM variants (ratio 0.75–0.84 — below old threshold)
-        "infile": "input_file",
-        "input_file": "infile",
-        "workdir": "working_dir",
-        "working_dir": "workdir",
-        "verbose": "verbosity",
-        "verbosity": "verbose",
-        "filenamestr": "file_name",
+        "infile": ["input_file"],
+        "input_file": ["infile"],
+        "workdir": ["working_dir"],
+        "working_dir": ["workdir"],
+        "verbose": ["verbosity"],
+        "verbosity": ["verbose"],
+        "filenamestr": ["file_name"],
         # cron_add: LLMs commonly use "pattern" for cron expressions (#520)
-        "pattern": "schedule",
-        "expression": "schedule",
+        "pattern": ["schedule"],
+        "expression": ["schedule"],
         # GitHub PR tools: LLMs use pr_number / number for pull_number
-        "pr_number": "pull_number",
-        "pull_request_number": "pull_number",
-        # list_pull_requests: LLMs use status/limit
-        "status": "state",
-        "limit": "per_page",
+        "pr_number": ["pull_number"],
+        "pull_request_number": ["pull_number"],
+        # list_pull_requests: LLMs use status for state
+        "status": ["state"],
+        # Tools that expect "prompt" but LLM sends content/message
+        "content": ["prompt"],
+        "message": ["prompt"],
     }
     for provided_key in list(corrected.keys()):
         if provided_key in expected_names:
             continue  # already matches a field — skip
-        canonical = _WELL_KNOWN_REMAPS.get(provided_key)
-        if canonical and canonical in expected_names and canonical not in corrected:
-            corrected[canonical] = corrected.pop(provided_key)
-            log = get_logger()
-            log.info("Tool arg well-known remap: '%s' → '%s'", provided_key, canonical)
+        for canonical in _WELL_KNOWN_REMAPS.get(provided_key, []):
+            if canonical in expected_names and canonical not in corrected:
+                corrected[canonical] = corrected.pop(provided_key)
+                log = get_logger()
+                log.info("Tool arg well-known remap: '%s' → '%s'", provided_key, canonical)
+                break
 
     provided_names = set(corrected.keys())
 

@@ -95,7 +95,7 @@ class TestCronScheduler:
         from src.tools.cron_tools import CronScheduler
 
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "ping", name="my-job", context="inherit")
+        job, _ = s.add("*/5 * * * *", "ping", name="my-job", context="inherit")
         assert job.id
         assert job.schedule == "*/5 * * * *"
         assert job.next_run is not None
@@ -123,7 +123,7 @@ class TestCronScheduler:
         from src.tools.cron_tools import CronScheduler
 
         s = CronScheduler(data_dir)
-        job = s.add("0 * * * *", "hourly")
+        job, _ = s.add("0 * * * *", "hourly")
         s.remove(job.id)
         assert not s.list_jobs()
 
@@ -148,7 +148,7 @@ class TestCronScheduler:
         from src.tools.cron_tools import CronScheduler
 
         s1 = CronScheduler(data_dir)
-        job = s1.add("*/10 * * * *", "reload-test")
+        job, _ = s1.add("*/10 * * * *", "reload-test")
         s2 = CronScheduler(data_dir)
         loaded = s2.list_jobs()
         assert any(j["id"] == job.id for j in loaded)
@@ -172,7 +172,7 @@ class TestCronScheduler:
         _mod._llm_factory = lambda: FakeLLM()
 
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "test-prompt")
+        job, _ = s.add("*/5 * * * *", "test-prompt")
         # Manually trigger fire
         s._fire(job, time.time())
         assert called == ["test-prompt"]
@@ -188,7 +188,7 @@ class TestCronScheduler:
         _mod._job_runner = lambda job: called.append(job.prompt) or "inherited-ok"
 
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "inherit-prompt", context="inherit")
+        job, _ = s.add("*/5 * * * *", "inherit-prompt", context="inherit")
         s._fire(job, time.time())
         assert called == ["inherit-prompt"]
 
@@ -200,7 +200,7 @@ class TestCronScheduler:
 
         _mod._llm_factory = None
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "orphaned")
+        job, _ = s.add("*/5 * * * *", "orphaned")
         with caplog.at_level(logging.WARNING, logger="cogtrix.tools.cron"):
             s._fire(job, time.time())
         assert any("no LLM factory" in r.message for r in caplog.records)
@@ -218,7 +218,7 @@ class TestCronScheduler:
         try:
             _mod._HumanMessage = None  # simulate missing langchain_core
             s = CronScheduler(data_dir)
-            job = s.add("*/5 * * * *", "lc-missing")
+            job, _ = s.add("*/5 * * * *", "lc-missing")
             with caplog.at_level(logging.WARNING, logger="cogtrix.tools.cron"):
                 s._invoke_llm(job)
         finally:
@@ -238,7 +238,7 @@ class TestCronScheduler:
 
         _mod._llm_factory = lambda: FakeLLM()
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "count-me")
+        job, _ = s.add("*/5 * * * *", "count-me")
         assert job.run_count == 0
         s._fire(job, time.time())
         assert job.run_count == 1
@@ -258,7 +258,7 @@ class TestCronScheduler:
 
         _mod._llm_factory = lambda: FakeLLM()
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "quiet-cron")
+        job, _ = s.add("*/5 * * * *", "quiet-cron")
 
         with caplog.at_level(logging.INFO, logger="cogtrix.tools.cron"):
             s._fire(job, time.time())
@@ -274,7 +274,7 @@ class TestCronScheduler:
 
         _mod._llm_factory = None  # no LLM needed for this check
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "next-check")
+        job, _ = s.add("*/5 * * * *", "next-check")
         first_next = job.next_run
         # Fire at first_next (the scheduled time) so get_next returns the subsequent interval
         s._fire(job, first_next)  # type: ignore[arg-type]
@@ -298,7 +298,7 @@ class TestCronScheduler:
 
         _mod._llm_factory = lambda: FakeLLM()
         s = CronScheduler(data_dir)
-        job = s.add("*/5 * * * *", "tick-test")
+        job, _ = s.add("*/5 * * * *", "tick-test")
         # Force next_run into the past
         with s._lock:
             job.next_run = time.time() - 1
@@ -429,8 +429,8 @@ class TestCronScheduler:
         )
 
         s = CronScheduler(data_dir)
-        slow_job = s.add("*/5 * * * *", "slow-job", name="slow")
-        fast_job = s.add("*/5 * * * *", "fast-job", name="fast")
+        slow_job, _ = s.add("*/5 * * * *", "slow-job", name="slow")
+        fast_job, _ = s.add("*/5 * * * *", "fast-job", name="fast")
         with s._lock:
             slow_job.next_run = time.time() - 1
             fast_job.next_run = time.time() - 1
@@ -483,8 +483,8 @@ class TestCronScheduler:
         )
 
         s = CronScheduler(data_dir)
-        broken_job = s.add("*/5 * * * *", "broken-job", name="broken")
-        ok_job = s.add("*/5 * * * *", "ok-job", name="ok")
+        broken_job, _ = s.add("*/5 * * * *", "broken-job", name="broken")
+        ok_job, _ = s.add("*/5 * * * *", "ok-job", name="ok")
         with s._lock:
             broken_job.next_run = time.time() - 1
             ok_job.next_run = time.time() - 1
@@ -684,7 +684,7 @@ class TestCronTenantIsolation:
 
     def test_remove_cross_tenant_raises_permission_error(self, tmp_path: pathlib.Path) -> None:
         s = self._sched(tmp_path)
-        job = s.add("* * * * *", "ping", owner_id="session-A")
+        job, _ = s.add("* * * * *", "ping", owner_id="session-A")
         s.stop()
 
         with pytest.raises(PermissionError):
@@ -692,7 +692,7 @@ class TestCronTenantIsolation:
 
     def test_remove_own_job_succeeds(self, tmp_path: pathlib.Path) -> None:
         s = self._sched(tmp_path)
-        job = s.add("* * * * *", "ping", owner_id="session-A")
+        job, _ = s.add("* * * * *", "ping", owner_id="session-A")
         s.stop()
         s.remove(job.id, owner_id="session-A")
         assert job.id not in {j["id"] for j in s.list_jobs(owner_id="session-A")}
@@ -723,7 +723,7 @@ class TestCronTenantIsolation:
 
         s1 = CronScheduler(tmp_path)
         s1.start()
-        job = s1.add("* * * * *", "ping", owner_id="tenant-Z")
+        job, _ = s1.add("* * * * *", "ping", owner_id="tenant-Z")
         s1.stop()
 
         s2 = CronScheduler(tmp_path)
