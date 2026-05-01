@@ -50,20 +50,45 @@ _FILTER_RE = re.compile(
 )
 
 
-def parse_scim_filter(filter_str: str | None) -> dict[str, Any] | None:
-    """Parse a basic SCIM filter string into a query dict.
+def parse_scim_filter(filter_str: str | None) -> dict[str, Any] | list[dict[str, Any]] | None:
+    """Parse a SCIM filter string into a query dict or list of dicts.
 
-    Supports the most common filter expressions:
+    Supports simple filters:
     - ``userName eq "alice"``
     - ``emails.value eq "alice@example.com"``
     - ``active eq "true"``
 
-    Returns a dict with keys ``attr``, ``op``, ``value``, or ``None`` if
-    the filter string is absent or cannot be parsed.
+    And compound ``and`` filters:
+    - ``userName eq "alice" and active eq true``
+
+    Returns:
+        - ``None`` if the filter string is absent or cannot be parsed.
+        - A single dict with keys ``attr``, ``op``, ``value`` for simple filters.
+        - A list of dicts for compound ``and`` filters.
     """
     if not filter_str:
         return None
-    m = _FILTER_RE.fullmatch(filter_str.strip())
+
+    stripped = filter_str.strip()
+
+    # Handle compound "and" filters (case-insensitive, not inside quotes)
+    if " and " in stripped.lower():
+        clauses = _split_and_clauses(stripped)
+        parsed_clauses = []
+        for clause in clauses:
+            m = _FILTER_RE.fullmatch(clause)
+            if m is None:
+                return None
+            parsed_clauses.append(
+                {
+                    "attr": m.group("attr").lower(),
+                    "op": m.group("op").lower(),
+                    "value": m.group("value"),
+                }
+            )
+        return parsed_clauses
+
+    m = _FILTER_RE.fullmatch(stripped)
     if m is None:
         return None
     return {
@@ -71,3 +96,32 @@ def parse_scim_filter(filter_str: str | None) -> dict[str, Any] | None:
         "op": m.group("op").lower(),
         "value": m.group("value"),
     }
+
+
+def _split_and_clauses(filter_str: str) -> list[str]:
+    """Split a compound filter on unquoted ' and ' operators.
+
+    Preserves ' and ' inside quoted values.
+    """
+    clauses: list[str] = []
+    current = ""
+    in_quotes = False
+    i = 0
+    lower_filter = filter_str.lower()
+    while i < len(filter_str):
+        ch = filter_str[i]
+        if ch == '"':
+            in_quotes = not in_quotes
+            current += ch
+            i += 1
+            continue
+        if not in_quotes and lower_filter[i : i + 5] == " and ":
+            clauses.append(current.strip())
+            current = ""
+            i += 5
+            continue
+        current += ch
+        i += 1
+    if current.strip():
+        clauses.append(current.strip())
+    return clauses

@@ -130,6 +130,32 @@ class TestParseSCIMFilter:
     def test_invalid_returns_none(self):
         assert parse_scim_filter("not a valid filter") is None
 
+    def test_compound_and_filter(self):
+        f = parse_scim_filter('userName eq "alice" and active eq true')
+        assert isinstance(f, list)
+        assert len(f) == 2
+        assert f[0] == {"attr": "username", "op": "eq", "value": "alice"}
+        assert f[1] == {"attr": "active", "op": "eq", "value": "true"}
+
+    def test_compound_and_filter_three_clauses(self):
+        f = parse_scim_filter(
+            'userName eq "alice" and active eq true and emails.value eq "a@b.com"'
+        )
+        assert isinstance(f, list)
+        assert len(f) == 3
+
+    def test_compound_and_with_quoted_and(self):
+        # "and" inside a quoted value should not split
+        f = parse_scim_filter('userName eq "alice and bob" and active eq true')
+        assert isinstance(f, list)
+        assert len(f) == 2
+        assert f[0]["value"] == "alice and bob"
+        assert f[1]["value"] == "true"
+
+    def test_compound_or_not_supported(self):
+        # "or" is not supported — should return None
+        assert parse_scim_filter('userName eq "alice" or active eq true') is None
+
 
 class TestUserToSCIM:
     def test_basic_mapping(self, tmp_path):
@@ -268,10 +294,39 @@ class TestSCIMListUsers:
         assert r.status_code == 200
         assert r.json()["itemsPerPage"] == 1
 
-    def test_invalid_filter_returns_400(self, scim_setup):
+    def test_compound_filter_and(self, scim_setup):
         client, _, admin_id = scim_setup
         r = client.get(
             '/scim/v2/Users?filter=userName eq "admin" and active eq true',
+            headers=_admin_header(admin_id),
+        )
+        assert r.status_code == 200
+        assert r.json()["totalResults"] == 1
+        assert r.json()["Resources"][0]["userName"] == "admin"
+        assert r.json()["Resources"][0]["active"] is True
+
+    def test_compound_filter_and_no_match(self, scim_setup):
+        client, _, admin_id = scim_setup
+        r = client.get(
+            '/scim/v2/Users?filter=userName eq "admin" and active eq false',
+            headers=_admin_header(admin_id),
+        )
+        assert r.status_code == 200
+        assert r.json()["totalResults"] == 0
+
+    def test_invalid_filter_returns_400(self, scim_setup):
+        client, _, admin_id = scim_setup
+        r = client.get(
+            "/scim/v2/Users?filter=not a valid filter",
+            headers=_admin_header(admin_id),
+        )
+        assert r.status_code == 400
+        assert r.json()["scimType"] == "invalidFilter"
+
+    def test_or_filter_returns_400(self, scim_setup):
+        client, _, admin_id = scim_setup
+        r = client.get(
+            '/scim/v2/Users?filter=userName eq "admin" or active eq true',
             headers=_admin_header(admin_id),
         )
         assert r.status_code == 400

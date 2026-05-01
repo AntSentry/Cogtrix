@@ -143,18 +143,20 @@ async def scim_list_users(
     if filter and flt is None:
         return _scim_error(400, "Invalid SCIM filter.", scim_type="invalidFilter")
     if flt:
-        attr, op, value = flt["attr"], flt["op"], flt["value"]
-        if attr in ("username",) and op == "eq":
-            stmt = stmt.where(User.username == value)
-        elif attr in ("emails.value", "emails") and op == "eq":
-            stmt = stmt.where(func.lower(User.email) == value.lower())
-        elif attr == "active" and op == "eq":
-            active = _parse_scim_bool(value)
-            if active is None:
+        clauses = flt if isinstance(flt, list) else [flt]
+        for clause in clauses:
+            attr, op, value = clause["attr"], clause["op"], clause["value"]
+            if attr in ("username",) and op == "eq":
+                stmt = stmt.where(User.username == value)
+            elif attr in ("emails.value", "emails") and op == "eq":
+                stmt = stmt.where(func.lower(User.email) == value.lower())
+            elif attr == "active" and op == "eq":
+                active = _parse_scim_bool(value)
+                if active is None:
+                    return _scim_error(400, "Invalid SCIM filter.", scim_type="invalidFilter")
+                stmt = stmt.where(User.is_active.is_(active))
+            else:
                 return _scim_error(400, "Invalid SCIM filter.", scim_type="invalidFilter")
-            stmt = stmt.where(User.is_active.is_(active))
-        else:
-            return _scim_error(400, "Invalid SCIM filter.", scim_type="invalidFilter")
 
     # Count total before pagination.
     count_stmt = select(func.count()).select_from(stmt.subquery())
