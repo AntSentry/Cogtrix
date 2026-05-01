@@ -287,9 +287,9 @@ def is_valid_response(output: str) -> bool:
     if not output or not output.strip():
         return False
 
-    from src.memory.manager import _is_bad_ai_content
+    from src.common.message_validation import is_bad_ai_content
 
-    return not _is_bad_ai_content(output)
+    return not is_bad_ai_content(output)
 
 
 _SDK_MARKERS = (

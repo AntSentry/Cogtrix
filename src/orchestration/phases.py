@@ -1076,7 +1076,7 @@ def extract_partial_results(messages: list) -> str | None:
     if not tool_results and not last_ai_content:
         return None
 
-    # NOTE: The output deliberately avoids _ERROR_PREFIXES so that
+    # NOTE: The output deliberately avoids error prefixes so that
     # _is_valid_response() returns True and the turn is saved to
     # history.  This is essential for the "Ralph Loop" pattern where
     # the agent iterates on a complex task across multiple turns —
@@ -1199,7 +1199,7 @@ def recover_from_step_limit(
     # ── Step 4: Nothing worked — tell the user but keep the turn
     #    in history so the agent can retry on the next invocation
     #    (Ralph Loop).  The message deliberately avoids error
-    #    prefixes in _ERROR_PREFIXES to pass _is_valid_response(). ──
+    #    error prefixes to pass _is_valid_response(). ──
     log.error("All recovery attempts failed — no usable content")
     return (
         "I was unable to complete this task in the allotted steps. "

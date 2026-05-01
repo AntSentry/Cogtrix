@@ -8,9 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.common.message_validation import _coerce_content, is_bad_ai_content
 from src.memory.manager import (
-    _coerce_content,
-    _is_bad_ai_content,
     _msg_tokens,
     _sanitize_session_id,
 )
@@ -117,47 +116,47 @@ class TestCoerceContent:
 
 
 # ---------------------------------------------------------------------------
-# _is_bad_ai_content
+# is_bad_ai_content
 # ---------------------------------------------------------------------------
 
 
 class TestIsBadAiContent:
     def test_empty_string_is_bad(self):
-        assert _is_bad_ai_content("") is True
+        assert is_bad_ai_content("") is True
 
-    def test_whitespace_only_is_bad(self):
-        assert _is_bad_ai_content("   ") is True
+    def test_whitespace_only(self):
+        assert is_bad_ai_content("   ") is True
 
-    def test_none_is_bad(self):
-        assert _is_bad_ai_content(None) is True
+    def test_none_content(self):
+        assert is_bad_ai_content(None) is True
 
-    def test_normal_content_is_good(self):
-        assert _is_bad_ai_content("Here is the answer.") is False
+    def test_valid_content(self):
+        assert is_bad_ai_content("Here is the answer.") is False
 
-    def test_model_not_found_error_is_bad(self):
-        assert _is_bad_ai_content("**Model not found:** gpt-x") is True
+    def test_model_not_found(self):
+        assert is_bad_ai_content("**Model not found:** gpt-x") is True
 
-    def test_auth_error_is_bad(self):
-        assert _is_bad_ai_content("**Authentication failed:** invalid key") is True
+    def test_auth_failed(self):
+        assert is_bad_ai_content("**Authentication failed:** invalid key") is True
 
-    def test_rate_limit_error_is_bad(self):
-        assert _is_bad_ai_content("**Rate limit exceeded.**") is True
+    def test_rate_limit(self):
+        assert is_bad_ai_content("**Rate limit exceeded.**") is True
 
-    def test_connection_error_is_bad(self):
-        assert _is_bad_ai_content("**Connection error:** timeout") is True
+    def test_connection_error(self):
+        assert is_bad_ai_content("**Connection error:** timeout") is True
 
-    def test_generic_error_prefix_is_bad(self):
-        assert _is_bad_ai_content("An error occurred: something went wrong") is True
+    def test_error_occurred(self):
+        assert is_bad_ai_content("An error occurred: something went wrong") is True
 
-    def test_partial_match_not_at_start_is_good(self):
-        # Error prefix must be at the start of the stripped text
-        assert _is_bad_ai_content("Answer: **Connection error:** was avoided") is False
+    def test_valid_with_error_prefix_in_middle(self):
+        # Error prefix in the middle should NOT match
+        assert is_bad_ai_content("Answer: **Connection error:** was avoided") is False
 
-    def test_list_content_empty_is_bad(self):
-        assert _is_bad_ai_content([]) is True
+    def test_empty_list(self):
+        assert is_bad_ai_content([]) is True
 
-    def test_list_content_with_text_is_good(self):
-        assert _is_bad_ai_content(["Some content"]) is False
+    def test_list_with_content(self):
+        assert is_bad_ai_content(["Some content"]) is False
 
 
 # ---------------------------------------------------------------------------
