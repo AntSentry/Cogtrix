@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 import tempfile
+import threading
 import time
 
 import pytest
@@ -277,6 +278,63 @@ class TestCronScheduler:
         s.add("*/5 * * * *", "future-job")  # next_run is in the future
         s._tick()
         assert not fired
+
+    def test_tick_continues_after_llm_timeout(self, data_dir, caplog, monkeypatch):
+        import logging
+
+        import src.tools.cron_tools as _mod
+        from src.tools.cron_tools import CronScheduler
+
+        release = threading.Event()
+        outputs: list[str] = []
+        factory_calls: list[str] = []
+
+        class SlowLLM:
+            def invoke(self, msgs):
+                release.wait(0.2)
+
+                class R:
+                    content = "slow"
+
+                return R()
+
+        class FastLLM:
+            def invoke(self, msgs):
+                class R:
+                    content = "fast"
+
+                return R()
+
+        def factory():
+            factory_calls.append("call")
+            return SlowLLM() if len(factory_calls) == 1 else FastLLM()
+
+        monkeypatch.setattr(_mod, "_llm_factory", factory)
+        monkeypatch.setattr(_mod, "_CRON_LLM_TIMEOUT_SECONDS", 0.01)
+        monkeypatch.setattr(
+            _mod,
+            "_print_cron_output",
+            lambda job_name, prompt, response: outputs.append(response),
+        )
+
+        s = CronScheduler(data_dir)
+        slow_job = s.add("*/5 * * * *", "slow-job", name="slow")
+        fast_job = s.add("*/5 * * * *", "fast-job", name="fast")
+        with s._lock:
+            slow_job.next_run = time.time() - 1
+            fast_job.next_run = time.time() - 1
+
+        with caplog.at_level(logging.WARNING, logger="cogtrix.tools.cron"):
+            s._tick()
+
+        release.set()
+
+        assert any("timed out" in record.message for record in caplog.records)
+        timeout_label = f"{_mod._CRON_LLM_TIMEOUT_SECONDS:g}"
+        assert outputs == [
+            f"[LLM timeout after {timeout_label}s — will retry]",
+            "fast",
+        ]
 
     def test_start_stop(self, data_dir):
         from src.tools.cron_tools import CronScheduler

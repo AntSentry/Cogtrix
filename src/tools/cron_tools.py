@@ -61,6 +61,7 @@ _llm_factory: Callable[[], Any] | None = None  # () -> BaseChatModel
 _data_dir: pathlib.Path = pathlib.Path("data/cron")
 
 _CHECK_INTERVAL = 10  # seconds between scheduler tick
+_CRON_LLM_TIMEOUT_SECONDS = 120.0
 
 
 # ── Public configuration API ──────────────────────────────────────────────────
@@ -293,8 +294,51 @@ class CronScheduler:
             )
             return
         try:
-            llm = factory()
-            if llm is None:
+            factory_fn = factory
+            human_message_cls = _HumanMessage
+            finished = threading.Event()
+            abandoned = threading.Event()
+            result: dict[str, Any] = {"content": None, "error": None, "not_ready": False}
+            timeout_label = f"{_CRON_LLM_TIMEOUT_SECONDS:g}"
+
+            def _run_llm() -> None:
+                try:
+                    llm = factory_fn()
+                    if llm is None:
+                        result["not_ready"] = True
+                        return
+                    response = llm.invoke([human_message_cls(content=job.prompt)])
+                    if abandoned.is_set():
+                        return
+                    result["content"] = getattr(response, "content", str(response))
+                except Exception as exc:
+                    if abandoned.is_set():
+                        return
+                    result["error"] = exc
+                finally:
+                    finished.set()
+
+            worker = threading.Thread(
+                target=_run_llm,
+                name=f"cron-llm-{job.id}",
+                daemon=True,
+            )
+            worker.start()
+            if not finished.wait(_CRON_LLM_TIMEOUT_SECONDS):
+                abandoned.set()
+                log.warning(
+                    "Cron job %s LLM call timed out after %s seconds; "
+                    "job will retry on the next schedule.",
+                    job.id,
+                    timeout_label,
+                )
+                _print_cron_output(
+                    job.name,
+                    job.prompt,
+                    f"[LLM timeout after {timeout_label}s — will retry]",
+                )
+                return
+            if result["not_ready"]:
                 log.warning(
                     "Cron job %s fired but LLM factory returned None — "
                     "LLM not yet initialised; job will retry on next schedule.",
@@ -302,9 +346,11 @@ class CronScheduler:
                 )
                 _print_cron_output(job.name, job.prompt, "[LLM not ready — will retry]")
                 return
-            response = llm.invoke([_HumanMessage(content=job.prompt)])
-            content = getattr(response, "content", str(response))
-            _print_cron_output(job.name, job.prompt, content)
+            if result["content"] is not None:
+                _print_cron_output(job.name, job.prompt, str(result["content"]))
+                return
+            if result["error"] is not None:
+                raise result["error"]
         except Exception as exc:
             log.warning("Cron job %s LLM call failed: %s", job.id, exc)
             _print_cron_output(job.name, job.prompt, f"[LLM error: {exc}]")
