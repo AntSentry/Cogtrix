@@ -58,6 +58,8 @@ fi
 _cogtrix_has_config() {
     [ -f "/app/.cogtrix.yaml" ] || [ -f "/app/.cogtrix.yml" ] || [ -f "/app/.cogtrix.json" ] || \
     [ -f "${HOME}/.cogtrix.yaml" ] || [ -f "${HOME}/.cogtrix.yml" ] || [ -f "${HOME}/.cogtrix.json" ] || \
+    [ -f "${XDG_CONFIG_HOME:-${HOME}/.config}/cogtrix/.cogtrix.yaml" ] || \
+    [ -f "${XDG_CONFIG_HOME:-${HOME}/.config}/cogtrix/.cogtrix.yml" ] || \
     [ -n "${COGTRIX_CONFIG_FILE:-}" ]
 }
 if [ $# -eq 0 ] && ! _cogtrix_has_config && [ -t 0 ]; then
