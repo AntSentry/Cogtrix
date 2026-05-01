@@ -1226,6 +1226,16 @@ class TestMCPUrlValidation:
 
         _validate_mcp_url("http://example.com/sse", allow_insecure=True)
 
+    def test_rfc1918_allowed_when_allow_insecure_true(self):
+        """Regression for #395: allow_insecure must also bypass the RFC1918/private-IP
+        block so internal Docker network MCP servers (e.g. 172.20.x.x) can connect."""
+        from src.mcp_client import _validate_mcp_url
+
+        # 172.20.x.x is the Docker bridge range used by cogtrix_cogtrix-net
+        _validate_mcp_url("http://172.20.0.2/sse", allow_insecure=True)
+        _validate_mcp_url("http://192.168.1.1/sse", allow_insecure=True)
+        _validate_mcp_url("http://10.0.0.1/sse", allow_insecure=True)
+
     def test_localhost_rejected(self):
         from src.mcp_client import _validate_mcp_url
 

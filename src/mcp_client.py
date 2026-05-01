@@ -120,6 +120,11 @@ def _validate_mcp_url(url: str, allow_insecure: bool = False) -> None:
     if not hostname:
         raise ValueError(f"Invalid MCP SSE URL (no host): {url}")
 
+    # When allow_insecure is explicitly set, skip all IP/host blocking.
+    # The caller has acknowledged that the target may be on an internal network.
+    if allow_insecure:
+        return
+
     # Block well-known internal hostnames by name (defense-in-depth).
     blocked_hosts = {
         "localhost",
