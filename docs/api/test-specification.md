@@ -914,7 +914,7 @@ Fields (all optional):
 
 | ID | Description | Setup | Expected |
 |----|-------------|-------|----------|
-| WS-KA-001 | Idle timeout after 90 seconds | No client messages for 90s | Server closes connection |
+| WS-KA-001 | Idle timeout after 300 seconds (default) | No client messages for 300s | Server closes connection |
 | WS-KA-002 | Ping resets idle timeout | Send ping every 30s | Connection kept alive |
 | WS-KA-003 | Ping interval at 30s | Spec requires client pings | Server remains open if pings received |
 | WS-KA-004 | Connection closed when session deleted | DELETE /sessions/{id} | WebSocket disconnected |

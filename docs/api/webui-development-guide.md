@@ -310,7 +310,7 @@ Restrict this page to users with `role: 'admin'`.
 | Update user role | `PATCH /api/v1/users/{id}` |
 | Delete user | `DELETE /api/v1/users/{id}` |
 
-The live log stream (`/ws/v1/logs`) emits `log_line` messages. **Note:** log stream messages are plain JSON objects -- they are NOT wrapped in the standard `ServerMessage` envelope (no `session_id`, `seq`, or `ts` fields). Each message is `{ type: "log_line", level, logger, message, timestamp }`. Connect with a minimum level filter (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Same keepalive rules apply: ping every 30 seconds, connection dropped after 90 seconds of silence. The log stream uses a plain text `"ping"` string for keepalive (not the `ClientMessage` JSON envelope used by session WebSockets).
+The live log stream (`/ws/v1/logs`) emits `log_line` messages. **Note:** log stream messages are plain JSON objects -- they are NOT wrapped in the standard `ServerMessage` envelope (no `session_id`, `seq`, or `ts` fields). Each message is `{ type: "log_line", level, logger, message, timestamp }`. Connect with a minimum level filter (`DEBUG`, `INFO`, `WARNING`, `ERROR`). Keepalive rules for the log stream: ping every 30 seconds, connection dropped after 90 seconds of silence (hardcoded for log stream; separate from the 300-second session WebSocket timeout). The log stream uses a plain text `"ping"` string for keepalive (not the `ClientMessage` JSON envelope used by session WebSockets).
 
 **User management** — all four `/api/v1/users` endpoints require admin role. The create endpoint validates `EmailStr`, username pattern `^[a-zA-Z0-9_-]+$` (3–64 chars), password min 8 chars, and role `user` or `admin`. The first registered user is automatically elected as admin via an atomic DB operation.
 
