@@ -1910,6 +1910,20 @@ class TestMCPReconnectRace:
 class TestMCPShutdownRace:
     """Regression tests for #425 — _ensure_loop() must not spawn a zombie loop after close_all()."""
 
+    def test_close_all_sets_shutdown_flag_before_inner_close(self) -> None:
+        """close_all() must flip _shutting_down before entering _close_all_inner()."""
+        manager = MCPManager()
+        observed_flag_values: list[bool] = []
+
+        def fake_close_all_inner(_log: Any) -> None:
+            observed_flag_values.append(manager._shutting_down)
+
+        manager._close_all_inner = fake_close_all_inner  # type: ignore[method-assign]
+
+        manager.close_all()
+
+        assert observed_flag_values == [True]
+
     def test_ensure_loop_raises_after_close_all(self) -> None:
         """_ensure_loop() called after close_all() must raise RuntimeError, not create a zombie."""
         manager = MCPManager()
@@ -1928,6 +1942,16 @@ class TestMCPShutdownRace:
         manager._ensure_loop()
         manager.close_all()
         assert manager._shutting_down
+
+    def test_reconnect_async_noop_when_shutting_down(self) -> None:
+        """_reconnect_server_async() must short-circuit when shutdown has started."""
+        manager = MCPManager()
+        manager._shutting_down = True
+
+        # Must return quietly even for unknown servers during shutdown.
+        asyncio.run(manager._reconnect_server_async("missing-server"))
+
+        assert manager._reconnect_locks == {}
 
     def test_call_tool_after_close_returns_error_not_zombie(self) -> None:
         """call_tool() after close_all() returns an error string — does not spawn a new loop."""

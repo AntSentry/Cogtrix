@@ -638,10 +638,11 @@ class MCPManager:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._loop_lock = threading.Lock()
-        # Shutdown guard: set to True by close_all() before it starts tearing
-        # down the loop.  _ensure_loop() checks this flag (under _loop_lock) to
-        # prevent a concurrent call_tool() from spawning a new zombie loop
-        # immediately after close_all() has closed the old one (#425).
+        # Unified shutdown guard: set to True by close_all() under _loop_lock
+        # before teardown starts. _ensure_loop() checks this flag (under the
+        # same lock) and _reconnect_server_async() checks it before reconnecting,
+        # so both loop-start and reconnect paths are blocked by one coordinated
+        # state transition (#425, #546).
         self._shutting_down: bool = False
         # Heartbeat runs as a native asyncio Task inside the background loop so
         # that list_tools() and reconnect close/connect calls share the same task
@@ -657,9 +658,6 @@ class MCPManager:
         self.tools_ready = threading.Event()
         self.tools_ready.set()
         # Guard against auto-reconnect races during shutdown.
-        # TODO: unify _closing and _shutting_down (PR #448) after both land —
-        #       _shutting_down merged in next, _closing is in PR #510.
-        self._closing = False
 
     # ── Internal event loop management ───────────────────────────────────────
 
@@ -730,7 +728,7 @@ class MCPManager:
         winner's ``_exit_stack`` unclosed, leaking file descriptors.
         """
         log = get_logger()
-        if self._closing:
+        if self._shutting_down:
             log.debug("MCP: skipping reconnect for '%s' — manager is shutting down", server_name)
             return
         cfg = self._configs.get(server_name)
@@ -740,7 +738,7 @@ class MCPManager:
         # always bound to the correct running loop.
         lock = self._reconnect_locks.setdefault(server_name, asyncio.Lock())
         async with lock:
-            if self._closing:
+            if self._shutting_down:
                 return
             old_conn = self._connections.pop(server_name, None)
             if old_conn is not None:
@@ -1115,7 +1113,10 @@ class MCPManager:
         import sys
 
         log = get_logger()
-        self._closing = True
+        # Set shutdown state under the loop lock BEFORE any teardown so a
+        # concurrent _ensure_loop() cannot race in and create a zombie loop.
+        with self._loop_lock:
+            self._shutting_down = True
         # The MCP SSE library prints "Error in post_writer" + a full traceback
         # to sys.stderr when its background task hits a shutdown race.  Capture
         # that output and redirect it to the debug log so users never see it.
@@ -1135,11 +1136,6 @@ class MCPManager:
                 log.debug("MCP: suppressed shutdown stderr output:\n%s", _captured)
 
     def _close_all_inner(self, log: Any) -> None:
-        # Set the shutdown flag under the loop lock FIRST so that any concurrent
-        # _ensure_loop() call (e.g. from call_tool() racing with close_all())
-        # will raise immediately instead of spawning a zombie loop/thread (#425).
-        with self._loop_lock:
-            self._shutting_down = True
         # Cancel the heartbeat task before closing connections so it doesn't
         # attempt reconnects on connections we are intentionally closing.
         self.tools_ready.clear()
