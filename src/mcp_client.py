@@ -1039,7 +1039,11 @@ class MCPManager:
         try:
             self._close_all_inner(log)
         finally:
-            sys.stderr = _old_stderr
+            # Do NOT restore sys.stderr here. The post_writer background task
+            # fires async DNS resolution after _close_all_inner() returns, so
+            # restoring stderr before that task completes lets the traceback
+            # escape to the terminal. The process is always shutting down at
+            # this call site, so leaving stderr captured is safe.
             _captured = _stderr_buf.getvalue().strip()
             if _captured:
                 log.debug("MCP: suppressed shutdown stderr output:\n%s", _captured)

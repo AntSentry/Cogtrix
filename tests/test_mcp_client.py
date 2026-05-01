@@ -1400,6 +1400,28 @@ class TestMCPShutdownTraceback:
 
         assert captured.getvalue() == ""
 
+    def test_close_all_does_not_restore_stderr(self) -> None:
+        """Regression #500: close_all() must NOT restore sys.stderr after _close_all_inner.
+
+        The post_writer async task fires DNS resolution *after* _close_all_inner()
+        returns. If stderr is restored before that task completes, the traceback
+        escapes to the terminal. The fix is to leave stderr captured for the
+        lifetime of the process (all close_all() call sites are shutdown-path only).
+        """
+        import sys
+
+        manager = MCPManager()
+        real_stderr = sys.stderr
+        try:
+            manager.close_all()
+            # stderr must still be the captured buffer, not the original terminal
+            assert sys.stderr is not real_stderr, (
+                "close_all() restored sys.stderr — the post_writer traceback "
+                "regression (#500) has been reintroduced"
+            )
+        finally:
+            sys.stderr = real_stderr
+
     def test_close_all_idempotent(self) -> None:
         """Fix C: close_all() called multiple times must not raise."""
         manager = MCPManager()
