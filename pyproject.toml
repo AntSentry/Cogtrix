@@ -47,6 +47,10 @@ dependencies = [
     "croniter~=6.0",             # cron_tools.py
     "pluggy~=1.6",               # src/plugins/ — tool plugin system
     "prompt-toolkit>=3.0",       # pinned prompt input session
+    "opentelemetry-sdk>=1.41.1",
+    "opentelemetry-api>=1.41.1",
+    "opentelemetry-instrumentation-fastapi>=0.62b1",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.41.1",
 ]
 
 [project.optional-dependencies]

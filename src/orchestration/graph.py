@@ -19,9 +19,12 @@ from dataclasses import asdict, dataclass, is_dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
+from opentelemetry.trace import Status, StatusCode
+
 from src.agent.core import CogtrixState
 from src.agent.safety import UserCancelledRun
 from src.agent.safety import create_safe_tool_wrapper as _safe_wrap
+from src.api.telemetry import start_span
 from src.logging_config import get_logger, is_trace
 from src.orchestration.compression import (
     _CHARS_PER_TOKEN,
@@ -386,6 +389,40 @@ def _should_reset_summary_for_topic_switch(messages: list[Any]) -> bool:
     # zero overlap and at least 2 meaningful tokens — to reduce false positives
     # on short continuations like "okay proceed".
     return overlap == 0 and len(current_tokens) >= 2
+
+
+def _infer_llm_provider_name(llm: Any) -> str:
+    """Infer a stable provider label for telemetry."""
+    for attr in ("provider", "provider_name", "_provider_name"):
+        value = getattr(llm, attr, None)
+        if isinstance(value, str) and value:
+            return value
+
+    module = getattr(llm.__class__, "__module__", "").lower()
+    if "openai" in module:
+        return "openai"
+    if "anthropic" in module:
+        return "anthropic"
+    if "ollama" in module:
+        return "ollama"
+    if "google" in module or "genai" in module:
+        return "google"
+    return llm.__class__.__name__.lower()
+
+
+def _infer_llm_model_name(llm: Any) -> str:
+    """Infer the model identifier for telemetry."""
+    for attr in ("model", "model_name", "model_id", "model_name_or_path"):
+        value = getattr(llm, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    kwargs = getattr(llm, "_default_params", None)
+    if isinstance(kwargs, dict):
+        for key in ("model", "model_name", "model_id"):
+            value = kwargs.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return llm.__class__.__name__
 
 
 # ── Action-intent detection ───────────────────────────────────────────────────
@@ -1786,6 +1823,8 @@ def build_agent_graph(
                     ]
                 }
         _cm_t0 = time.monotonic()
+        _llm_provider = _infer_llm_provider_name(llm)
+        _llm_model = _infer_llm_model_name(llm)
         call_count[0] += 1
         state_messages = list(state["messages"])
         repaired_state_messages = _repair_tool_message_pairs(state_messages)
@@ -1999,16 +2038,31 @@ def build_agent_graph(
             # Call LLM WITHOUT tools — forces a text-only response
             think_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
             _cm_t1 = time.monotonic()
-            try:
-                response = _invoke_with_timeout(llm, think_messages, config, 180)
-            except RuntimeError:
-                _graph_log.warning("LLM timed out during thinking break")
-                return {"messages": []}
-            if is_trace():
-                _graph_log.debug(
-                    "⏱ call_model thinking_break: %.0fms",
-                    (time.monotonic() - _cm_t1) * 1000,
-                )
+            with start_span(
+                "src.orchestration.graph",
+                "llm.invoke",
+                attributes={
+                    "llm.provider": _llm_provider,
+                    "llm.model": _llm_model,
+                },
+            ) as _llm_span:
+                try:
+                    response = _invoke_with_timeout(llm, think_messages, config, 180)
+                except RuntimeError as exc:
+                    _llm_span.record_exception(exc)
+                    _llm_span.set_status(Status(StatusCode.ERROR, str(exc)))
+                    _graph_log.warning("LLM timed out during thinking break")
+                    return {"messages": []}
+                if is_trace():
+                    _graph_log.debug(
+                        "⏱ call_model thinking_break: %.0fms",
+                        (time.monotonic() - _cm_t1) * 1000,
+                    )
+                _llm_span.set_attribute("llm.tokens_input", 0)
+                _llm_span.set_attribute("llm.tokens_output", 0)
+                _llm_span.set_attribute("llm.duration_ms", int((time.monotonic() - _cm_t1) * 1000))
+                _llm_span.set_attribute("llm.status", "success")
+                _llm_span.set_status(Status(StatusCode.OK))
             return {"messages": [response]}
 
         # ── Periodic tool-state verification (Layer 4) ────────────────
@@ -2138,62 +2192,88 @@ def build_agent_graph(
             )
             _graph_log.info("Tool output quality gate injected — all tools returned empty")
 
-        msgs = _repair_tool_message_pairs(msgs)
-        full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
-        _cm_t1 = time.monotonic()
-
-        # First call gets extra time for prompt eval; subsequent calls use model timeout
-        _LLM_TIMEOUT = _model_timeout if call_count[0] > 1 else max(_model_timeout, 300)
-
-        try:
-            response = _invoke_with_timeout(model, full_messages, config, _LLM_TIMEOUT)
-        except Exception as _invoke_exc:
-            if not _is_context_overflow_error(_invoke_exc):
-                raise
-            _graph_log.warning(
-                "Context overflow from model (%s) — applying emergency compression and retrying",
-                type(_invoke_exc).__name__,
-            )
-            msgs = apply_message_compression(
-                msgs,
-                call_count=call_count[0],
-                compression_cache=_compression_cache,
-                llm=_comp_llm,
-                max_context_tokens=max_context_tokens,
-                min_age_cycles=0,
-                min_chars=0,
-                emergency_threshold=0.0,
-                actual_input_tokens=_last_input_tokens[0],
-            )
+        with start_span(
+            "src.orchestration.graph",
+            "llm.invoke",
+            attributes={
+                "llm.provider": _llm_provider,
+                "llm.model": _llm_model,
+            },
+        ) as _llm_span:
             msgs = _repair_tool_message_pairs(msgs)
             full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
-            try:
-                response = _invoke_with_timeout(model, full_messages, config, _LLM_RETRY_TIMEOUT)
-            except Exception as _retry_exc:
-                raise RuntimeError(
-                    f"Context overflow: unable to fit conversation into model context window "
-                    f"({max_context_tokens:,} tokens) even after emergency compression. "
-                    "Start a new session with /session new."
-                ) from _retry_exc
-        if is_trace():
-            _graph_log.debug(
-                "⏱ call_model model.invoke: %.0fms", (time.monotonic() - _cm_t1) * 1000
-            )
-        # Store actual input token count for next-turn compression trigger
-        _resp_um = getattr(response, "usage_metadata", None)
-        if _resp_um and isinstance(_resp_um, dict):
-            _resp_input = _resp_um.get("input_tokens", 0)
-            if isinstance(_resp_input, int) and _resp_input > 0:
-                _last_input_tokens[0] = _resp_input
-            # Wire llm_tokens_total metric
-            _total_tokens = _resp_um.get("total_tokens", 0)
-            if not _total_tokens:
-                _total_tokens = _resp_um.get("input_tokens", 0) + _resp_um.get("output_tokens", 0)
-            if isinstance(_total_tokens, int) and _total_tokens > 0:
-                _provider, _model = _extract_llm_labels(llm)
-                from src.api.routes.metrics import LLM_TOKENS_TOTAL
+            _cm_t1 = time.monotonic()
 
-                LLM_TOKENS_TOTAL.labels(provider=_provider, model=_model).inc(_total_tokens)
+            # First call gets extra time for prompt eval; subsequent calls use model timeout
+            _LLM_TIMEOUT = _model_timeout if call_count[0] > 1 else max(_model_timeout, 300)
+
+            try:
+                response = _invoke_with_timeout(model, full_messages, config, _LLM_TIMEOUT)
+            except Exception as _invoke_exc:
+                if not _is_context_overflow_error(_invoke_exc):
+                    _llm_span.record_exception(_invoke_exc)
+                    _llm_span.set_status(Status(StatusCode.ERROR, str(_invoke_exc)))
+                    raise
+                _graph_log.warning(
+                    "Context overflow from model (%s) — applying emergency compression and retrying",
+                    type(_invoke_exc).__name__,
+                )
+                msgs = apply_message_compression(
+                    msgs,
+                    call_count=call_count[0],
+                    compression_cache=_compression_cache,
+                    llm=_comp_llm,
+                    max_context_tokens=max_context_tokens,
+                    min_age_cycles=0,
+                    min_chars=0,
+                    emergency_threshold=0.0,
+                    actual_input_tokens=_last_input_tokens[0],
+                )
+                msgs = _repair_tool_message_pairs(msgs)
+                full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
+                try:
+                    response = _invoke_with_timeout(
+                        model, full_messages, config, _LLM_RETRY_TIMEOUT
+                    )
+                except Exception as _retry_exc:
+                    _llm_span.record_exception(_retry_exc)
+                    _llm_span.set_status(Status(StatusCode.ERROR, str(_retry_exc)))
+                    raise RuntimeError(
+                        f"Context overflow: unable to fit conversation into model context window "
+                        f"({max_context_tokens:,} tokens) even after emergency compression. "
+                        "Start a new session with /session new."
+                    ) from _retry_exc
+            if is_trace():
+                _graph_log.debug(
+                    "⏱ call_model model.invoke: %.0fms", (time.monotonic() - _cm_t1) * 1000
+                )
+            # Store actual input token count for next-turn compression trigger
+            _span_input_tokens = 0
+            _resp_um = getattr(response, "usage_metadata", None)
+            if _resp_um and isinstance(_resp_um, dict):
+                _resp_input = _resp_um.get("input_tokens", 0)
+                if isinstance(_resp_input, int) and _resp_input > 0:
+                    _last_input_tokens[0] = _resp_input
+                    _span_input_tokens = _resp_input
+                # Wire llm_tokens_total metric
+                _total_tokens = _resp_um.get("total_tokens", 0)
+                if not _total_tokens:
+                    _total_tokens = _resp_um.get("input_tokens", 0) + _resp_um.get(
+                        "output_tokens", 0
+                    )
+                if isinstance(_total_tokens, int) and _total_tokens > 0:
+                    _provider, _model = _extract_llm_labels(llm)
+                    from src.api.routes.metrics import LLM_TOKENS_TOTAL
+
+                    LLM_TOKENS_TOTAL.labels(provider=_provider, model=_model).inc(_total_tokens)
+            _resp_output = 0
+            if _resp_um and isinstance(_resp_um, dict):
+                _resp_output = _resp_um.get("output_tokens", 0) or 0
+            _llm_span.set_attribute("llm.tokens_input", _span_input_tokens)
+            _llm_span.set_attribute("llm.tokens_output", _resp_output)
+            _llm_span.set_attribute("llm.duration_ms", int((time.monotonic() - _cm_t1) * 1000))
+            _llm_span.set_attribute("llm.status", "success")
+            _llm_span.set_status(Status(StatusCode.OK))
         # ── Per-turn context budget guard ────────────────────────────────────
         # If the model wants more tool calls but we've already consumed a large
         # fraction of the context window this turn, abort the loop by stripping
@@ -2558,34 +2638,59 @@ def build_agent_graph(
                 )
             _corrected = _correct_tool_args(tool, call.get("args", {}))
             _corrected_input = {**tool_input, "args": _corrected}
-            result = tool.invoke(_corrected_input, run_config)
+            _tool_t0 = time.monotonic()
+            with start_span(
+                "src.orchestration.graph",
+                "tool.call",
+                attributes={"tool.name": tool_name},
+            ) as _tool_span:
+                try:
+                    result = tool.invoke(_corrected_input, run_config)
+                except Exception as exc:
+                    _tool_span.record_exception(exc)
+                    _tool_span.set_attribute("tool.status", "error")
+                    _tool_span.set_attribute(
+                        "tool.duration_ms", int((time.monotonic() - _tool_t0) * 1000)
+                    )
+                    _tool_span.set_status(Status(StatusCode.ERROR, str(exc)))
+                    raise
 
-            # Soft budget nudge: after N calls to the same tool, hint to synthesize.
-            _cnt = _tool_call_counts.get(tool_name, 0)
-            _nudge = ""
-            if _cnt >= _TOOL_BUDGET_SOFT and tool_name not in _TOOL_BUDGET_SOFT_EXEMPT:
-                _nudge = (
-                    f"\n\n[Note: You have called {tool_name} {_cnt} times this turn. "
-                    "You likely have enough data — please synthesize your findings "
-                    "into a complete response now rather than searching further.]"
+                # Soft budget nudge: after N calls to the same tool, hint to synthesize.
+                _cnt = _tool_call_counts.get(tool_name, 0)
+                _nudge = ""
+                if _cnt >= _TOOL_BUDGET_SOFT and tool_name not in _TOOL_BUDGET_SOFT_EXEMPT:
+                    _nudge = (
+                        f"\n\n[Note: You have called {tool_name} {_cnt} times this turn. "
+                        "You likely have enough data — please synthesize your findings "
+                        "into a complete response now rather than searching further.]"
+                    )
+
+                if isinstance(result, ToolMessage):
+                    content = result.content if isinstance(result.content, str) else ""
+                    if _nudge:
+                        content += _nudge
+                    content = _cap_history_tool_content(content)
+                    _store_call_result(call, content, key=call_key)
+                    result.content = content
+                    _tool_span.set_attribute("tool.status", "success")
+                    _tool_span.set_attribute(
+                        "tool.duration_ms", int((time.monotonic() - _tool_t0) * 1000)
+                    )
+                    _tool_span.set_status(Status(StatusCode.OK))
+                    return result
+                text = str(result) if result is not None else ""
+                text = _cap_history_tool_content(text)
+                _store_call_result(call, text, key=call_key)
+                _tool_span.set_attribute("tool.status", "success")
+                _tool_span.set_attribute(
+                    "tool.duration_ms", int((time.monotonic() - _tool_t0) * 1000)
                 )
-
-            if isinstance(result, ToolMessage):
-                content = result.content if isinstance(result.content, str) else ""
-                if _nudge:
-                    content += _nudge
-                content = _cap_history_tool_content(content)
-                _store_call_result(call, content, key=call_key)
-                result.content = content
-                return result
-            text = str(result) if result is not None else ""
-            text = _cap_history_tool_content(text)
-            _store_call_result(call, text, key=call_key)
-            return ToolMessage(
-                content=text,
-                tool_call_id=call["id"],
-                name=tool_name,
-            )
+                _tool_span.set_status(Status(StatusCode.OK))
+                return ToolMessage(
+                    content=text,
+                    tool_call_id=call["id"],
+                    name=tool_name,
+                )
         except UserCancelledRun:
             raise
         except Exception as exc:
