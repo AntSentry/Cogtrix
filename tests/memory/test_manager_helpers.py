@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -288,6 +288,22 @@ class TestBaseMemoryManagerHelpers:
         mgr._tokens_since_summary = 999_999
         mgr._check_summary_token_ttl()
         assert mgr._summary == "existing summary"  # not reset
+
+    def test_reset_summary_state_skips_when_summary_refreshes_after_snapshot(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        stale_ts = datetime.now(UTC) - timedelta(hours=2)
+        fresh_ts = datetime.now(UTC)
+
+        mgr._summary = "refreshed summary"
+        mgr._summary_msg_idx = 12
+        mgr._summary_last_updated_at = fresh_ts
+
+        result = mgr._reset_summary_state(expected_summary_last_updated_at=stale_ts)
+
+        assert result is False
+        assert mgr._summary == "refreshed summary"
+        assert mgr._summary_msg_idx == 12
+        assert mgr._summary_last_updated_at == fresh_ts
 
     def test_reset_summary_state_clears_token_counter(self, tmp_path):
         mgr = _make_manager(tmp_path)

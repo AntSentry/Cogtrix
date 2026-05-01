@@ -436,7 +436,11 @@ class BaseMemoryManager(ABC):
                 age_hours,
                 max_age_hours,
             )
-            self.reset_summary()
+            if not self._reset_summary_state(expected_summary_last_updated_at=summary_updated_at):
+                log.debug(
+                    "Rolling summary refreshed during TTL check for session %s; skipping reset",
+                    self.session_id,
+                )
 
     def _check_summary_token_ttl(self) -> None:
         """Reset the rolling summary when token churn exceeds threshold."""
@@ -1248,9 +1252,21 @@ class BaseMemoryManager(ABC):
         if self._vector_store is not None:
             self._vector_store.save()
 
-    def _reset_summary_state(self) -> None:
-        """Clear just the rolling summary and its persisted metadata."""
+    def _reset_summary_state(
+        self, expected_summary_last_updated_at: datetime | None = None
+    ) -> bool:
+        """Clear just the rolling summary and its persisted metadata.
+
+        Returns True when the reset is applied. If an expected timestamp is
+        provided and the live summary was refreshed in the meantime, the reset
+        is skipped and False is returned.
+        """
         with self._hybrid_lock:
+            if (
+                expected_summary_last_updated_at is not None
+                and self._summary_last_updated_at != expected_summary_last_updated_at
+            ):
+                return False
             self._summary = None
             self._summary_msg_idx = 0
             self._summary_last_updated_at = None
@@ -1261,6 +1277,7 @@ class BaseMemoryManager(ABC):
                 meta_path.unlink(missing_ok=True)
         except Exception:
             pass
+        return True
 
     def reset_summary_state(self) -> None:
         """Reset rolling summary state without disturbing the message history."""
