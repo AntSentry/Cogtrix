@@ -215,8 +215,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --extra api
 
-      - name: Run Gate 2 smoke scenarios
-        run: uv run pytest tests/evaluation/ -m "eval and smoke" -v --tb=short
+      - name: Run Gate 2 smoke scenarios and log scores
+        run: uv run python -m tests.evaluation.ci_gate2
 
   # 6. Docker build validation (native per-arch)
   docker:
