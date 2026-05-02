@@ -2449,8 +2449,9 @@ def build_agent_graph(
                 RemoveMessage(id=last.id),
                 HumanMessage(
                     content=(
-                        "Your tool call returned an error but you reported success. "
-                        "Please rerun the tool and report the result honestly."
+                        "Some of the tools you called returned errors, but your response claims "
+                        "success. Report honestly what the tools returned. Do not fabricate "
+                        "success messages."
                     )
                 ),
             ]

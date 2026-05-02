@@ -329,8 +329,11 @@ class TestBuildAgentGraph:
 
         assert any("could not create the cron job" in m.content.lower() for m in ai_messages)
         assert any(
-            "tool call returned an error but you reported success" in (m.content or "").lower()
+            "some of the tools you called returned errors" in (m.content or "").lower()
             for m in human_messages
+        )
+        assert any(
+            "do not fabricate success messages" in (m.content or "").lower() for m in human_messages
         )
         assert not any("could not be parsed" in (m.content or "").lower() for m in human_messages)
         assert mock_llm.invoke.call_count == 3
