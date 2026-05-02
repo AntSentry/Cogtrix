@@ -191,11 +191,11 @@ jobs:
       - name: Run Gate 1 critical scenarios
         run: uv run pytest tests/quality/ -m "critical" -q
 
-  # 5. Gate 2 — Real LLM smoke evaluation (release branches only)
+  # 5. Gate 2 — Real LLM smoke evaluation (release branches only, after Gate 1 passes)
   gate2:
     name: Gate 2 — LLM smoke eval
     needs: [gate1]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+    if: (github.event_name == 'push' || github.event_name == 'pull_request') && (startsWith(github.ref, 'refs/heads/release/') || (github.event_name == 'pull_request' && startsWith(github.event.pull_request.base.ref, 'release/')))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
