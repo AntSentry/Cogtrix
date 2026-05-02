@@ -786,6 +786,40 @@ class TestRunAgent:
         for name in ("calculate", "search_web", "read_file", "get_current_datetime"):
             assert name not in config.available_tools
 
+    def test_reasoning_mode_preloads_cron_tools(self):
+        """Reasoning mode should auto-load the cron trio without request_tools."""
+        from src.tools.configure import apply_tool_preset
+
+        registry = SimpleNamespace(
+            tools={
+                name: SimpleNamespace(name=name)
+                for name in (
+                    "get_current_datetime",
+                    "cron_add",
+                    "cron_list",
+                    "cron_remove",
+                    "other_tool",
+                )
+            }
+        )
+
+        active, available = apply_tool_preset(registry, "reasoning")
+        assert set(active) == {
+            "get_current_datetime",
+            "cron_add",
+            "cron_list",
+            "cron_remove",
+        }
+        assert "other_tool" in available
+        for name in ("get_current_datetime", "cron_add", "cron_list", "cron_remove"):
+            assert name not in available
+
+        for mode in ("code", "conversation"):
+            mode_active, _ = apply_tool_preset(registry, mode)
+            assert "cron_add" not in mode_active
+            assert "cron_list" not in mode_active
+            assert "cron_remove" not in mode_active
+
     def test_turn_start_compression_runs_in_background(self):
         """run_agent() must not block the first token on turn-start compression."""
         from src.orchestration import runner as runner_mod
