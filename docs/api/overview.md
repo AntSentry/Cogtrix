@@ -164,6 +164,7 @@ Pass `next_cursor` as the `?cursor=` query parameter to fetch the next page. Tre
 | Workspaces | `/api/v1/workspaces` | Workspace management (org-scoped, admin) |
 | Cross-Workspace | `/api/v1/cross-workspace` | Inter-workspace messaging |
 | Plans | `/api/v1/plans` | Subscription plan definitions |
+| Organizations | `/api/v1/orgs` | Org-scoped SSO provider configuration |
 | Usage | `/api/v1/usage` | Usage metering and records |
 | Enforcement | `/api/v1/enforcement` | Plan limit enforcement status |
 | Billing | `/api/v1/billing` | Stripe checkout and subscriptions |

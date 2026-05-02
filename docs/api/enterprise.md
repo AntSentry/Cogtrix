@@ -19,6 +19,7 @@ Related documents:
 4. [Tasks](#4-tasks)
 5. [SAML](#5-saml)
 6. [LDAP](#6-ldap)
+6.5. [Organization SSO Configuration](#65-organization-sso-configuration)
 7. [Teams](#7-teams)
 8. [JIT Provisioning](#8-jit-provisioning)
 9. [Workspaces](#9-workspaces)
@@ -290,6 +291,55 @@ LDAP/Active Directory sync routes. Requires the `[ldap]` optional extra (`pip in
 **Error codes:**
 - `LDAP_NOT_CONFIGURED` (503) — LDAP sync is not configured.
 - `LDAP_NOT_INSTALLED` (503) — `ldap3` is not installed.
+
+---
+
+## 6.5 Organization SSO Configuration
+
+**Base path:** `/api/v1/orgs`
+
+Org-scoped admin routes for storing the active SSO provider settings for a single organization. The payload is persisted in the existing `Organization.settings` JSON blob under the `sso` key.
+
+**Auth requirements:**
+
+| Endpoint | Auth | Scope |
+|----------|------|-------|
+| GET /orgs/{org_id}/sso | `admin` | caller organization only |
+| PUT /orgs/{org_id}/sso | `admin` | caller organization only |
+
+**Endpoint:**
+
+| Method | Path | Status | Description |
+|--------|------|--------|-------------|
+| GET | `/api/v1/orgs/{org_id}/sso` | 200 | Return the stored SSO provider config. |
+| PUT | `/api/v1/orgs/{org_id}/sso` | 200 | Replace the stored SSO provider config. |
+
+**Request body:**
+
+```python
+class OrgSsoConfigUpdate(BaseModel):
+    provider: Literal["none", "saml", "ldap", "oidc"]
+    saml: dict[str, Any] | None = None
+    ldap: dict[str, Any] | None = None
+    oidc: dict[str, Any] | None = None
+```
+
+When `provider` is `none`, the stored SSO blob is cleared. When `provider` is `saml`, `ldap`, or `oidc`, the matching provider blob is required and stored verbatim.
+
+**Response body:**
+
+```python
+class OrgSsoConfigOut(BaseModel):
+    org_id: str
+    provider: Literal["none", "saml", "ldap", "oidc"]
+    saml: dict[str, Any] | None
+    ldap: dict[str, Any] | None
+    oidc: dict[str, Any] | None
+```
+
+**Error codes:**
+- `NOT_FOUND` (404) — organization does not exist or is outside the caller's org.
+- `VALIDATION_ERROR` (422) — missing provider-specific config or invalid provider value.
 
 ---
 

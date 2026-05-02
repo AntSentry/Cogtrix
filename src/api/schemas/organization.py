@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -173,3 +173,35 @@ class OrgAuditLog(BaseModel):
         "",
         description="Human-readable note about audit log availability.",
     )
+
+
+class OrgSsoConfigBase(BaseModel):
+    """Org-level SSO provider settings."""
+
+    provider: Literal["none", "saml", "ldap", "oidc"] = Field(
+        default="none",
+        description="Active SSO provider for the organization.",
+        examples=["saml"],
+    )
+    saml: dict[str, Any] | None = Field(
+        default=None,
+        description="SAML provider configuration blob.",
+    )
+    ldap: dict[str, Any] | None = Field(
+        default=None,
+        description="LDAP provider configuration blob.",
+    )
+    oidc: dict[str, Any] | None = Field(
+        default=None,
+        description="OIDC provider configuration blob.",
+    )
+
+
+class OrgSsoConfigUpdate(OrgSsoConfigBase):
+    """Request body for updating an organization's SSO provider config."""
+
+
+class OrgSsoConfigOut(OrgSsoConfigBase):
+    """Response body for an organization's SSO provider config."""
+
+    org_id: str = Field(..., description="UUID v4 of the organization.")
