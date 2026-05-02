@@ -10,6 +10,7 @@ from pathlib import Path
 from tests.quality.metrics import MetricsReport
 
 RESULTS_ROOT = Path(__file__).parent / "results"
+BASELINES_ROOT = Path(__file__).parent / "baselines"
 
 _METRIC_RULES: tuple[tuple[str, str, bool], ...] = (
     ("metric_1", "tool_selection_rate", True),
@@ -68,6 +69,67 @@ def load_previous(cogtrix_version: str) -> MetricsReport | None:
     payload = json.loads(latest.read_text())
     report_data = payload.get("report", payload)
     return MetricsReport(**report_data)
+
+
+def load_baseline(path: str = "tests/quality/baselines/baseline.json") -> MetricsReport | None:
+    """Load the stored minimum thresholds from disk.
+
+    Returns None if the baseline file doesn't exist.
+    """
+    baseline_path = Path(path)
+    if not baseline_path.exists():
+        return None
+
+    payload = json.loads(baseline_path.read_text())
+    return MetricsReport(**payload)
+
+
+def check_ratchet(current: MetricsReport, baseline: MetricsReport) -> list[str]:
+    """Return list of regressions where any Tier 1 metric dropped below baseline.
+
+    Higher-is-better: tool_selection_rate, parameter_name_f1, parameter_value_match_rate,
+                      task_completion_rate
+    Lower-is-better: phantom_call_count, orphaned_pair_count, tool_readiness_violations,
+                     error_recovery_turns
+    """
+    regressions: list[str] = []
+
+    # Higher-is-better metrics
+    for attr in (
+        "tool_selection_rate",
+        "parameter_name_f1",
+        "parameter_value_match_rate",
+        "task_completion_rate",
+    ):
+        current_value = getattr(current, attr)
+        baseline_value = getattr(baseline, attr)
+        if current_value < baseline_value:
+            regressions.append(f"{attr} dropped from {baseline_value} to {current_value}")
+
+    # Lower-is-better metrics
+    for attr in (
+        "phantom_call_count",
+        "orphaned_pair_count",
+        "tool_readiness_violations",
+        "error_recovery_turns",
+    ):
+        current_value = getattr(current, attr)
+        baseline_value = getattr(baseline, attr)
+        if current_value > baseline_value:
+            regressions.append(f"{attr} increased from {baseline_value} to {current_value}")
+
+    return regressions
+
+
+def update_baseline(
+    report: MetricsReport, path: str = "tests/quality/baselines/baseline.json"
+) -> None:
+    """Write a new baseline.json with the current metric values."""
+    baseline_path = Path(path)
+    baseline_path.parent.mkdir(parents=True, exist_ok=True)
+
+    payload = asdict(report)
+    baseline_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def compare(current: MetricsReport, previous: MetricsReport) -> list[str]:
