@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -49,6 +49,7 @@ def _make_handler(
     knowledge_store: MagicMock | None = None,
     available_tools: dict | None = None,
     active_tools: list | None = None,
+    services_config: dict | None = None,
     agent_runner: Callable | None = None,
 ) -> tuple[MessageHandler, MagicMock]:
     """Return (handler, mock_session_mgr)."""
@@ -68,6 +69,7 @@ def _make_handler(
         approvals={"*"},
         available_tools=available_tools or {},
         active_tools=active_tools or [],
+        services_config=services_config,
         knowledge_store=knowledge_store,
         agent_runner=agent_runner,
     )
@@ -217,6 +219,125 @@ class TestResponseTruncation:
 
 
 # ---------------------------------------------------------------------------
+# TestOutboundPrValidation
+# ---------------------------------------------------------------------------
+
+
+class TestOutboundPrValidation:
+    def _handler(self, response: str) -> tuple[MessageHandler, MagicMock]:
+        agent_runner = MagicMock(return_value=response)
+        handler, _ = _make_handler(
+            services_config={"github": {"default_repo": "NorthlandPositronics/Cogtrix"}},
+            agent_runner=agent_runner,
+        )
+        return handler, agent_runner
+
+    def test_valid_outbound_pr_refs_are_preserved(self):
+        channel = MagicMock()
+        channel.name = "slack"
+        channel.send.return_value = SendResult(ok=True, message_id="m-1")
+        handler, _ = self._handler("Project status: PR #508 is still open.")
+
+        def _fake_run(cmd, capture_output, text, check):
+            result = MagicMock()
+            result.returncode = 0
+            result.stdout = "508\n"
+            result.stderr = ""
+            return result
+
+        with (
+            patch("src.assistant.handler.shutil.which", return_value="/usr/bin/gh"),
+            patch("src.assistant.handler.subprocess.run", side_effect=_fake_run),
+        ):
+            response, message_id = handler.handle_outbound(
+                contact_name="Amy",
+                instructions="Send status",
+                channel=channel,
+                chat_id="42",
+            )
+
+        sent_text = channel.send.call_args[0][1]
+        assert "PR #508" in sent_text
+        assert "[not found]" not in sent_text
+        assert response == sent_text
+        assert message_id == "m-1"
+
+    def test_missing_outbound_pr_refs_are_flagged(self):
+        channel = MagicMock()
+        channel.name = "slack"
+        channel.send.return_value = SendResult(ok=True, message_id="m-2")
+        handler, _ = self._handler("Project status: PR #508 and PR #999 are listed.")
+
+        def _fake_run(cmd, capture_output, text, check):
+            result = MagicMock()
+            pr_number = int(cmd[2].split("/")[-1])
+            if pr_number == 508:
+                result.returncode = 0
+                result.stdout = "508\n"
+                result.stderr = ""
+            else:
+                result.returncode = 1
+                result.stdout = ""
+                result.stderr = "Not Found"
+            return result
+
+        with (
+            patch("src.assistant.handler.shutil.which", return_value="/usr/bin/gh"),
+            patch("src.assistant.handler.subprocess.run", side_effect=_fake_run),
+        ):
+            response, message_id = handler.handle_outbound(
+                contact_name="Amy",
+                instructions="Send status",
+                channel=channel,
+                chat_id="42",
+            )
+
+        sent_text = channel.send.call_args[0][1]
+        assert "PR #508" in sent_text
+        assert "PR #999 [not found]" in sent_text
+        assert response == sent_text
+        assert message_id == "m-2"
+
+
+# ---------------------------------------------------------------------------
+# TestRunConfigWiring
+# ---------------------------------------------------------------------------
+
+
+class TestRunConfigWiring:
+    def test_run_config_carries_session_memory_manager(self):
+        """The handler passes the live session memory manager into AgentRunConfig."""
+        channel = MagicMock()
+        session = _make_session(context_prefix="Memory prefix")
+        session_mgr = MagicMock()
+        session_mgr.get_or_create.return_value = session
+
+        captured_configs: list[object] = []
+
+        def _fake_run_agent(**kwargs: object) -> str:
+            captured_configs.append(kwargs["config"])
+            return "OK"
+
+        handler = MessageHandler(
+            session_mgr=session_mgr,
+            config={},
+            llm=MagicMock(),
+            system_prompt="sys",
+            registry=MagicMock(),
+            approvals=set(),
+            available_tools={},
+            active_tools=[],
+            knowledge_store=None,
+            agent_runner=_fake_run_agent,
+        )
+
+        handler.handle(_make_msg(), channel)
+
+        assert captured_configs
+        assert captured_configs[0].memory_manager is session.memory_manager
+
+
+# ---------------------------------------------------------------------------
 # TestKnowledgeRecall
 # ---------------------------------------------------------------------------
 
@@ -353,37 +474,6 @@ class TestKnowledgeRecall:
         handler.handle(_make_msg(), channel)
 
         assert captured_prefix[0] == "Memory prefix"
-
-    def test_run_config_carries_session_memory_manager(self):
-        """The handler passes the live session memory manager into AgentRunConfig."""
-        channel = MagicMock()
-        session = _make_session(context_prefix="Memory prefix")
-        session_mgr = MagicMock()
-        session_mgr.get_or_create.return_value = session
-
-        captured_configs: list[object] = []
-
-        def _fake_run_agent(**kwargs: object) -> str:
-            captured_configs.append(kwargs["config"])
-            return "OK"
-
-        handler = MessageHandler(
-            session_mgr=session_mgr,
-            config={},
-            llm=MagicMock(),
-            system_prompt="sys",
-            registry=MagicMock(),
-            approvals=set(),
-            available_tools={},
-            active_tools=[],
-            knowledge_store=None,
-            agent_runner=_fake_run_agent,
-        )
-
-        handler.handle(_make_msg(), channel)
-
-        assert captured_configs
-        assert captured_configs[0].memory_manager is session.memory_manager
 
 
 # ---------------------------------------------------------------------------

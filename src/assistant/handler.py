@@ -9,6 +9,9 @@ so rapid messages from the same chat are processed in order.
 from __future__ import annotations
 
 import logging
+import re
+import shutil
+import subprocess
 import time
 import uuid
 from dataclasses import dataclass
@@ -47,6 +50,7 @@ from src.orchestration.session_state import SessionState
 log = logging.getLogger("cogtrix")
 
 _UNSET: object = object()
+_PR_REF_RE = re.compile(r"\bPR\s+#(\d+)\b", re.IGNORECASE)
 
 
 def _load_prompt_value(value: str, allowed_roots: list[Path] | None = None) -> str:
@@ -151,6 +155,8 @@ class MessageHandler:
         self._agent_runner: AgentRunner = agent_runner
         self._parallel_tool_execution = parallel_tool_execution
         self._services_config: dict[str, Any] = services_config or {}
+        github_cfg = self._services_config.get("github", {}) if self._services_config else {}
+        self._github_default_repo: str = str(github_cfg.get("default_repo", "")).strip()
         self._max_response_length: int = config.get("max_response_length", 4000)
         self._scheduler: MessageScheduler | None = scheduler
         self._deferral_mgr: DeferralManager | None = deferral_mgr
@@ -221,6 +227,52 @@ class MessageHandler:
         if msg.sender_name:
             return msg.sender_name
         return msg.chat_id
+
+    def _pr_reference_is_valid(self, pr_number: int) -> bool:
+        """Return True when the referenced PR exists in the configured repo."""
+        github_repo = getattr(self, "_github_default_repo", "")
+        if not github_repo or shutil.which("gh") is None:
+            return True
+
+        cmd = [
+            "gh",
+            "api",
+            f"repos/{github_repo}/pulls/{pr_number}",
+            "--jq",
+            ".number",
+        ]
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        except FileNotFoundError:
+            log.debug("PR validation skipped — gh CLI not available")
+            return True
+
+        if result.returncode != 0:
+            return False
+        return result.stdout.strip() == str(pr_number)
+
+    def _prepare_outbound_text(self, text: str) -> str:
+        """Validate PR refs in outbound text, then apply standard output sanitization."""
+        github_repo = getattr(self, "_github_default_repo", "")
+        if github_repo and _PR_REF_RE.search(text):
+            seen: set[int] = set()
+
+            def _replace(match: re.Match[str]) -> str:
+                pr_number = int(match.group(1))
+                if pr_number not in seen:
+                    seen.add(pr_number)
+                    if not self._pr_reference_is_valid(pr_number):
+                        log.warning(
+                            "Outbound message referenced missing PR #%d in %s; flagging it",
+                            pr_number,
+                            github_repo,
+                        )
+                        return f"PR #{pr_number} [not found]"
+                return match.group(0)
+
+            text = _PR_REF_RE.sub(_replace, text)
+
+        return self._guardrails.sanitize_output(text)
 
     def _check_guardrails(self, msg: IncomingMessage, session: Any, channel: Channel) -> bool:
         """Return True if input passes guardrails; on failure, send blocked response and return False."""
@@ -376,7 +428,7 @@ class MessageHandler:
         """Route the response to scheduled or immediate delivery and return the text for memory."""
         edited_text: str | None = None
         if edit_state.was_called and session.last_sent_message_id:
-            new_text = self._guardrails.sanitize_output(edit_state.new_text)
+            new_text = self._prepare_outbound_text(edit_state.new_text)
             if len(new_text) > self._max_response_length:
                 new_text = new_text[: self._max_response_length - 3] + "..."
             result = channel.edit_message(msg.chat_id, session.last_sent_message_id, new_text)
@@ -389,7 +441,7 @@ class MessageHandler:
 
         scheduled_text: str | None = None
         if schedule_state.was_called and self._scheduler:
-            reply_text = self._guardrails.sanitize_output(schedule_state.scheduled_text)
+            reply_text = self._prepare_outbound_text(schedule_state.scheduled_text)
             if len(reply_text) > self._max_response_length:
                 reply_text = reply_text[: self._max_response_length - 3] + "..."
             send_at = time.time() + schedule_state.delay_minutes * 60
@@ -405,7 +457,7 @@ class MessageHandler:
         if queue_state.items and self._scheduler:
             recipient = self._resolve_recipient(msg)
             for item in queue_state.items:
-                reply_text = self._guardrails.sanitize_output(item.text)
+                reply_text = self._prepare_outbound_text(item.text)
                 if len(reply_text) > self._max_response_length:
                     reply_text = reply_text[: self._max_response_length - 3] + "..."
                 self._scheduler.queue_after_tail(
@@ -430,7 +482,7 @@ class MessageHandler:
             return "\n---\n".join(all_texts)
 
         if not edit_state.was_called:
-            response = self._guardrails.sanitize_output(response)
+            response = self._prepare_outbound_text(response)
             if len(response) > self._max_response_length:
                 response = response[: self._max_response_length - 3] + "..."
             result = channel.send(msg.chat_id, response)
@@ -448,7 +500,7 @@ class MessageHandler:
         # Fall back to immediate send with the original agent response so the
         # user receives a reply rather than silence (BUG-110).
         log.info("Edit failed for %s — falling back to immediate send", msg.chat_id)
-        fallback_text = self._guardrails.sanitize_output(edit_state.new_text)
+        fallback_text = self._prepare_outbound_text(edit_state.new_text)
         if len(fallback_text) > self._max_response_length:
             fallback_text = fallback_text[: self._max_response_length - 3] + "..."
         result = channel.send(msg.chat_id, fallback_text)
@@ -702,7 +754,9 @@ class MessageHandler:
 
         if do_extract and sanitized_for_knowledge is not None:
             try:
-                self._knowledge_store.extract_and_store(sanitized_for_knowledge, response_for_memory)  # type: ignore[union-attr]
+                self._knowledge_store.extract_and_store(
+                    sanitized_for_knowledge, response_for_memory
+                )  # type: ignore[union-attr]
             except Exception as exc:
                 log.debug("Knowledge extraction failed: %s", exc)
 
@@ -729,8 +783,7 @@ class MessageHandler:
             the channel message ID (None if delivery failed).
         """
         framed_text = (
-            f"[Operator instruction — initiate conversation with {contact_name}]\n"
-            f"{instructions}"
+            f"[Operator instruction — initiate conversation with {contact_name}]\n{instructions}"
         )
         synthetic_msg = IncomingMessage(
             channel=channel.name,
@@ -796,7 +849,7 @@ class MessageHandler:
                     )
                 return "[Outbound suppressed by agent]", None
 
-            response = self._guardrails.sanitize_output(response)
+            response = self._prepare_outbound_text(response)
             if len(response) > self._max_response_length:
                 response = response[: self._max_response_length - 3] + "..."
 
@@ -867,7 +920,7 @@ class MessageHandler:
             else:
                 task = instructions or message
             framed_text = (
-                f"[Operator instruction — initiate conversation with {contact_label}]\n" f"{task}"
+                f"[Operator instruction — initiate conversation with {contact_label}]\n{task}"
             )
             effective_sender_id = "operator"
             effective_sender_name = "Operator"
@@ -1012,7 +1065,10 @@ class MessageHandler:
             deferred = defer_state.was_called
 
             if not suppressed and not deferred:
-                response = self._guardrails.sanitize_output(response)
+                if direction == "outbound":
+                    response = self._prepare_outbound_text(response)
+                else:
+                    response = self._guardrails.sanitize_output(response)
                 if len(response) > self._max_response_length:
                     response = response[: self._max_response_length - 3] + "..."
 
