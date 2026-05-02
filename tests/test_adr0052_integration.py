@@ -10,6 +10,7 @@ Covers:
 
 from __future__ import annotations
 
+import inspect
 from unittest.mock import MagicMock
 
 import pytest
@@ -309,3 +310,22 @@ class TestGraphDaWiring:
             "Decision accountability: confidence 3.0/10" in msg.content for msg in ai_messages
         )
         assert any("Missing validation" in msg.content for msg in ai_messages)
+
+    def test_post_response_parsing_present_in_call_model(self):
+        """call_model node must call extract_decision_justification when _da_enabled."""
+        import src.orchestration.graph as graph_mod
+        import src.orchestration.nodes.call_model as call_model_mod
+
+        graph_src = inspect.getsource(graph_mod.build_agent_graph)
+        node_src = inspect.getsource(call_model_mod.build_call_model_node)
+        assert "_da_enabled" in graph_src
+        assert "extract_decision_justification" in node_src
+        assert "UNCERTAINTY_NOTE_PREFIX" in node_src
+
+    def test_uncertainty_note_injected_on_low_confidence(self):
+        """Source must contain the uncertainty note pattern."""
+        import src.orchestration.nodes.call_model as call_model_mod
+
+        src = inspect.getsource(call_model_mod.build_call_model_node)
+        assert "_uncertainty_note" in src
+        assert "Proceeding with caution" in src

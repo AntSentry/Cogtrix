@@ -126,6 +126,7 @@ def test_apply_context_budget_guard_boundary_conditions(input_tokens, should_war
         assert guarded is not response
         assert not getattr(guarded, "tool_calls", [])
         assert "Context budget reached" in getattr(guarded, "content", "")
+        assert getattr(guarded, "response_metadata", {}).get("budget_guard") is True
     else:
         assert guarded is response
         assert getattr(guarded, "tool_calls", [])

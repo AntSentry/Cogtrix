@@ -25,7 +25,7 @@ from src.agent.core import CogtrixState
 from src.agent.safety import UserCancelledRun
 from src.agent.safety import create_safe_tool_wrapper as _safe_wrap
 from src.api.telemetry import start_span
-from src.logging_config import get_logger, is_trace
+from src.logging_config import get_logger
 from src.orchestration.compression import (
     _CHARS_PER_TOKEN,
     _EMERGENCY_THRESHOLD_RATIO,
@@ -287,7 +287,11 @@ def _apply_context_budget_guard(
         f"tokens used this turn (limit: {int(tool_context_limit_pct * 100)}%). "
         "Tool execution halted. Summarising based on available information.]"
     )
-    return AIMessage(content=warning, id=getattr(response, "id", None))
+    return AIMessage(
+        content=warning,
+        id=getattr(response, "id", None),
+        response_metadata={"budget_guard": True},
+    )
 
 
 _TOPIC_SWITCH_MESSAGE_WINDOW = 8
@@ -1872,547 +1876,58 @@ def build_agent_graph(
             return False
         return all(_is_substanceless(getattr(m, "content", None)) for m in tool_msgs)
 
-    def call_model(state: CogtrixState, config: RunnableConfig) -> dict:
-        if llm is None:
-            raise RuntimeError(
-                "LLM not configured — check provider settings, API keys, and config file"
-            )
-        if tools_ready is not None and not tools_ready.is_set():
-            _graph_log.warning(
-                "MCP tools are still reconnecting; waiting briefly before binding the model"
-            )
-            if not tools_ready.wait(timeout=5.0):
-                return {
-                    "messages": [
-                        AIMessage(
-                            content=(
-                                "MCP tools are reconnecting and are not ready yet. "
-                                "Please retry this turn in a moment."
-                            ),
-                            response_metadata={"transient": True},
-                        )
-                    ]
-                }
-        _cm_t0 = time.monotonic()
-        _llm_provider = _infer_llm_provider_name(llm)
-        _llm_model = _infer_llm_model_name(llm)
-        call_count[0] += 1
-        state_messages = list(state["messages"])
-        repaired_state_messages = _repair_tool_message_pairs(state_messages)
-        repaired_state_ids = {id(msg) for msg in repaired_state_messages}
-        repair_removals = []
-        for msg in state_messages:
-            msg_id = getattr(msg, "id", None)
-            if id(msg) not in repaired_state_ids and isinstance(msg_id, str) and msg_id:
-                repair_removals.append(RemoveMessage(id=msg_id))
-        if _tool_version[0] != _last_tool_version[0]:
-            _cached_fingerprint[0] = (
-                tuple(getattr(t, "name", "") for t in active_tools_list)
-                if active_tools_list
-                else ()
-            )
-            _last_tool_version[0] = _tool_version[0]
-        fingerprint = _cached_fingerprint[0]
-        with _bound_cache_lock:
-            if fingerprint in _bound_cache:
-                _bound_cache.move_to_end(fingerprint)
-            else:
-                tool_list = list(active_tools_list) if active_tools_list else []
-                # Deduplicate by name — guards against duplicate entries that arise when
-                # tool-budget enforcement removes a tool from active_names but not from
-                # active_tools_list, and request_tools later re-adds it from available.
-                # Without this, providers that enforce unique tool names (DeepSeek,
-                # OpenAI strict mode) return 400 "Tool names must be unique".
-                # Keep the LAST occurrence of each tool name — request_tools always
-                # appends so the last entry is the most recently loaded instance,
-                # which has the current output_cap and confirmation state.
-                _seen_names_rev: set[str] = set()
-                deduped_rev: list = []
-                for _t in reversed(tool_list):
-                    _tname = getattr(_t, "name", "")
-                    if _tname not in _seen_names_rev:
-                        _seen_names_rev.add(_tname)
-                        deduped_rev.append(_t)
-                    else:
-                        _graph_log.warning(
-                            "Duplicate tool name %r in active_tools_list — "
-                            "dropping extra instance to avoid API 400. "
-                            "Check budget-enforcement and request_tools paths.",
-                            _tname,
-                        )
-                        # Also repair the live list so downstream code stays consistent
-                        try:
-                            active_tools_list.remove(_t)
-                        except ValueError:
-                            pass
-                tool_list = list(reversed(deduped_rev))
-                # If dedup removed duplicates the fingerprint (computed before the
-                # lock from the stale list) may differ from the clean tool_list.
-                # Recompute from the actual bound list so the cache key is stable
-                # and future turns with a clean list get a cache hit (F5).
-                clean_fingerprint = tuple(getattr(t, "name", "") for t in tool_list)
-                if clean_fingerprint != fingerprint:
-                    _cached_fingerprint[0] = clean_fingerprint
-                    fingerprint = clean_fingerprint
-                if len(_bound_cache) >= 8:
-                    _bound_cache.popitem(last=False)
-                _bound_cache[fingerprint] = llm.bind_tools(tool_list) if tool_list else llm
-            model = _bound_cache[fingerprint]
-        if is_trace():
-            _graph_log.debug("⏱ call_model bind_tools: %.0fms", (time.monotonic() - _cm_t0) * 1000)
-        msgs = [
-            m
-            for m in repaired_state_messages
-            if not (
-                hasattr(m, "response_metadata")
-                and isinstance(m.response_metadata, dict)
-                and m.response_metadata.get("transient")
-            )
-        ]
-        _comp_llm = compression_llm or llm
-        # Hard cap: drop oldest pairs before compression so the compressor
-        # never sees more than context_max_messages messages at once.
-        if _context_max_messages > 0 or _context_max_tokens > 0:
-            msgs = _apply_context_message_cap(
-                msgs,
-                _context_max_messages,
-                _context_max_tokens,
-            )
-        # Pre-invoke compression: char-based estimate fires at 60% threshold
-        # before every model.invoke() — catches mid-turn context growth that
-        # the previous token-based check (using stale _last_input_tokens) would miss.
-        msgs = _maybe_compress(msgs)
+    from src.orchestration.nodes.call_model import CallModelContext, build_call_model_node
 
-        if (
-            _TOPIC_SWITCH_DETECTION_ENABLED
-            and memory_manager is not None
-            and _should_reset_summary_for_topic_switch(msgs)
-        ):
-            _reset_summary_state = getattr(memory_manager, "reset_summary_state", None)
-            if callable(_reset_summary_state):
-                _reset_summary_state()
-            else:
-                _legacy_reset_summary = getattr(memory_manager, "_reset_summary_state", None)
-                if callable(_legacy_reset_summary):
-                    _legacy_reset_summary()
-            msgs.append(SystemMessage(content=_TOPIC_SWITCH_NUDGE))
-            _graph_log.info("Topic switch detected — resetting summary state and nudging model")
-
-        # ── Calibrate stuck threshold on first call ─────────────────
-        # Scale the checkpoint-based stuck threshold based on the user's
-        # prompt complexity.  COMPLEX_ACTION tasks need more room.
-        if not _STUCK_THRESHOLD_CALIBRATED[0] and call_count[0] == 1:
-            _STUCK_THRESHOLD_CALIBRATED[0] = True
-            from src.orchestration.intent import (
-                TaskComplexity as _TC,
-            )
-            from src.orchestration.intent import (
-                classify_task_complexity as _classify_tc,
-            )
-
-            _user_text = ""
-            for _m in msgs:
-                if hasattr(_m, "type") and _m.type == "human":
-                    _user_text = getattr(_m, "content", "")
-                    break
-            _tc = _classify_tc(_user_text)
-            if _tc == _TC.COMPLEX_ACTION:
-                _STUCK_NO_CHECKPOINT_THRESHOLD[0] = 35
-            elif _tc == _TC.COMPLEX_RESEARCH:
-                _STUCK_NO_CHECKPOINT_THRESHOLD[0] = 20
-            else:
-                _STUCK_NO_CHECKPOINT_THRESHOLD[0] = 20
-            _graph_log.debug(
-                "Stuck threshold calibrated to %d (complexity=%s)",
-                _STUCK_NO_CHECKPOINT_THRESHOLD[0],
-                _tc.name,
-            )
-
-        # ── Checkpoint nudge ──────────────────────────────────────────
-        # Check BEFORE checkpoint injection/reset so the counter
-        # reflects the state since the LAST checkpoint, not after reset.
-        if _calls_since_last_checkpoint[0] >= _CHECKPOINT_NUDGE_INTERVAL and call_count[0] > 3:
-            _graph_log.info(
-                "Checkpoint nudge fired (calls_since=%d, round=%d)",
-                _calls_since_last_checkpoint[0],
-                call_count[0],
-            )
-            msgs.append(
-                HumanMessage(
-                    content=(
-                        "[Checkpoint reminder] You've made several actions without "
-                        "recording a checkpoint. Use the checkpoint tool now to record "
-                        "what you've accomplished or learned since your last checkpoint."
-                    )
-                )
-            )
-            _calls_since_last_checkpoint[0] = 0  # reset after nudge
-
-        # ── Checkpoint injection ──────────────────────────────────────
-        # Prepend recorded findings so the LLM always sees them,
-        # regardless of context compression.
-        if _checkpoint_store is not None and len(_checkpoint_store) > 0:
-            _ckpt_summary = _checkpoint_store.summary()
-            if _ckpt_summary:
-                msgs.append(HumanMessage(content=_ckpt_summary))
-
-        # ── Checkpoint-based stuck detection ──────────────────────────
-        # If the agent goes _STUCK_NO_CHECKPOINT_THRESHOLD rounds without
-        # recording a new checkpoint, it's likely stuck in a loop.
-        if _checkpoint_store is not None:
-            current_ckpt_count = len(_checkpoint_store)
-            if current_ckpt_count > _last_checkpoint_count[0]:
-                _last_checkpoint_count[0] = current_ckpt_count
-                _rounds_since_checkpoint[0] = 0
-                _calls_since_last_checkpoint[0] = 0
-            else:
-                _rounds_since_checkpoint[0] += 1
-                _threshold = _STUCK_NO_CHECKPOINT_THRESHOLD[0]
-                if _rounds_since_checkpoint[0] >= _threshold and call_count[0] > _threshold:
-                    _force_thinking_break[0] = True
-                    _rounds_since_checkpoint[0] = 0
-                    _graph_log.info(
-                        "No new checkpoints in %d rounds — forcing thinking break",
-                        _threshold,
-                    )
-
-        # ── Forced thinking break (stuck detection) ───────────────────
-        # When the agent has produced _STUCK_THRESHOLD consecutive error
-        # results OR gone too long without a checkpoint, strip all tools
-        # for one LLM round so the model MUST produce a text-only
-        # Chain-of-Thought response.
-        if _force_thinking_break[0]:
-            _force_thinking_break[0] = False
-            _consecutive_errors[0] = 0
-            _consecutive_identical_error_count[0] = 0
-            _last_identical_error_signature[0] = None
-            _graph_log.info("Stuck detected — forcing thinking break (no tools for this round)")
-            msgs.append(
-                HumanMessage(
-                    content=(
-                        "[THINKING BREAK — tools temporarily disabled]\n"
-                        "You have been repeating similar actions that keep failing. "
-                        "STOP and think carefully:\n\n"
-                        "1. Review your checkpoints — what has actually WORKED so far?\n"
-                        "2. What approaches have FAILED and WHY? List each failed category.\n"
-                        "3. Have you SEARCHED THE WEB? If not, your first action after this "
-                        'break MUST be: request_tools(add=["search_web"]) then search.\n'
-                        "4. List exactly THREE categorically different strategies you "
-                        "haven't tried. 'Different category' means a completely different "
-                        "method — not the same method with a different URL or version.\n\n"
-                        "Write out your analysis and pick ONE of your three strategies. "
-                        "Do NOT guess URLs — search for real ones. "
-                        "Your tools will be restored after this response."
-                    )
-                )
-            )
-            # Call LLM WITHOUT tools — forces a text-only response
-            think_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
-            _cm_t1 = time.monotonic()
-            with start_span(
-                "src.orchestration.graph",
-                "llm.invoke",
-                attributes={
-                    "llm.provider": _llm_provider,
-                    "llm.model": _llm_model,
-                },
-            ) as _llm_span:
-                try:
-                    response = _invoke_with_timeout(llm, think_messages, config, 180)
-                except RuntimeError as exc:
-                    _llm_span.record_exception(exc)
-                    _llm_span.set_status(Status(StatusCode.ERROR, str(exc)))
-                    _graph_log.warning("LLM timed out during thinking break")
-                    return {"messages": []}
-                if is_trace():
-                    _graph_log.debug(
-                        "⏱ call_model thinking_break: %.0fms",
-                        (time.monotonic() - _cm_t1) * 1000,
-                    )
-                _llm_span.set_attribute("llm.tokens_input", 0)
-                _llm_span.set_attribute("llm.tokens_output", 0)
-                _llm_span.set_attribute("llm.duration_ms", int((time.monotonic() - _cm_t1) * 1000))
-                _llm_span.set_attribute("llm.status", "success")
-                _llm_span.set_status(Status(StatusCode.OK))
-            return {"messages": [response]}
-
-        # ── Periodic tool-state verification (Layer 4) ────────────────
-        # Every _TOOL_HEALTH_CHECK_INTERVAL call_model cycles, inject a
-        # hidden SystemMessage listing the currently active tools from the
-        # registry. This prevents context-collapse amnesia where the agent
-        # forgets which tools are actually loaded.
-        if (
-            _TOOL_HEALTH_CHECK_INTERVAL > 0
-            and call_count[0] > 1
-            and call_count[0] % _TOOL_HEALTH_CHECK_INTERVAL == 0
-            and call_count[0] != _last_tool_health_check_at[0]
-        ):
-            _last_tool_health_check_at[0] = call_count[0]
-            _active_tool_names = sorted(_active_names)
-            if _active_tool_names:
-                _tool_verification_msg = (
-                    "[Tool-state verification] Confirm your current tool inventory. "
-                    "You currently have access to the following tools (enumerated from the "
-                    "system registry — do not rely on memory):\n"
-                    + "\n".join(f"  • {name}" for name in _active_tool_names)
-                    + "\n\nIf a task requires a tool not listed above, use request_tools() to load it."
-                )
-            else:
-                _tool_verification_msg = (
-                    "[Tool-state verification] You currently have NO tools loaded. "
-                    "Use request_tools() to load tools before attempting actions."
-                )
-            msgs.append(SystemMessage(content=_tool_verification_msg))
-            _graph_log.info(
-                "Tool-state verification injected at turn %d (interval=%d)",
-                call_count[0],
-                _TOOL_HEALTH_CHECK_INTERVAL,
-            )
-
-        # ── Periodic reflection (Chain of Thought) ────────────────────
-        # Every _REFLECTION_INTERVAL tool-call cycles, inject a prompt
-        # asking the agent to assess progress and plan next steps.
-        # Context-aware: if recent errors detected, use debug-specific prompt.
-        if (
-            call_count[0] > 1
-            and call_count[0] % _REFLECTION_INTERVAL == 0
-            and call_count[0] != _last_reflection_at[0]
-        ):
-            _last_reflection_at[0] = call_count[0]
-            if _consecutive_errors[0] >= 2:
-                # Debug-mode reflection
-                msgs.append(
-                    HumanMessage(
-                        content=(
-                            "[Debug cycle check] You've had recent errors. Before continuing:\n"
-                            "1. Read the EXACT error message from your last failed attempt.\n"
-                            "2. What SPECIFIC line or issue does it point to?\n"
-                            "3. Have you searched the web for that specific error or for a "
-                            "working reference implementation?\n"
-                            "4. Run ONLY the failing test case in isolation, not the full suite.\n"
-                            "5. Fix the ONE thing the error message identifies. Don't rewrite "
-                            "the whole file."
-                        )
-                    )
-                )
-            else:
-                msgs.append(
-                    HumanMessage(
-                        content=(
-                            "[Work cycle check] Before continuing:\n"
-                            "1. EVALUATE: What did your last actions achieve? "
-                            "Checkpoint any new findings.\n"
-                            "2. PLAN: What specific information do you still need? "
-                            "Write it out clearly.\n"
-                            "3. RESEARCH: Search for that specific information. After getting "
-                            "results, ask: do I have a SPECIFIC URL/command/answer, or just "
-                            "general info? If general → refine query and search again.\n"
-                            "4. ACT only when you have actionable specifics from research.\n"
-                            "Do NOT guess URLs or fill in details from memory — "
-                            "search until you have concrete answers."
-                        )
-                    )
-                )
-
-        # ── Temporal polling loop guard (Layer 3a) ───────────────────────
-        # Detect when the agent is stuck calling the same tool repeatedly with
-        # identical results — the classic "poll get_current_datetime until 11:05"
-        # pattern that exhausts the recursion limit (#473).  Three or more
-        # consecutive ToolMessages from the same tool name = polling loop.
-        _MAX_CONSECUTIVE_SAME_TOOL = 3
-        _recent_tool_names = [
-            getattr(m, "name", None)
-            for m in repaired_state_messages[-(_MAX_CONSECUTIVE_SAME_TOOL * 2) :]
-            if hasattr(m, "tool_call_id")
-        ]
-        if (
-            len(_recent_tool_names) >= _MAX_CONSECUTIVE_SAME_TOOL
-            and len(set(_recent_tool_names[-_MAX_CONSECUTIVE_SAME_TOOL:])) == 1
-        ):
-            _stuck_tool = _recent_tool_names[-1]
-            msgs.append(
-                SystemMessage(
-                    content=(
-                        f"You have called '{_stuck_tool}' {_MAX_CONSECUTIVE_SAME_TOOL} times "
-                        f"in a row. This is a polling loop — you cannot wait by repeatedly "
-                        f"checking. If you need to act at a future time, use cron_add to "
-                        f"schedule the action, then stop. Do NOT call '{_stuck_tool}' again "
-                        f"this turn. Tell the user your plan and wait for their input."
-                    )
-                )
-            )
-            _graph_log.warning(
-                "Temporal polling loop detected — '%s' called %d+ consecutive times; injecting break",
-                _stuck_tool,
-                _MAX_CONSECUTIVE_SAME_TOOL,
-            )
-
-        # ── Tool output quality gate (Layer 3) ──────────────────────────
-        # When every ToolMessage in the most recent turn is substanceless,
-        # inject a hidden SystemMessage that forces the agent to report the
-        # absence of data honestly instead of synthesising from stale context.
-        if _TOOL_QUALITY_GATE_ENABLED and _all_tool_results_substanceless(repaired_state_messages):
-            msgs.append(
-                SystemMessage(
-                    content=(
-                        "All tools returned no data this turn. Do not synthesise an answer "
-                        "from prior context or memory. Report honestly that the tools "
-                        "returned nothing and ask the user how to proceed."
-                    )
-                )
-            )
-            _graph_log.info("Tool output quality gate injected — all tools returned empty")
-
-        with start_span(
-            "src.orchestration.graph",
-            "llm.invoke",
-            attributes={
-                "llm.provider": _llm_provider,
-                "llm.model": _llm_model,
-            },
-        ) as _llm_span:
-            msgs = _repair_tool_message_pairs(msgs)
-            full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
-            _cm_t1 = time.monotonic()
-
-            # First call gets extra time for prompt eval; subsequent calls use model timeout
-            _LLM_TIMEOUT = _model_timeout if call_count[0] > 1 else max(_model_timeout, 300)
-
-            try:
-                response = _invoke_with_timeout(model, full_messages, config, _LLM_TIMEOUT)
-            except Exception as _invoke_exc:
-                if not _is_context_overflow_error(_invoke_exc):
-                    _llm_span.record_exception(_invoke_exc)
-                    _llm_span.set_status(Status(StatusCode.ERROR, str(_invoke_exc)))
-                    raise
-                _graph_log.warning(
-                    "Context overflow from model (%s) — applying emergency compression and retrying",
-                    type(_invoke_exc).__name__,
-                )
-                msgs = apply_message_compression(
-                    msgs,
-                    call_count=call_count[0],
-                    compression_cache=_compression_cache,
-                    llm=_comp_llm,
-                    max_context_tokens=max_context_tokens,
-                    min_age_cycles=0,
-                    min_chars=0,
-                    emergency_threshold=0.0,
-                    actual_input_tokens=_last_input_tokens[0],
-                )
-                msgs = _repair_tool_message_pairs(msgs)
-                full_messages = [_sys_msg, *msgs] if _sys_msg is not None else list(msgs)
-                try:
-                    response = _invoke_with_timeout(
-                        model, full_messages, config, _LLM_RETRY_TIMEOUT
-                    )
-                except Exception as _retry_exc:
-                    _llm_span.record_exception(_retry_exc)
-                    _llm_span.set_status(Status(StatusCode.ERROR, str(_retry_exc)))
-                    raise RuntimeError(
-                        f"Context overflow: unable to fit conversation into model context window "
-                        f"({max_context_tokens:,} tokens) even after emergency compression. "
-                        "Start a new session with /session new."
-                    ) from _retry_exc
-            if is_trace():
-                _graph_log.debug(
-                    "⏱ call_model model.invoke: %.0fms", (time.monotonic() - _cm_t1) * 1000
-                )
-            # Store actual input token count for next-turn compression trigger
-            _span_input_tokens = 0
-            _resp_um = getattr(response, "usage_metadata", None)
-            if _resp_um and isinstance(_resp_um, dict):
-                _resp_input = _resp_um.get("input_tokens", 0)
-                if isinstance(_resp_input, int) and _resp_input > 0:
-                    _last_input_tokens[0] = _resp_input
-                    _span_input_tokens = _resp_input
-                # Wire llm_tokens_total metric
-                _total_tokens = _resp_um.get("total_tokens", 0)
-                if not _total_tokens:
-                    _total_tokens = _resp_um.get("input_tokens", 0) + _resp_um.get(
-                        "output_tokens", 0
-                    )
-                if isinstance(_total_tokens, int) and _total_tokens > 0:
-                    _provider, _model = _extract_llm_labels(llm)
-                    from src.api.routes.metrics import LLM_TOKENS_TOTAL
-
-                    LLM_TOKENS_TOTAL.labels(provider=_provider, model=_model).inc(_total_tokens)
-            _resp_output = 0
-            if _resp_um and isinstance(_resp_um, dict):
-                _resp_output = _resp_um.get("output_tokens", 0) or 0
-            _llm_span.set_attribute("llm.tokens_input", _span_input_tokens)
-            _llm_span.set_attribute("llm.tokens_output", _resp_output)
-            _llm_span.set_attribute("llm.duration_ms", int((time.monotonic() - _cm_t1) * 1000))
-            _llm_span.set_attribute("llm.status", "success")
-            _llm_span.set_status(Status(StatusCode.OK))
-        # ── Per-turn context budget guard ────────────────────────────────────
-        # If the model wants more tool calls but we've already consumed a large
-        # fraction of the context window this turn, abort the loop by stripping
-        # tool_calls from the response and injecting a warning.
-        response = _apply_context_budget_guard(
-            response,
+    call_model = build_call_model_node(
+        CallModelContext(
+            llm=llm,
+            tools_ready=tools_ready,
+            active_tools_list=active_tools_list,
+            active_names=_active_names,
+            bound_cache=_bound_cache,
+            bound_cache_lock=_bound_cache_lock,
+            cached_fingerprint=_cached_fingerprint,
+            compression_cache=_compression_cache,
+            tool_version=_tool_version,
+            last_tool_version=_last_tool_version,
+            call_count=call_count,
+            last_input_tokens=_last_input_tokens,
             max_context_tokens=max_context_tokens,
+            context_max_messages=_context_max_messages,
+            context_max_tokens=_context_max_tokens,
+            compression_llm=compression_llm,
+            memory_manager=memory_manager,
+            checkpoint_store=_checkpoint_store,
+            calls_since_last_checkpoint=_calls_since_last_checkpoint,
+            last_checkpoint_count=_last_checkpoint_count,
+            rounds_since_checkpoint=_rounds_since_checkpoint,
+            force_thinking_break=_force_thinking_break,
+            consecutive_errors=_consecutive_errors,
+            last_identical_error_signature=_last_identical_error_signature,
+            consecutive_identical_error_count=_consecutive_identical_error_count,
+            last_reflection_at=_last_reflection_at,
+            tool_health_check_interval=_TOOL_HEALTH_CHECK_INTERVAL,
+            last_tool_health_check_at=_last_tool_health_check_at,
+            tool_quality_gate_enabled=_TOOL_QUALITY_GATE_ENABLED,
+            topic_switch_detection_enabled=_TOPIC_SWITCH_DETECTION_ENABLED,
+            stuck_threshold=_STUCK_THRESHOLD,
+            stuck_no_checkpoint_threshold=_STUCK_NO_CHECKPOINT_THRESHOLD,
+            stuck_threshold_calibrated=_STUCK_THRESHOLD_CALIBRATED,
+            checkpoint_nudge_interval=_CHECKPOINT_NUDGE_INTERVAL,
+            reflection_interval=_REFLECTION_INTERVAL,
+            max_request_tools_noops=_MAX_REQUEST_TOOLS_NOOPS,
+            sys_msg=_sys_msg,
+            model_timeout=_model_timeout,
             tool_context_limit_pct=tool_context_limit_pct,
+            da_enabled=_da_enabled,
+            da_report_uncertainty=_da_report_uncertainty,
+            da_min_confidence=_da_min_confidence,
+            apply_context_message_cap=_apply_context_message_cap,
+            maybe_compress=_maybe_compress,
+            invoke_with_timeout=_invoke_with_timeout,
+            all_tool_results_substanceless=_all_tool_results_substanceless,
         )
-        # ── Decision accountability parsing (ADR-0052 M2) ────────────────────
-        # When the feature is enabled, extract any structured plan/counter-plan
-        # from the agent response, log it, and append an uncertainty note when
-        # the adjusted confidence falls below the configured threshold.
-        if _da_enabled:
-            from src.orchestration.reflection_delegate import (
-                UNCERTAINTY_NOTE_PREFIX,
-                extract_decision_justification,
-            )
-
-            try:
-                _raw_content = getattr(response, "content", "") or ""
-                # Multimodal providers (e.g. Anthropic) may return list-of-parts.
-                # Flatten to str before the delimiter parser runs.
-                if isinstance(_raw_content, list):
-                    _da_content = " ".join(
-                        str(c.get("text", c) if isinstance(c, dict) else c) for c in _raw_content
-                    )
-                else:
-                    _da_content = str(_raw_content)
-
-                _da_result = extract_decision_justification(_da_content)
-                if _da_result is not None:
-                    _has_tool_calls = bool(getattr(response, "tool_calls", None))
-                    _graph_log.info(
-                        "decision_accountability: confidence=%.1f adjustment=%.1f "
-                        "flaws=%d should_proceed=%s%s",
-                        _da_result["confidence"],
-                        _da_result["confidence_adjustment"],
-                        len(_da_result["flaws"]),
-                        _da_result["should_proceed"],
-                        " (note suppressed: tool-calls present)" if _has_tool_calls else "",
-                    )
-                    if (
-                        not _da_result["should_proceed"]
-                        and _da_report_uncertainty
-                        and not _has_tool_calls
-                    ):
-                        _flaw_suffix = (
-                            f" with {len(_da_result['flaws'])} critical flaw(s): "
-                            + "; ".join(_da_result["flaws"][:2])
-                            if _da_result["flaws"]
-                            else ""
-                        )
-                        _adj_conf = _da_result["confidence"] + _da_result["confidence_adjustment"]
-                        _uncertainty_note = (
-                            f"\n\n{UNCERTAINTY_NOTE_PREFIX} confidence "
-                            f"{_da_result['confidence']:.1f}/10{_flaw_suffix}. "
-                            f"Adjusted confidence {_adj_conf:.1f}/10 is below "
-                            f"threshold {_da_min_confidence:.1f}. Proceeding with caution."
-                        )
-                        response = AIMessage(
-                            content=_da_content + _uncertainty_note,
-                            id=getattr(response, "id", None),
-                        )
-            except Exception as _da_exc:  # noqa: BLE001 — DA is non-critical; never crash a turn
-                _graph_log.warning("decision_accountability parsing failed: %s", _da_exc)
-
-        return {"messages": [*repair_removals, response]}
+    )
 
     handle_phantom = build_handle_phantom_node(
         phantom_count=phantom_count,
@@ -3414,12 +2929,15 @@ def build_agent_graph(
             content = getattr(last, "content", "")
             has_content = isinstance(content, str) and bool(content.strip())
             tool_calls = getattr(last, "tool_calls", None)
+            meta = getattr(last, "response_metadata", None)
 
             if not has_content and not tool_calls:
-                meta = getattr(last, "response_metadata", None)
                 if meta and isinstance(meta, dict):
                     if meta.get("finish_reason") == "tool_calls":
                         return "handle_phantom"
+                return END
+
+            if meta and isinstance(meta, dict) and meta.get("budget_guard"):
                 return END
 
             if tool_calls:
