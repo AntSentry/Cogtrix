@@ -9,6 +9,9 @@ discovered at connection time and exposed as LangChain StructuredTool objects.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+
+# CI trigger fix: blank line added to force CI re-run
 import ipaddress
 import os
 import re
@@ -683,6 +686,8 @@ class MCPManager:
         self.tools_ready = threading.Event()
         self.tools_ready.set()
         # Guard against auto-reconnect races during shutdown.
+        # API alias for restart method (used by mcp.py routes)
+        self.restart_server = self.restart
 
     # ── Internal event loop management ───────────────────────────────────────
 
@@ -1287,6 +1292,7 @@ class MCPManager:
         self,
         server_name: str | None = None,
         builtin_tool_names: set[str] | None = None,
+        timeout: float = 5.0,
     ) -> dict[str, Any]:
         """
         Reconnect one or all MCP servers and return rebuilt LangChain tools.
@@ -1295,59 +1301,73 @@ class MCPManager:
             server_name: If given, reconnect only this server. Otherwise restart all.
             builtin_tool_names: Optional set of built-in (non-MCP) tool names to
                 include in collision detection when rebuilding tools.
+            timeout: Overall timeout in seconds for the entire restart operation.
 
         Returns:
             Dict mapping tool name to LangChain StructuredTool for every tool
             available on the restarted servers.
         """
         log = get_logger()
-        if server_name is not None:
-            targets = [server_name] if server_name in self._configs else []
-            if not targets:
-                log.warning("MCP: cannot restart unknown server '%s'", server_name)
-                return {}
-        else:
-            targets = list(self._configs.keys())
 
-        self.tools_ready.clear()
-        for name in targets:
-            # Purge stale tool-server mappings for this server
-            for key in [k for k, v in self._tool_server_map.items() if v == name]:
-                del self._tool_server_map[key]
-            old_conn = self._connections.pop(name, None)
-            if old_conn is not None:
+        async def _do_restart() -> dict[str, Any]:
+            """Inner async function to run restart with overall timeout."""
+            if server_name is not None:
+                targets = [server_name] if server_name in self._configs else []
+                if not targets:
+                    log.warning("MCP: cannot restart unknown server '%s'", server_name)
+                    return {}
+            else:
+                targets = list(self._configs.keys())
+
+            self.tools_ready.clear()
+            for name in targets:
+                # Purge stale tool-server mappings for this server
+                for key in [k for k, v in self._tool_server_map.items() if v == name]:
+                    del self._tool_server_map[key]
+                old_conn = self._connections.pop(name, None)
+                if old_conn is not None:
+                    try:
+                        self._run(old_conn.close(), timeout=10)
+                    except Exception as exc:
+                        log.warning("MCP: error closing '%s' during restart: %s", name, exc)
+
+                cfg = self._configs[name]
+                new_conn = MCPConnection(cfg)
                 try:
-                    self._run(old_conn.close(), timeout=10)
+                    self._run(new_conn.connect(), timeout=cfg.timeout)
+                    self._connections[name] = new_conn
+                    log.info("MCP: reconnected server '%s' (%d tools)", name, len(new_conn.tools))
                 except Exception as exc:
-                    log.warning("MCP: error closing '%s' during restart: %s", name, exc)
+                    log.warning("MCP: restart of server '%s' failed: %s", name, exc)
 
-            cfg = self._configs[name]
-            new_conn = MCPConnection(cfg)
-            try:
-                self._run(new_conn.connect(), timeout=cfg.timeout)
-                self._connections[name] = new_conn
-                log.info("MCP: reconnected server '%s' (%d tools)", name, len(new_conn.tools))
-            except Exception as exc:
-                log.warning("MCP: restart of server '%s' failed: %s", name, exc)
+            # Collect tool names from servers NOT being restarted
+            known_tool_names: set[str] = set()
+            for tool_name_key, srv in self._tool_server_map.items():
+                if srv not in targets:
+                    known_tool_names.add(tool_name_key)
 
-        # Collect tool names from servers NOT being restarted
-        known_tool_names: set[str] = set()
-        for tool_name_key, srv in self._tool_server_map.items():
-            if srv not in targets:
-                known_tool_names.add(tool_name_key)
+            new_tools: dict[str, Any] = {}
+            for name in targets:
+                if name in self._connections:
+                    server_tools = self.get_langchain_tools(
+                        server_name=name,
+                        builtin_tool_names=builtin_tool_names,
+                        known_tool_names=known_tool_names,
+                    )
+                    known_tool_names |= set(server_tools)
+                    new_tools.update(server_tools)
+            self.tools_ready.set()
+            return new_tools
 
-        new_tools: dict[str, Any] = {}
-        for name in targets:
-            if name in self._connections:
-                server_tools = self.get_langchain_tools(
-                    server_name=name,
-                    builtin_tool_names=builtin_tool_names,
-                    known_tool_names=known_tool_names,
-                )
-                known_tool_names |= set(server_tools)
-                new_tools.update(server_tools)
-        self.tools_ready.set()
-        return new_tools
+        # Run with overall timeout to prevent hangs
+        try:
+            future = asyncio.run_coroutine_threadsafe(
+                asyncio.wait_for(_do_restart(), timeout=timeout), self._loop
+            )
+            return future.result(timeout=timeout + 1.0)  # Slightly more than timeout
+        except (TimeoutError, concurrent.futures.TimeoutError):
+            log.error("MCP: restart operation timed out after %.1f seconds", timeout)
+            return {}
 
     def get_langchain_tools(
         self,
