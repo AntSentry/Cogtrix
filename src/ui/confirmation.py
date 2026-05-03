@@ -21,6 +21,43 @@ except ImportError:
     Text = None  # type: ignore[misc, assignment]
 
 
+# Module-level state (set by configure())
+_console: _Console | None = None
+_text: Any = None
+_panel: Any = None
+
+
+def configure() -> None:
+    """Configure the Rich UI components.
+
+    Called once at startup to initialize Rich console and components.
+    This ensures consistent module-level state and follows the pattern
+    used by other tools modules (slack_tools, rag, delegate, etc.).
+    """
+    global _console, _text, _panel
+    if _Console is not None:
+        _console = _Console()
+    if Text is not None:
+        _text = Text
+    if Panel is not None:
+        _panel = Panel
+
+
+def get_console() -> _Console | None:
+    """Return the configured console instance."""
+    return _console
+
+
+def get_text() -> Any:
+    """Return the configured Text class."""
+    return _text
+
+
+def get_panel() -> Any:
+    """Return the configured Panel class."""
+    return _panel
+
+
 if Console is not None:
 
     class _Console(Console):  # type: ignore[misc, valid-type]
@@ -29,10 +66,19 @@ if Console is not None:
         def print(self, *objects: Any, crop: bool = False, **kwargs: Any) -> None:
             super().print(*objects, crop=crop, **kwargs)
 
-    console: _Console | None = _Console()
+    _console = _Console()
+    _text = Text
+    _panel = Panel
 else:
     _Console = None  # type: ignore[assignment, misc]
-    console = None
+    _console = None
+    _text = None
+    _panel = None
+
+# Backward compatibility aliases
+console: _Console | None = _console
+Text: Any = _text
+Panel: Any = _panel
 
 
 class _TokenAccumulator(_BaseCallback):  # type: ignore[misc]
@@ -128,7 +174,7 @@ class _RichConfirmationUI:
         ):
             tool_input = tool_input["args"]
 
-        if console is not None and Text is not None and Panel is not None:
+        if _console is not None and _text is not None and _panel is not None:
             visible: list[tuple[str, object]] = []
             if isinstance(tool_input, dict) and tool_input:
                 sorted_keys = sorted(
@@ -153,7 +199,7 @@ class _RichConfirmationUI:
             else:
                 params_text = "  [dim](no parameters)[/dim]"
 
-            panel_title = Text()
+            panel_title = _text()
             panel_title.append(tool_name, style="bold cyan")
             action_msg = "[bold white]Agent wants to execute:[/bold white]"
             hint_msg = (
@@ -165,10 +211,10 @@ class _RichConfirmationUI:
                 "[bright_red underline]C[/bright_red underline][white]ancel[/white]"
             )
             full_body = action_msg + "\n\n" + params_text + "\n\n" + hint_msg
-            console.print()
-            console.print(
-                Panel(
-                    Text.from_markup(full_body),
+            _console.print()
+            _console.print(
+                _panel(
+                    _text.from_markup(full_body),
                     title=panel_title,
                     border_style="cyan",
                     padding=(1, 2),
@@ -202,15 +248,15 @@ class _RichConfirmationUI:
         return input("> ")
 
     def show_message(self, message: str, style: str) -> None:
-        if console is not None:
-            console.print(f"[{style}]{message}[/{style}]")
+        if _console is not None:
+            _console.print(f"[{style}]{message}[/{style}]")
         else:
             print(message)
 
     def show_diff_preview(self, path: str, diff_lines: list[str]) -> None:
         if not diff_lines:
             return
-        if console is not None and Panel is not None:
+        if _console is not None and _panel is not None:
             from rich.syntax import Syntax
 
             diff_text = "\n".join(diff_lines)
@@ -221,8 +267,8 @@ class _RichConfirmationUI:
                 line_numbers=False,
                 word_wrap=False,
             )
-            console.print(
-                Panel(
+            _console.print(
+                _panel(
                     syntax,
                     title=f"[bold]Proposed changes to[/bold] [cyan]{path}[/cyan]",
                     border_style="cyan",
