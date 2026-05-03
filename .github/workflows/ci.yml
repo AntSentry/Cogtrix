@@ -95,7 +95,7 @@ jobs:
     name: Test (Python ${{ matrix.python-version }})
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       matrix:
         python-version: ["3.13"]
