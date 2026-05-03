@@ -1114,6 +1114,7 @@ _ToolArgSchemaCacheKey = tuple[str, tuple[str, ...]]
 _tool_arg_schema_cache: dict[
     _ToolArgSchemaCacheKey, tuple[dict[str, Any], dict[str, str], dict[str, str]]
 ] = {}
+_tool_arg_cache_lock = threading.Lock()
 
 _FUZZY_ARG_BLOCKLIST: frozenset[str] = frozenset(
     {
@@ -1171,27 +1172,27 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
     tool_name = str(getattr(tool, "name", "") or "<unknown_tool>")
     cache_key: _ToolArgSchemaCacheKey = (tool_name, tuple(sorted(expected.keys())))
 
-    _cached = _tool_arg_schema_cache.get(cache_key)
-    if _cached is not None:
-        expected, alias_map, _well_known_remaps_cached = _cached
-    else:
+    with _tool_arg_cache_lock:
+        _cached = _tool_arg_schema_cache.get(cache_key)
+        if _cached is not None:
+            expected, alias_map, _well_known_remaps_cached = _cached
+        else:
+            # --- Alias resolution -------------------------------------------------
+            # Pydantic aliases (Field(alias=...)) are not visible as field names.
+            # Map known aliases to their canonical field name so LLMs that send the
+            # alias (e.g. "cmd" instead of "command") get corrected before fuzzy match.
+            alias_map: dict[str, str] = {}
+            for fname, finfo in expected.items():
+                _alias = getattr(finfo, "alias", None)
+                if _alias and _alias != fname:
+                    alias_map[_alias] = fname
+                # Also check validation_alias (Pydantic v2)
+                _valias = getattr(finfo, "validation_alias", None)
+                if isinstance(_valias, str) and _valias != fname:
+                    alias_map[_valias] = fname
 
-        # --- Alias resolution -------------------------------------------------
-        # Pydantic aliases (Field(alias=...)) are not visible as field names.
-        # Map known aliases to their canonical field name so LLMs that send the
-        # alias (e.g. "cmd" instead of "command") get corrected before fuzzy match.
-        alias_map: dict[str, str] = {}
-        for fname, finfo in expected.items():
-            _alias = getattr(finfo, "alias", None)
-            if _alias and _alias != fname:
-                alias_map[_alias] = fname
-            # Also check validation_alias (Pydantic v2)
-            _valias = getattr(finfo, "validation_alias", None)
-            if isinstance(_valias, str) and _valias != fname:
-                alias_map[_valias] = fname
-
-        _well_known_remaps_cached: dict[str, str] = {}
-        _tool_arg_schema_cache[cache_key] = (expected, alias_map, _well_known_remaps_cached)
+            _well_known_remaps_cached: dict[str, str] = {}
+            _tool_arg_schema_cache[cache_key] = (expected, alias_map, _well_known_remaps_cached)
 
     expected_names = set(expected.keys())
     provided_names = set(args.keys())
