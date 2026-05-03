@@ -2,6 +2,7 @@
 
 import concurrent.futures
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -20,6 +21,46 @@ from src.tools.configure import (
     create_request_tools_tool,
 )
 from src.tools.resolver import resolve_tool_name as _resolve_tool_name
+
+
+@dataclass(slots=True)
+class ProcessToolsContext:
+    _invoke_one: Callable[[dict, Any], Any]
+    _tool_lookup: dict[str, Any]
+    _active_names: set[str]
+    _available_tools_ref: list[dict]
+    session_state: SessionState
+    parallel_tool_execution: bool
+    _identical_error_signature: Callable[[dict], str | None]
+    _tool_error_class: Callable[[str], str | None]
+    _tool_error_guidance: Callable[[str, str], str]
+    _last_identical_error_signature: list
+    _consecutive_identical_error_count: list[int]
+    _force_thinking_break: list[bool]
+    _graph_log: Any
+    protected: set[str]
+    tool_catalog: dict[str, str]
+    registry: Any
+    approvals: set[str]
+    confirmation_ui: Any
+    git_native: bool
+    on_tool_expansion: Any
+    output_cap: int
+    expansion_count: list[int]
+    auto_expansion_count: list[int]
+    request_tools_noop_count: list[int]
+    _MAX_REQUEST_TOOLS_NOOPS: int
+    active_tools_list: list[Any]
+    _tool_version: list[int]
+    _calls_since_last_checkpoint: list[int]
+    _same_file_writes: dict[str, int]
+    _REWRITE_SEARCH_THRESHOLD: int
+    _consecutive_errors: list[int]
+    _STUCK_THRESHOLD: int
+    _stuck_detection_headline: Callable[[str], str]
+    _get_tool_executor: Callable[[], concurrent.futures.ThreadPoolExecutor]
+    _detect_tool_request: Callable[[list, int], Any]
+    _safe_tool_name: Callable[[str], str]
 
 
 def build_process_tools_node(
