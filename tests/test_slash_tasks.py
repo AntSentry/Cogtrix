@@ -33,7 +33,7 @@ def _reset_goal_cache():
 
 def _make_registry(config=None):
     """Return a SlashCommandRegistry built by _build_slash_commands, with optional config."""
-    from cogtrix import _build_slash_commands
+    from src.cli.commands import _build_slash_commands
 
     reg = _build_slash_commands()
     reg.config = config
@@ -60,7 +60,7 @@ def _captured(capsys) -> str:
 
 class TestModeText:
     def test_reasoning_window_docs_match_code(self):
-        source = Path(__file__).resolve().parents[1] / "cogtrix.py"
+        source = Path(__file__).resolve().parents[1] / "src" / "cli" / "commands.py"
         text = source.read_text(encoding="utf-8")
         assert '"reasoning": 30' in text
         assert "(30 msgs)" in text

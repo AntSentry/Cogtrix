@@ -1734,7 +1734,7 @@ class TestCompactOutputVisibility:
         reg.last_input_tokens = 11_520  # 9%
 
         # apply_message_compression returns messages unchanged → nothing compressed
-        with patch("cogtrix.apply_message_compression", return_value=mm._messages):
+        with patch("src.cli.commands.apply_message_compression", return_value=mm._messages):
             reg.dispatch("/compact")
 
         out = capsys.readouterr().out
@@ -1763,7 +1763,7 @@ class TestCompactOutputVisibility:
         reg.max_context_tokens = 128_000
         reg.last_input_tokens = 50_000
 
-        with patch("cogtrix.apply_message_compression", return_value=[compressed]):
+        with patch("src.cli.commands.apply_message_compression", return_value=[compressed]):
             reg.dispatch("/compact")
 
         out = capsys.readouterr().out
