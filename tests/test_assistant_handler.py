@@ -298,6 +298,43 @@ class TestOutboundPrValidation:
         assert response == sent_text
         assert message_id == "m-2"
 
+    def test_pr_ref_without_space_detected(self):
+        """PR references without space (PR#123) are detected by the regex."""
+        channel = MagicMock()
+        channel.name = "slack"
+        channel.send.return_value = SendResult(ok=True, message_id="m-3")
+        handler, _ = self._handler("Project status: PR#123 is referenced without space.")
+
+        def _fake_run(cmd, capture_output, text, check):
+            result = MagicMock()
+            pr_number = int(cmd[2].split("/")[-1])
+            if pr_number == 123:
+                result.returncode = 0
+                result.stdout = "123\n"
+                result.stderr = ""
+            else:
+                result.returncode = 1
+                result.stdout = ""
+                result.stderr = "Not Found"
+            return result
+
+        with (
+            patch("src.assistant.handler.shutil.which", return_value="/usr/bin/gh"),
+            patch("src.assistant.handler.subprocess.run", side_effect=_fake_run),
+        ):
+            response, message_id = handler.handle_outbound(
+                contact_name="Amy",
+                instructions="Send status",
+                channel=channel,
+                chat_id="42",
+            )
+
+        sent_text = channel.send.call_args[0][1]
+        assert "PR#123" in sent_text
+        assert "[not found]" not in sent_text
+        assert response == sent_text
+        assert message_id == "m-3"
+
 
 # ---------------------------------------------------------------------------
 # TestRunConfigWiring

@@ -50,7 +50,7 @@ from src.orchestration.session_state import SessionState
 log = logging.getLogger("cogtrix")
 
 _UNSET: object = object()
-_PR_REF_RE = re.compile(r"\bPR\s+#(\d+)\b", re.IGNORECASE)
+_PR_REF_RE = re.compile(r"\bPR\s*#(\d+)\b", re.IGNORECASE)
 
 
 def _load_prompt_value(value: str, allowed_roots: list[Path] | None = None) -> str:
