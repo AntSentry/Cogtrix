@@ -134,6 +134,12 @@ class TestReadiness:
         names = [c["name"] for c in components]
         assert "tool_registry" in names
 
+    def test_readiness_redis_component_present(self, client):
+        r = client.get("/api/v1/health/ready")
+        components = r.json()["data"]["components"]
+        names = [c["name"] for c in components]
+        assert "redis" in names
+
     def test_readiness_components_have_required_fields(self, client):
         r = client.get("/api/v1/health/ready")
         for comp in r.json()["data"]["components"]:

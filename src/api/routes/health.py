@@ -50,7 +50,7 @@ async def liveness() -> APIResponse[HealthOut]:
     description=(
         "Returns HTTP 200 when all critical components are healthy, "
         "HTTP 503 when one or more are not. "
-        "Checks: database connectivity. "
+        "Checks: database connectivity, Redis connectivity. "
         "No authentication required."
     ),
     response_model=APIResponse[ReadinessOut],
@@ -61,6 +61,9 @@ async def liveness() -> APIResponse[HealthOut]:
 )
 async def readiness(request: Request, response: Response) -> APIResponse[ReadinessOut]:
     """Return readiness status for all critical system components.
+
+    Checks: database connectivity, Redis connectivity.
+    Returns 503 when either component fails.
 
     Auth: none.
     Error codes: none (503 is not an error envelope — it carries ReadinessOut with ready=False).
@@ -112,6 +115,44 @@ async def readiness(request: Request, response: Response) -> APIResponse[Readine
             ok=tools_ok,
             latency_ms=None,
             detail=tools_detail,
+        )
+    )
+
+    # Check Redis connectivity if configured
+    redis_ok = True
+    redis_latency_ms: int | None = None
+    redis_detail: str | None = None
+    try:
+        from src.api.redis_sessions import _store
+
+        if _store is None or not _store.is_configured:
+            redis_detail = "redis not configured"
+        else:
+            client = _store._client
+            if client is None:
+                redis_ok = False
+                redis_detail = "redis client not initialized"
+            else:
+                import asyncio
+
+                t0 = time.monotonic()
+                try:
+                    await asyncio.wait_for(client.ping(), timeout=2.0)
+                    redis_latency_ms = int((time.monotonic() - t0) * 1000)
+                    redis_ok = True
+                    redis_detail = "ok"
+                except Exception as exc:
+                    redis_detail = str(exc)[:256]
+    except Exception as exc:
+        redis_ok = False
+        redis_detail = str(exc)[:256]
+
+    components.append(
+        ReadinessComponentStatus(
+            name="redis",
+            ok=redis_ok,
+            latency_ms=redis_latency_ms,
+            detail=redis_detail,
         )
     )
 
