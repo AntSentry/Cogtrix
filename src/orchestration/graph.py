@@ -23,7 +23,6 @@ from opentelemetry.trace import Status, StatusCode
 
 from src.agent.core import CogtrixState
 from src.agent.safety import UserCancelledRun
-from src.agent.safety import create_safe_tool_wrapper as _safe_wrap
 from src.api.telemetry import start_span
 from src.logging_config import get_logger
 from src.orchestration.compression import (
@@ -46,13 +45,9 @@ from src.orchestration.session_state import SessionState
 from src.registry import LazyToolProxy as _LazyToolProxy
 from src.tools.configure import (
     TOOL_OUTPUT_CAP_MIN_CHARS,
-    apply_output_cap,
     build_tool_catalog,
     compute_tool_output_cap,
-    configure_delegate_tools,
-    create_request_tools_tool,
 )
-from src.tools.resolver import resolve_tool_name as _resolve_tool_name
 
 DEFAULT_RECURSION_LIMIT = 90
 EMPTY_RESPONSE_MSG = "**Error:** The model returned an empty response. Please try again."
@@ -481,8 +476,7 @@ _TOOL_VERB_RE = re.compile(
     r"|delet\w{0,8}|remov\w{0,8}|replac\w{0,8}|insert\w{0,8}|rename\w{0,8}"
     r"|modif\w{0,8}|patch\w{0,8}|refactor\w{0,8}"
     # Read / fetch
-    r"|fetch\w{0,8}|retriev\w{0,8}|download\w{0,8}"
-    r"|search\w{0,8}|crawl\w{0,8}|scrape\w{0,8}"
+    r"|fetch\w{0,8}|retriev\w{0,8}|download\w{0,8}" r"|search\w{0,8}|crawl\w{0,8}|scrape\w{0,8}"
     # Build / execution
     r"|build\w{0,8}|compil\w{0,8}|execut\w{0,8}|launch\w{0,8}"
     r"|install\w{0,8}|deploy\w{0,8}|configur\w{0,8}|initializ\w{0,8}"
@@ -497,8 +491,7 @@ _TOOL_VERB_RE = re.compile(
     r"|comput\w{0,8}|calculat\w{0,8}|process\w{0,8}|pars\w{0,8}"
     r"|export\w{0,8}|migrat\w{0,8}|convert\w{0,8}"
     # Infra
-    r"|register\w{0,8}|connect\w{0,8}|verif\w{0,8}|inspect\w{0,8}|examin\w{0,8}"
-    r"|clone\w{0,8}"
+    r"|register\w{0,8}|connect\w{0,8}|verif\w{0,8}|inspect\w{0,8}|examin\w{0,8}" r"|clone\w{0,8}"
     # Short stems — explicit inflections only
     r"|writ(?:e|es|ing|ten)\b"
     r"|read(?:s|ing)?\b"
@@ -524,12 +517,7 @@ _TOOL_VERB_RE = re.compile(
     r"|output(?:s|ting|ted)?\b"
     r"|check(?:s|ing|ed)?\b"
     # Multi-word constructions
-    r"|set\s+up\b"
-    r"|spin\s+up\b"
-    r"|look\s+up\b"
-    r"|wire\s+up\b"
-    r"|stand\s+up\b"
-    r")\b",
+    r"|set\s+up\b" r"|spin\s+up\b" r"|look\s+up\b" r"|wire\s+up\b" r"|stand\s+up\b" r")\b",
     re.IGNORECASE,
 )
 
@@ -1406,7 +1394,6 @@ def build_agent_graph(
     """
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
     from langchain_core.messages.modifier import RemoveMessage
-    from langchain_core.runnables import RunnableConfig
     from langgraph.graph import END, StateGraph
 
     _model_timeout = 180  # default LLM request timeout (seconds)
