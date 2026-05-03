@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import src.cli.commands as commands
+import src.ui.confirmation as confirmation
 from src._version import __copyright__, __version__  # noqa: F401
 from src.agent.core import (
     build_system_prompt,
@@ -509,6 +510,7 @@ def _context_advisory(
 
 _session = SessionState()
 commands.configure(console, _session)
+confirmation.configure(console)
 _session_tokens = _TokenAccumulator()
 _active_milestones: list = []
 

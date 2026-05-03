@@ -27,16 +27,15 @@ _text: Any = None
 _panel: Any = None
 
 
-def configure() -> None:
-    """Configure the Rich UI components.
+def configure(console: Any) -> None:
+    """Configure the module with runtime dependencies.
 
-    Called once at startup to initialize Rich console and components.
+    Called once at startup to inject the console instance.
     This ensures consistent module-level state and follows the pattern
-    used by other tools modules (slack_tools, rag, delegate, etc.).
+    used by other tools modules (commands, slack_tools, rag, delegate, etc.).
     """
     global _console, _text, _panel
-    if _Console is not None:
-        _console = _Console()
+    _console = console
     if Text is not None:
         _text = Text
     if Panel is not None:
@@ -66,12 +65,10 @@ if Console is not None:
         def print(self, *objects: Any, crop: bool = False, **kwargs: Any) -> None:
             super().print(*objects, crop=crop, **kwargs)
 
-    _console = _Console()
     _text = Text
     _panel = Panel
 else:
     _Console = None  # type: ignore[assignment, misc]
-    _console = None
     _text = None
     _panel = None
 
