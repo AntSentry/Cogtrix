@@ -111,11 +111,53 @@ class CogtrixFormatter(logging.Formatter):
             record.request_id = _request_id.get() or "-"
         if not hasattr(record, "session_id"):
             record.session_id = _session_id.get() or "-"
+        # Add trace_id and span_id if available from OpenTelemetry
+        trace_id, span_id = self._get_otel_context()
+        if trace_id:
+            record.trace_id = trace_id
+        if span_id:
+            record.span_id = span_id
         return super().format(record)
+
+    def _get_otel_context(self) -> tuple[str | None, str | None]:
+        """Get trace_id and span_id from OpenTelemetry context."""
+        try:
+            from opentelemetry import trace
+
+            span = trace.get_current_span()
+            if span.is_recording():
+                span_context = span.get_span_context()
+                return (
+                    format(span_context.trace_id, "032x"),
+                    format(span_context.span_id, "016x"),
+                )
+        except Exception:  # pragma: no cover - defensive fallback
+            pass
+        return None, None
 
 
 class JSONCogtrixFormatter(logging.Formatter):
     """Structured JSON formatter for machine-readable logs."""
+
+    def __init__(self, debug: bool = False):
+        self.debug = debug
+        super().__init__()
+
+    def _get_otel_context(self) -> tuple[str | None, str | None]:
+        """Get trace_id and span_id from OpenTelemetry context."""
+        try:
+            from opentelemetry import trace
+
+            span = trace.get_current_span()
+            if span.is_recording():
+                span_context = span.get_span_context()
+                return (
+                    format(span_context.trace_id, "032x"),
+                    format(span_context.span_id, "016x"),
+                )
+        except Exception:  # pragma: no cover - defensive fallback
+            pass
+        return None, None
 
     def format(self, record: logging.LogRecord) -> str:
         try:
@@ -125,6 +167,8 @@ class JSONCogtrixFormatter(logging.Formatter):
 
         session_id = getattr(record, "session_id", None) or _session_id.get() or "-"
         request_id = getattr(record, "request_id", None) or _request_id.get() or "-"
+        trace_id, span_id = self._get_otel_context()
+
         payload: dict[str, object] = {
             "timestamp": datetime.fromtimestamp(record.created, tz=UTC)
             .isoformat()
@@ -135,6 +179,10 @@ class JSONCogtrixFormatter(logging.Formatter):
             "session_id": session_id,
             "request_id": request_id,
         }
+        if trace_id:
+            payload["trace_id"] = trace_id
+        if span_id:
+            payload["span_id"] = span_id
 
         if record.exc_info:
             try:
