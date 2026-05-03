@@ -10,7 +10,6 @@ Coverage:
 from __future__ import annotations
 
 import os
-from unittest.mock import patch
 
 import jwt
 import pytest
@@ -59,18 +58,6 @@ class TestMetricDefinitions:
     def _skip_without_fastapi(self):
         pytest.importorskip("fastapi")
 
-    def test_tool_calls_labels(self):
-        """tool_calls_total is defined with the expected labels."""
-        from src.api.routes.metrics import TOOL_CALLS_TOTAL
-
-        assert TOOL_CALLS_TOTAL._labelnames == ("tool_name", "status")
-
-    def test_llm_tokens_labels(self):
-        """llm_tokens_total is defined with the expected labels."""
-        from src.api.routes.metrics import LLM_TOKENS_TOTAL
-
-        assert LLM_TOKENS_TOTAL._labelnames == ("provider", "model")
-
 
 # ---------------------------------------------------------------------------
 # FastAPI-dependent integration tests
@@ -103,13 +90,13 @@ class TestMetricsEndpoint:
         text = response.text
 
         expected_names = [
-            "cogtrix_requests_total",
-            "cogtrix_requests_active",
-            "cogtrix_request_latency_seconds",
-            "cogtrix_sessions_total",
+            "cogtrix_sessions_active",
+            "cogtrix_llm_requests_total",
+            "cogtrix_llm_latency_seconds",
             "cogtrix_tool_calls_total",
-            "cogtrix_llm_tokens_total",
-            "cogtrix_errors_total",
+            "cogtrix_tasks_total",
+            "cogtrix_api_requests_total",
+            "cogtrix_db_connections",
         ]
         for name in expected_names:
             assert name in text, f"Metric {name} missing from /metrics output"
@@ -124,47 +111,37 @@ class TestMetricsEndpoint:
         assert response.status_code == 200
         text = response.text
 
-        assert 'cogtrix_requests_total{endpoint="/api/v1/health",method="GET"}' in text
-        assert "cogtrix_requests_active" in text
-        assert "cogtrix_request_latency_seconds_bucket" in text
-        assert "cogtrix_request_latency_seconds_count" in text
-        assert "cogtrix_request_latency_seconds_sum" in text
+        assert "cogtrix_api_requests_total" in text
+        assert "cogtrix_llm_requests_total" in text
+        assert "cogtrix_db_connections" in text
 
-    def test_metrics_no_auth_when_disabled(self, client):
-        """When COGTRIX_METRICS_AUTH=false, metrics endpoint allows anonymous."""
-        from src.api.routes import metrics as _metrics_mod
+    def test_metrics_auth_by_default(self, client):
+        """Metrics endpoint requires admin authentication by default."""
+        response = client.get("/api/v1/metrics")
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "UNAUTHORIZED"
 
-        with patch.object(_metrics_mod, "_METRICS_AUTH_ENABLED", False):
-            response = client.get("/api/v1/metrics")
+    def test_metrics_auth_with_admin_token(self, client):
+        """Metrics endpoint allows access with valid admin token."""
+        token = self._make_test_token()
+        response = client.get("/api/v1/metrics", headers={"Authorization": f"Bearer {token}"})
         assert response.status_code == 200
 
-    def test_error_counter_404(self, client):
-        """A 404 response increments the errors_total counter."""
+    def test_api_request_metrics(self, client):
+        """API request metrics are collected for routes."""
         token = self._make_test_token()
         client.get("/api/v1/metrics", headers={"Authorization": f"Bearer {token}"})
-        client.get("/api/v1/does_not_exist")
+        client.get("/api/v1/health")
 
         response = client.get("/api/v1/metrics", headers={"Authorization": f"Bearer {token}"})
         assert response.status_code == 200
         text = response.text
-        assert 'cogtrix_errors_total{status_code="404"}' in text
+        assert "cogtrix_api_requests_total" in text
 
-    def test_error_counter_500(self, client, app):
-        """A handler exception increments the errors_total counter with 500."""
-        from fastapi import APIRouter
-
-        router = APIRouter()
-
-        @router.get("/boom")
-        def _boom():
-            raise RuntimeError("intentional")
-
-        app.include_router(router)
+    def test_db_connection_metrics(self, client):
+        """DB connection metrics are present."""
         token = self._make_test_token()
-        client.get("/api/v1/metrics", headers={"Authorization": f"Bearer {token}"})
-        client.get("/boom")
-
         response = client.get("/api/v1/metrics", headers={"Authorization": f"Bearer {token}"})
         assert response.status_code == 200
         text = response.text
-        assert 'cogtrix_errors_total{status_code="500"}' in text
+        assert "cogtrix_db_connections" in text

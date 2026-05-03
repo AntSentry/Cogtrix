@@ -12,11 +12,15 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 
-@pytest.fixture()
+@pytest.fixture(scope="function")
 def app():
     """FastAPI app backed by a fresh in-memory SQLite database."""
     from src.api.app import create_app
     from src.api.db.engine import Base, get_db
+
+    # Get the current event loop to ensure we're using the same loop
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
 
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
@@ -30,7 +34,7 @@ def app():
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
 
-    asyncio.run(_create())
+    loop.run_until_complete(_create())
 
     jwt_secret = os.environ.get("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
     with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": jwt_secret}):
@@ -49,7 +53,8 @@ def app():
         _app.state.test_session_factory = factory
         yield _app
 
-    asyncio.run(engine.dispose())
+    loop.run_until_complete(engine.dispose())
+    loop.close()
 
 
 @pytest.fixture()

@@ -568,9 +568,6 @@ def create_app() -> FastAPI:
         expose_headers=["X-Request-ID"],
     )
 
-    # Prometheus request metrics — must wrap all HTTP requests
-    app.add_middleware(metrics.PrometheusMiddleware)
-
     @app.middleware("http")
     async def _request_context_middleware(request: Request, call_next: Any) -> Response:
         """Attach a request-scoped logging context to each HTTP request."""

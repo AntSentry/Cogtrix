@@ -28,7 +28,6 @@ from src.api.auth import TokenData, get_current_user
 from src.api.db.engine import get_db
 from src.api.db.models import ApiSessionRecord
 from src.api.db.repositories.sessions import SessionRepository
-from src.api.routes.metrics import SESSIONS_TOTAL
 from src.api.schemas.common import APIResponse, CursorPage
 from src.api.schemas.session import (
     SessionConfig,
@@ -233,7 +232,6 @@ async def create_session(
     )
     await db.commit()
     await db.refresh(record)
-    SESSIONS_TOTAL.inc()
 
     # Warm the session into the registry (best-effort — non-blocking)
     tool_registry = getattr(request.app.state, "tool_registry", None)
