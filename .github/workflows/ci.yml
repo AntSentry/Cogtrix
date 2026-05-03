@@ -19,9 +19,13 @@ jobs:
 
   # 1. Code quality – formatting, linting, types, code security
   quality:
-    name: Code quality
+    name: Code quality (Python ${{ matrix.python-version }})
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -31,8 +35,8 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python
-        run: uv python install 3.13
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
         id: install
@@ -86,7 +90,7 @@ jobs:
             fi
           done
 
-  # 2. Tests with coverage
+  # 2. Tests with coverage (Python 3.13 only for coverage consistency)
   test:
     name: Test (Python ${{ matrix.python-version }})
     if: github.event_name != 'push'
@@ -94,7 +98,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.13"]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -124,11 +128,15 @@ jobs:
           flags: unittests
           fail_ci_if_error: false
 
-  # 3. Dependency security (OSV-scanner + Safety)
+  # 3. Dependency security (OSV-scanner + Safety) - runs on all Python versions for consistent enforcement
   security:
-    name: Dependency security
+    name: Dependency security (Python ${{ matrix.python-version }})
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -147,8 +155,8 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python
-        run: uv python install 3.13
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
 
       - name: Safety scan (dependency vulnerabilities)
         id: safety
