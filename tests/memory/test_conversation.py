@@ -96,21 +96,27 @@ class TestConversationMemoryManager:
         assert context.context_messages_count == 4
         assert len(context.messages) == 4
 
-    def test_working_memory_window(self):
-        """Test that working memory window limits context."""
+    def test_cold_cache_preserves_all_messages(self):
+        """Test that cold-cache path returns ALL messages (no truncation).
+
+        After the sliding-window amnesia fix (#657), the cold-cache first-turn
+        path no longer truncates to working_memory_size. Instead, all messages
+        are returned and background summarization compresses them into tier cache.
+        """
         config = {"working_memory_size": 4}  # Only keep 4 messages
         manager = ConversationMemoryManager(MockStore(), "test", config)
         manager.load()
 
-        # Add 10 messages (5 turns)
+        # Add 10 messages (5 turns) - exceeds window size
         for i in range(5):
             manager.update(f"Question {i}", f"Answer {i}")
 
+        # Cold-cache path: all messages returned, no truncation
         context = manager.prepare_context("next")
 
         assert context.total_messages_stored == 10
-        assert context.context_messages_count == 4  # Window size
-        assert len(context.messages) == 4
+        assert context.context_messages_count == 10  # NOT truncated
+        assert len(context.messages) == 10
 
     def test_save_and_load(self):
         """Test persistence via save and load."""
@@ -487,3 +493,64 @@ class TestTimestamps:
         """DEFAULT_CONFIG includes summary_max_uncovered_tokens."""
         manager = ConversationMemoryManager(MockStore(), "test")
         assert manager._mode_config["summary_max_uncovered_tokens"] == 16_000
+
+    def test_cold_cache_first_turn_preserves_all_messages(self):
+        """Regression test for sliding-window amnesia (#657).
+
+        The cold-cache first-turn path was truncating messages to working_memory_size
+        BEFORE summarization completed, causing message loss. After the fix, all messages
+        should be returned on cold-cache paths (background summarization will compress
+        them into tier cache on subsequent turns).
+        """
+        # Use a small working memory size (3 messages) to trigger the cold-cache path
+        config = {"working_memory_size": 3}
+        manager = ConversationMemoryManager(MockStore(), "test", config)
+        manager.load()
+
+        # Add 5 turns (10 messages total) - this exceeds the window size
+        for i in range(5):
+            manager.update(f"Question {i}", f"Answer {i}")
+
+        # First prepare_context call (cold cache) should return ALL messages,
+        # not truncate to working_memory_size
+        context = manager.prepare_context("next")
+
+        # All messages should be present (no truncation on cold-cache path)
+        assert context.total_messages_stored == 10
+        assert context.context_messages_count == 10  # NOT truncated to 3
+        assert len(context.messages) == 10
+
+        # Verify the oldest messages are present (not dropped)
+        first_msg = context.messages[0]
+        first_content = first_msg.content if hasattr(first_msg, "content") else first_msg["content"]
+        assert "Question 0" in first_content
+
+        # Verify the newest messages are present
+        last_msg = context.messages[-1]
+        last_content = last_msg.content if hasattr(last_msg, "content") else last_msg["content"]
+        assert "Answer 4" in last_content
+
+    def test_cold_cache_preserves_all_messages_with_larger_window(self):
+        """Verify the fix works with different window sizes."""
+        # Test with working_memory_size=5 and 15 messages (3 turns)
+        config = {"working_memory_size": 5}
+        manager = ConversationMemoryManager(MockStore(), "test", config)
+        manager.load()
+
+        for i in range(3):
+            manager.update(f"Q{i}", f"A{i}")
+
+        context = manager.prepare_context("next")
+
+        # All 6 messages (3 turns) should be present
+        assert context.total_messages_stored == 6
+        assert context.context_messages_count == 6
+        assert len(context.messages) == 6
+
+        # Verify oldest message is present (was dropped in the bug)
+        first_content = (
+            context.messages[0].content
+            if hasattr(context.messages[0], "content")
+            else context.messages[0]["content"]
+        )
+        assert "Q0" in first_content

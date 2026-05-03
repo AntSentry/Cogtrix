@@ -188,8 +188,13 @@ class ConversationMemoryManager(BaseMemoryManager):
             )
 
         # ── Sliding window fallback (cold cache) ─────────────────────────
-        window_size = self._mode_config["working_memory_size"]
-        context_messages = self._messages[-window_size:] if self._messages else []
+        # Return all messages to the LLM on cold-cache paths. The 25-message
+        # cap was applied BEFORE summarization, causing messages outside the
+        # window to be lost (never seen by the LLM) before they could be
+        # compressed into the summary. Now we let the LLM see all messages;
+        # background summarization will compress older messages into the tier
+        # cache, and subsequent turns will use the compressed tiers instead.
+        context_messages = list(self._messages) if self._messages else []
 
         # Inject timestamps so the LLM has temporal awareness
         context_messages = self._inject_timestamps(context_messages)
