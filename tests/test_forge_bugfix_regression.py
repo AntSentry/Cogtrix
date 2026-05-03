@@ -529,7 +529,7 @@ class TestApiConfirmationUIEnqueueNowait:
         ui = ApiConfirmationUI(ws_queue=full_queue, loop=loop)
 
         # Must not raise; drops the new message silently.
-        await ui._enqueue_nowait(
+        ui._try_enqueue_nowait(
             {"type": "tool_confirm_request", "payload": {"confirmation_id": "x"}}
         )
 

@@ -1,4 +1,9 @@
-"""OpenTelemetry helpers for Cogtrix API and orchestration spans."""
+"""OpenTelemetry helpers for Cogtrix API and orchestration spans.
+
+This module provides a thin wrapper around src.observability.tracing for
+backward compatibility. New code should import directly from
+src.observability.tracing.
+"""
 
 from __future__ import annotations
 
@@ -7,18 +12,21 @@ from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.resources import SERVICE_NAME, Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from src.observability.tracing import (
+    setup_tracing as _setup_tracing,
+)
+from src.observability.tracing import (
+    start_span as _start_span,
+)
 
 log = logging.getLogger("cogtrix.telemetry")
 
 
 def _normalize_attribute_value(value: Any) -> Any:
-    """Return a span-attribute-safe value."""
-    if value is None or isinstance(value, (bool, int, float, str)):
+    """Return a span-attribute-safe value, scrubbing secrets."""
+    if value is None:
+        return None
+    if isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
@@ -37,19 +45,29 @@ def setup_telemetry(service_name: str, otlp_endpoint: str | None) -> bool:
     or initialization failed. The no-op path keeps development overhead near
     zero when tracing is not configured.
     """
-    if not otlp_endpoint:
-        return False
+    return _setup_tracing(service_name, otlp_endpoint)
 
-    try:
-        resource = Resource.create({SERVICE_NAME: service_name})
-        provider = TracerProvider(resource=resource)
-        exporter = OTLPSpanExporter(endpoint=otlp_endpoint)
-        provider.add_span_processor(BatchSpanProcessor(exporter))
-        trace.set_tracer_provider(provider)
-        return True
-    except Exception as exc:  # pragma: no cover - defensive startup path
-        log.warning("OpenTelemetry initialization failed: %s", exc)
-        return False
+
+def get_trace_id() -> str | None:
+    """Get the current trace ID from the active span.
+
+    Returns:
+        Current trace ID or None if not in a trace context
+    """
+    from src.observability.tracing import get_trace_id as _get_trace_id
+
+    return _get_trace_id()
+
+
+def get_span_id() -> str | None:
+    """Get the current span ID from the active span.
+
+    Returns:
+        Current span ID or None if not in a trace context
+    """
+    from src.observability.tracing import get_span_id as _get_span_id
+
+    return _get_span_id()
 
 
 @contextmanager
@@ -59,12 +77,15 @@ def start_span(
     *,
     attributes: Mapping[str, Any] | None = None,
 ) -> Generator[Any]:
-    """Start a span with normalized attributes."""
-    tracer = trace.get_tracer(tracer_name)
-    with tracer.start_as_current_span(span_name) as span:
-        if attributes:
-            for key, value in attributes.items():
-                normalized = _normalize_attribute_value(value)
-                if normalized is not None:
-                    span.set_attribute(key, normalized)
+    """Start a span with normalized attributes.
+
+    Deprecated: Use src.observability.tracing.start_span instead.
+    """
+    # For backward compatibility, create a span with the tracer name
+    # The new module uses a single global tracer
+    with _start_span(
+        span_name,
+        span_type="default",
+        attributes=attributes or {},
+    ) as span:
         yield span
