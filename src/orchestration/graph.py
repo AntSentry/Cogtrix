@@ -3025,8 +3025,9 @@ def build_agent_graph(
         _available_tools_ref[0] = new_available_tools
         tool_catalog.clear()
         tool_catalog.update(build_tool_catalog(new_available_tools))
-        _bound_cache.clear()
-        _bound_cache.update(new_bound_cache)
+        with _bound_cache_lock:
+            _bound_cache.clear()
+            _bound_cache.update(new_bound_cache)
         _compression_cache.clear()
         _compression_cache.update(new_compression_cache)
         # Refresh _tool_lookup and _active_names from the current active_tools_list
