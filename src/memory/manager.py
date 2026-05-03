@@ -12,6 +12,7 @@ Includes hybrid memory support:
 import atexit
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -810,7 +811,11 @@ class BaseMemoryManager(ABC):
             and self._vector_store.ready
             and len(user_input.split()) >= 3
         ):
-            recall_k = self.config.get("vector_recall_k", 3)
+            # Support config file and environment variable
+            recall_k = self.config.get(
+                "vector_recall_k",
+                int(os.environ.get("COGTRIX_VECTOR_RECALL_K", "3")),
+            )
             recall_threshold = self.config.get("vector_recall_threshold", 0.25)
             recalled = self._vector_store.recall(
                 user_input, k=recall_k, score_threshold=recall_threshold
