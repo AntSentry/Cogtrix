@@ -318,6 +318,8 @@ def _build_run_config(
         system_prompt = custom_prompt
     else:
         try:
+            from datetime import datetime
+
             from src.agent.core import build_system_prompt
 
             tool_names: set[str] = set()
@@ -338,6 +340,7 @@ def _build_run_config(
 
             _da_enabled = app_cfg.decision_accountability_enabled if app_cfg is not None else False
             _pac_enabled = app_cfg.pre_action_confirmation_enabled if app_cfg is not None else False
+            current_date = datetime.now().strftime("%B %d, %Y")
             system_prompt = build_system_prompt(
                 models=models_dict,
                 delegation_models=delegation_models,
@@ -346,7 +349,9 @@ def _build_run_config(
                 pre_action_confirmation_prompt=(
                     PRE_ACTION_CONFIRMATION_PROMPT if _pac_enabled else None
                 ),
+                current_date=current_date,
             )
+            log.debug("Current date injected: %s", current_date)
         except Exception as exc:
             log.warning("Could not build system prompt: %s", exc)
             from src.agent.core import DEFAULT_SYSTEM_PROMPT

@@ -3634,7 +3634,10 @@ def main():
     # Build agent with configured provider and model
     # Include mode-specific system prompt additions
     try:
+        from datetime import datetime
+
         mode_adds = memory_manager.get_system_prompt_additions()
+        current_date = datetime.now().strftime("%B %d, %Y")
         system_prompt = build_system_prompt(
             mode_additions=mode_adds,
             models=config.models,
@@ -3647,11 +3650,13 @@ def main():
             pre_action_confirmation_prompt=(
                 PRE_ACTION_CONFIRMATION_PROMPT if config.pre_action_confirmation_enabled else None
             ),
+            current_date=current_date,
         )
         if _project_context:
             system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
         log.debug("System prompt length: %d chars", len(system_prompt))
         log.debug("Mode additions: %s", mode_adds if mode_adds else "None")
+        log.debug("Current date injected: %s", current_date)
         log.debug("=== System prompt ===\n%s\n=== End system prompt ===", system_prompt)
 
         _cli_system_prompt: str | None = None
@@ -4050,6 +4055,9 @@ def main():
             memory_manager.set_llm(llm)
             _try_configure_embeddings(memory_manager, config)
             mode_adds = memory_manager.get_system_prompt_additions()
+            from datetime import datetime
+
+            current_date = datetime.now().strftime("%B %d, %Y")
             system_prompt = build_system_prompt(
                 mode_additions=mode_adds,
                 models=config.models,
@@ -4064,9 +4072,11 @@ def main():
                     if config.pre_action_confirmation_enabled
                     else None
                 ),
+                current_date=current_date,
             )
             if _project_context:
                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
+            log.debug("Current date injected: %s", current_date)
             if tool_filter is None:
                 registry.tools = dict(_session.all_tool_originals)
                 active_dict, available_tools = _apply_tool_preset(registry, new_mode)
@@ -4271,6 +4281,9 @@ def main():
                             new_llm = create_chat_model_from_configs(provider_config, model_config)
 
                             mode_adds = memory_manager.get_system_prompt_additions()
+                            from datetime import datetime
+
+                            current_date = datetime.now().strftime("%B %d, %Y")
                             system_prompt = build_system_prompt(
                                 mode_additions=mode_adds,
                                 models=config.models,
@@ -4288,10 +4301,12 @@ def main():
                                     if config.pre_action_confirmation_enabled
                                     else None
                                 ),
+                                current_date=current_date,
                             )
                             if _project_context:
                                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
                             slash_cmds.system_prompt = system_prompt
+                            log.debug("Current date injected: %s", current_date)
 
                             # All potential failures are past — now atomically swap
                             old_llm = llm
@@ -4785,6 +4800,9 @@ def main():
                             _reconfigure_all_tools(config, max_context_tokens, tools)
 
                             mode_adds = memory_manager.get_system_prompt_additions()
+                            from datetime import datetime
+
+                            current_date = datetime.now().strftime("%B %d, %Y")
                             system_prompt = build_system_prompt(
                                 mode_additions=mode_adds,
                                 models=config.models,
@@ -4802,10 +4820,12 @@ def main():
                                     if config.pre_action_confirmation_enabled
                                     else None
                                 ),
+                                current_date=current_date,
                             )
                             if _project_context:
                                 system_prompt = f"## Project Context (from COGTRIX.md)\n\n{_project_context}\n\n---\n\n{system_prompt}"
                             slash_cmds.system_prompt = system_prompt
+                            log.debug("Current date injected: %s", current_date)
 
                             if config.context_compression:
                                 try:
