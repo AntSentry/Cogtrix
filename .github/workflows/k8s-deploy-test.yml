@@ -1,0 +1,223 @@
+name: K8s Deployment Tests (kind)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'helm/cogtrix/**'
+      - '.github/workflows/k8s-deploy-test.yml'
+  push:
+    branches: [main, release/*]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # kind cluster deployment test
+  # ─────────────────────────────────────────────────────────────
+  kind-deploy-test:
+    name: kind deployment test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --extra api
+
+      # ── kind cluster setup ──
+      - name: Set up kind
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: cogtrix-test
+          wait: 300s
+          version: v0.20.0
+
+      # ── Set up Helm ──
+      - name: Set up Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: 'v3.15.0'
+
+      # ── Build and load Docker image to kind ──
+      - name: Build Docker image
+        run: |
+          docker build -t cogtrix:test -f docker/Dockerfile .
+
+      - name: Load image to kind
+        run: |
+          kind load docker-image cogtrix:test --name cogtrix-test
+
+      # ── Helm lint and template validation ──
+      - name: Helm lint
+        run: |
+          helm lint ./helm/cogtrix --values ./helm/cogtrix/values.yaml
+
+      - name: Helm template validation (pre-deploy)
+        run: |
+          helm template cogtrix-test ./helm/cogtrix --values ./helm/cogtrix/values.yaml --dry-run --debug
+
+      - name: Helm render validation
+        run: |
+          helm template cogtrix ./helm/cogtrix --values ./helm/cogtrix/values.yaml
+
+      # ── Deploy to kind cluster ──
+      - name: Deploy with Helm
+        run: |
+          helm install cogtrix-test ./helm/cogtrix --values ./helm/cogtrix/values.yaml --create-namespace --namespace cogtrix-test --timeout 5m --debug
+
+      # ── Wait for pods to be ready ──
+      - name: Wait for pods ready
+        run: |
+          kubectl wait --for=condition=Ready pods -l app.kubernetes.io/name=cogtrix --namespace=cogtrix-test --timeout=180s
+
+      # ── Smoke tests ──
+      - name: Run smoke tests
+        run: |
+          # Wait for service to be ready
+          kubectl wait --for=condition=Ready service/cogtrix --namespace=cogtrix-test --timeout=60s
+
+          # Get service endpoint
+          SERVICE_IP=$(kubectl get service cogtrix --namespace=cogtrix-test -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+          if [ -z "$SERVICE_IP" ]; then
+            # NodePort service - get node IP
+            NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
+            SERVICE_PORT=$(kubectl get service cogtrix --namespace=cogtrix-test -o jsonpath='{.spec.ports[0].nodePort}')
+            API_URL="http://${NODE_IP}:${SERVICE_PORT}"
+          else
+            API_URL="http://${SERVICE_IP}:8000"
+          fi
+
+          echo "API URL: $API_URL"
+
+          # Test 1: API health check
+          echo "Testing API health..."
+          for i in {1..30}; do
+            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/api/v1/health" 2>/dev/null || echo "000")
+            if [ "$RESPONSE" = "200" ]; then
+              echo "Health check passed (HTTP $RESPONSE)"
+              break
+            fi
+            echo "Health check attempt $i failed (HTTP $RESPONSE), retrying..."
+            sleep 5
+          done
+          if [ "$RESPONSE" != "200" ]; then
+            echo "Health check failed after 30 attempts"
+            exit 1
+          fi
+
+          # Test 2: Session creation and agent turn
+          echo "Testing session creation..."
+          SESSION_ID=$(curl -s -X POST "${API_URL}/api/v1/sessions" --header "Content-Type: application/json" -d '{"name": "smoke-test-session"}' | jq -r '.session_id')
+          if [ -z "$SESSION_ID" ] || [ "$SESSION_ID" = "null" ]; then
+            echo "Failed to create session"
+            exit 1
+          fi
+          echo "Created session: $SESSION_ID"
+
+          # Test 3: Send message and get response
+          echo "Testing agent turn..."
+          RESPONSE=$(curl -s -X POST "${API_URL}/api/v1/sessions/${SESSION_ID}/turns" --header "Content-Type: application/json" -d '{"role": "user", "content": "Hello, test message"}')
+          if [ -z "$RESPONSE" ] || [ "$RESPONSE" = "null" ]; then
+            echo "Failed to send message"
+            exit 1
+          fi
+          echo "Agent response received"
+
+          # Test 4: Session persistence (check session exists)
+          echo "Testing session persistence..."
+          SESSION_INFO=$(curl -s "${API_URL}/api/v1/sessions/${SESSION_ID}")
+          if [ -z "$SESSION_INFO" ] || [ "$SESSION_INFO" = "null" ]; then
+            echo "Failed to retrieve session"
+            exit 1
+          fi
+          echo "Session retrieved successfully"
+
+          echo "All smoke tests passed!"
+
+      # ── Rollout and rollback test ──
+      - name: Rollout test
+        run: |
+          # Get current revision
+          REVISION=$(kubectl rollout history deployment/cogtrix --namespace=cogtrix-test | head -2 | tail -1 | cut -d' ' -f2)
+          echo "Current revision: $REVISION"
+
+          # Trigger rollout (patch deployment)
+          kubectl patch deployment/cogtrix --namespace=cogtrix-test -p '{"spec":{"template":{"metadata":{"labels":{"test-patch":"smoke-test"}}}}}'
+
+          # Wait for rollout to complete
+          kubectl rollout status deployment/cogtrix --namespace=cogtrix-test --timeout=180s
+
+          # Verify new revision exists
+          NEW_REVISION=$(kubectl rollout history deployment/cogtrix --namespace=cogtrix-test | head -2 | tail -1 | cut -d' ' -f2)
+          if [ "$NEW_REVISION" = "$REVISION" ]; then
+            echo "Rollout test failed - no new revision created"
+            exit 1
+          fi
+          echo "Rollout test passed - new revision: $NEW_REVISION"
+
+      # ── Cleanup ──
+      - name: Cleanup
+        if: always()
+        run: |
+          kubectl delete namespace cogtrix-test --ignore-not-found=true || true
+          kind delete cluster cogtrix-test --ignore-not-found=true || true
+
+  # ─────────────────────────────────────────────────────────────
+  # helm lint only (runs on any PR that changes helm chart)
+  # ─────────────────────────────────────────────────────────────
+  helm-lint:
+    name: Helm lint only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-helm-lint')
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev --extra api
+
+      # ── Set up Helm ──
+      - name: Set up Helm
+        uses: azure/setup-helm@v3
+        with:
+          version: 'v3.15.0'
+
+      - name: Helm lint
+        run: |
+          helm lint ./helm/cogtrix --values ./helm/cogtrix/values.yaml
+
+      - name: Helm template validation
+        run: |
+          helm template cogtrix-test ./helm/cogtrix --values ./helm/cogtrix/values.yaml --dry-run --debug
+
+      - name: Helm render validation
+        run: |
+          helm template cogtrix ./helm/cogtrix --values ./helm/cogtrix/values.yaml
