@@ -1111,6 +1111,7 @@ def _apply_context_message_cap(
 # Keyed by logical schema identity (tool name + sorted field names) so MCP
 # reconnects that recreate equivalent Pydantic models reuse the same cache entry.
 _ToolArgSchemaCacheKey = tuple[str, tuple[str, ...]]
+_TOOL_ARG_SCHEMA_CACHE_MAX_SIZE = 512
 _tool_arg_schema_cache: dict[
     _ToolArgSchemaCacheKey, tuple[dict[str, Any], dict[str, str], dict[str, str]]
 ] = {}
@@ -1192,6 +1193,10 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
                     alias_map[_valias] = fname
 
             _well_known_remaps_cached: dict[str, str] = {}
+            # Evict oldest entries if cache exceeds max size (FIFO eviction)
+            if len(_tool_arg_schema_cache) >= _TOOL_ARG_SCHEMA_CACHE_MAX_SIZE:
+                # Pop the first (oldest) item - Python 3.7+ dicts maintain insertion order
+                _tool_arg_schema_cache.pop(next(iter(_tool_arg_schema_cache)))
             _tool_arg_schema_cache[cache_key] = (expected, alias_map, _well_known_remaps_cached)
 
     expected_names = set(expected.keys())
@@ -1810,6 +1815,9 @@ def build_agent_graph(
                 _timeout_for_attempt = _LLM_RETRY_TIMEOUT if _attempt > 0 else _timeout
                 return _fut.result(timeout=_timeout_for_attempt)
             except _cf.TimeoutError:
+                # Cancel the future to signal the running task to stop and release the thread.
+                # This prevents thread accumulation when LLM calls hang.
+                _fut.cancel()
                 last_exc = RuntimeError(
                     f"LLM backend not responding (timed out after {_timeout_for_attempt}s)"
                 )

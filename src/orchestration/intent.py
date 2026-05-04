@@ -1589,6 +1589,7 @@ def _classify_ownership_layer2(
             try:
                 result = _fut.result(timeout=timeout_seconds)
             except _cf.TimeoutError:
+                _fut.cancel()
                 _pool.shutdown(wait=False)
                 log.warning(
                     "Ownership classifier LLM call timed out after %ds — "
