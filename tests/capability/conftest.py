@@ -1,25 +1,21 @@
 """Capability test fixtures.
 
-Model configuration via environment variables — works for both local clusters
-and CI (OpenRouter). All three variables are optional; unset ones fall back to
-the OpenRouter/Gemma 4 defaults used in CI.
+Model configuration via environment variables.
 
-    CAPABILITY_LLM_BASE_URL  — OpenAI-compatible API base URL
-                               default: https://openrouter.ai/api/v1
-    CAPABILITY_LLM_MODEL     — model identifier as accepted by the endpoint
-                               default: google/gemma-4-31b-it:free
-    CAPABILITY_LLM_API_KEY   — API key ("not-required" for keyless local clusters)
-                               falls back to OPENROUTER_API_KEY if unset
+    OPENROUTER_API_KEY       — OpenRouter API key (required for CI)
+    CAPABILITY_LLM_BASE_URL  — override base URL for a local cluster
+    CAPABILITY_LLM_MODEL     — override model for a local cluster
+    CAPABILITY_LLM_API_KEY   — override API key for a local cluster
+
+CI default: OpenRouter with three free models tried in order.
+If the first model is rate-limited, the next is probed automatically.
+The first that responds is used for the entire session.
 
 Local cluster example:
     export CAPABILITY_LLM_BASE_URL="http://your-cluster/v1"
     export CAPABILITY_LLM_MODEL="qwen3"
     export CAPABILITY_LLM_API_KEY="not-required"
     pytest tests/capability/ -m capability -v
-
-CI (GitHub Actions): only OPENROUTER_API_KEY needs to be set as a secret.
-The LLM is configured as a three-model fallback chain via LangChain
-with_fallbacks() so a rate-limited primary never silently skips tests.
 """
 
 from __future__ import annotations
@@ -33,29 +29,18 @@ import pytest
 
 _TODAY = datetime.now().strftime("%B %-d, %Y")
 
-_CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
-# Try both Cerebras models — gpt-oss-120b is larger; llama3.1-8b is the
-# guaranteed-available fallback for keys that don't have gpt-oss access.
-_CEREBRAS_MODELS = ["gpt-oss-120b", "llama3.1-8b"]
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-# OpenRouter fallback chain — three different upstream providers so a
-# single-provider outage does not block CI.
-_OPENROUTER_FALLBACK_MODELS = [
+# Three OpenRouter free models from different upstream providers.
+# The probe tries them in order and uses the first that responds.
+_OPENROUTER_MODELS = [
     "google/gemma-4-31b-it:free",  # Google AI Studio
     "nvidia/nemotron-3-super-120b-a12b:free",  # NVIDIA
     "tencent/hy3-preview:free",  # Tencent
 ]
 
-# Provider selection:
-#   Cerebras (preferred CI provider) — fast, 30 RPM free, tool calling
-#   Fallback → explicit CAPABILITY_LLM_* vars → OpenRouter chain
-_CEREBRAS_KEY = os.environ.get("CEREBRAS_API_KEY")
-# Honour explicit CEREBRAS_MODEL; if unset, probe both Cerebras models in order.
-_CEREBRAS_MODEL_OVERRIDE = os.environ.get("CEREBRAS_MODEL")
-
 _BASE_URL = os.environ.get("CAPABILITY_LLM_BASE_URL", _OPENROUTER_BASE_URL)
-_MODEL = os.environ.get("CAPABILITY_LLM_MODEL", _OPENROUTER_FALLBACK_MODELS[0])
+_MODEL = os.environ.get("CAPABILITY_LLM_MODEL")
 _API_KEY = os.environ.get("CAPABILITY_LLM_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
 
 # ---------------------------------------------------------------------------
@@ -67,65 +52,39 @@ pytestmark = pytest.mark.capability
 
 @pytest.fixture(scope="session", autouse=True)
 def require_llm_key() -> None:
-    if not _CEREBRAS_KEY and not _API_KEY:
+    if not _API_KEY:
         pytest.skip(
-            "No LLM API key found. Set CEREBRAS_API_KEY (preferred CI provider), "
-            "CAPABILITY_LLM_API_KEY (local cluster), or OPENROUTER_API_KEY (OpenRouter).",
+            "No LLM API key found. Set OPENROUTER_API_KEY for CI "
+            "or CAPABILITY_LLM_API_KEY for a local cluster.",
             allow_module_level=True,
         )
 
 
 # ---------------------------------------------------------------------------
-# LLM — Cerebras primary, OpenRouter fallback chain
+# LLM — probe-based provider selection
 # ---------------------------------------------------------------------------
 
 
-def _make_cerebras_llm(model: str) -> Any:
-    """Cerebras LLM: ~3000 tok/s, tool calling, 30 RPM free."""
+def _make_llm(model: str, base_url: str, api_key: str) -> Any:
     from src.agent.core import create_llm_from_provider_config
     from src.config import ModelConfig, ProviderConfig
 
     pc = ProviderConfig(
-        name="cerebras",
+        name="capability-llm",
         type="openai",
-        base_url=_CEREBRAS_BASE_URL,
-        api_key=_CEREBRAS_KEY,
+        base_url=base_url,
+        api_key=api_key,
     )
     mc = ModelConfig(
-        provider="cerebras",
+        provider="capability-llm",
         model=model,
         temperature=0.0,
     )
     return create_llm_from_provider_config(pc, mc)
 
 
-def _make_openrouter_llm(model: str) -> Any:
-    """OpenRouter fallback — used when CEREBRAS_API_KEY is absent."""
-    from src.agent.core import create_llm_from_provider_config
-    from src.config import ModelConfig, ProviderConfig
-
-    pc = ProviderConfig(
-        name="openrouter",
-        type="openai",
-        base_url=_BASE_URL,
-        api_key=_API_KEY,
-    )
-    mc = ModelConfig(
-        provider="openrouter",
-        model=model,
-        temperature=0.0,
-    )
-    return create_llm_from_provider_config(pc, mc)
-
-
-def _probe_llm(llm: Any, label: str) -> bool:
-    """Return True if the LLM responds to a minimal ping.
-
-    Returns False (try next provider) for:
-      - HTTP 429: rate-limited
-      - HTTP 404: model not found / no access
-    Raises for HTTP 401/403 (bad credentials) — retrying won't help.
-    """
+def _probe(llm: Any, label: str) -> bool:
+    """Return True if the LLM responds without a rate-limit or 404 error."""
     try:
         from langchain_core.messages import HumanMessage
 
@@ -133,59 +92,32 @@ def _probe_llm(llm: Any, label: str) -> bool:
         return True
     except Exception as exc:
         exc_str = str(exc)
-        if "429" in exc_str or "ratelimit" in exc_str.lower():
-            return False
-        if (
-            "404" in exc_str
-            or "not_found" in exc_str.lower()
-            or "does not exist" in exc_str.lower()
-        ):
-            return False
         if "401" in exc_str or "403" in exc_str or "unauthorized" in exc_str.lower():
-            raise RuntimeError(f"LLM auth failed for {label}: {exc}") from exc
-        # Any other error (network, timeout) — skip this provider, try next
+            raise RuntimeError(f"Auth failed for {label}: {exc}") from exc
+        # 429, 404, network errors — try next provider
         return False
 
 
 @pytest.fixture(scope="session")
 def openrouter_llm():
-    """LLM resolved from an ordered provider list.
+    """Return the first available LLM from the provider list.
 
-    Priority:
-    1. Cerebras gpt-oss-120b  (CEREBRAS_API_KEY + CEREBRAS_MODEL)
-    2. OpenRouter Gemma 4      (OPENROUTER_API_KEY)
-    3. OpenRouter NVIDIA       (OPENROUTER_API_KEY, fallback)
-    4. OpenRouter Tencent      (OPENROUTER_API_KEY, fallback)
-    5. Local cluster           (CAPABILITY_LLM_BASE_URL + CAPABILITY_LLM_API_KEY)
-
-    Each candidate is probed with a minimal call. The first that responds
-    without a 429 is used for the entire test session. If all fail, the
-    test suite errors — a skip is never used since it hides coverage gaps.
+    For CI: tries OpenRouter models in order; uses the first that responds.
+    For local clusters: uses CAPABILITY_LLM_* env vars directly.
+    If all providers fail, the test suite fails with a clear error.
     """
-    candidates: list[tuple[str, Any]] = []
+    # Local cluster override — use directly without probing
+    if _MODEL and _BASE_URL != _OPENROUTER_BASE_URL:
+        return _make_llm(_MODEL, _BASE_URL, _API_KEY)
 
-    if _CEREBRAS_KEY:
-        models = [_CEREBRAS_MODEL_OVERRIDE] if _CEREBRAS_MODEL_OVERRIDE else _CEREBRAS_MODELS
-        for model in models:
-            candidates.append((f"Cerebras {model}", _make_cerebras_llm(model)))
-
-    if _API_KEY and _BASE_URL == _OPENROUTER_BASE_URL:
-        for model in _OPENROUTER_FALLBACK_MODELS:
-            candidates.append((f"OpenRouter {model}", _make_openrouter_llm(model)))
-    elif _API_KEY:
-        candidates.append((f"Custom {_MODEL}", _make_openrouter_llm(_MODEL)))
-
-    if not candidates:
-        pytest.skip("No LLM API key available.", allow_module_level=True)
-
-    for label, llm in candidates:
-        if _probe_llm(llm, label):
+    # OpenRouter: probe each model, use the first that responds
+    models = [_MODEL] if _MODEL else _OPENROUTER_MODELS
+    for model in models:
+        llm = _make_llm(model, _OPENROUTER_BASE_URL, _API_KEY)
+        if _probe(llm, model):
             return llm
 
-    pytest.fail(
-        "All LLM providers are unavailable (rate-limited or unreachable): "
-        + ", ".join(label for label, _ in candidates)
-    )
+    pytest.fail("All OpenRouter models are rate-limited or unreachable: " + ", ".join(models))
 
 
 # ---------------------------------------------------------------------------
