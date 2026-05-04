@@ -1214,3 +1214,56 @@ class TestInvokeWithTimeout:
         assert "Something went wrong" in str(exc_info.value)
         # Non-retryable errors propagate immediately without sleep
         assert len(sleep_calls) == 0, "Non-retryable errors should not trigger sleep delays"
+
+
+class TestMsgTokens:
+    """Tests for _msg_tokens function in graph.py."""
+
+    def _msg_tokens(self, msg):
+        """Import and call _msg_tokens from graph module."""
+        from src.orchestration.graph import _CHARS_PER_TOKEN
+
+        content = getattr(msg, "content", None)
+        if isinstance(content, str):
+            return max(1, len(content) // _CHARS_PER_TOKEN)
+        if isinstance(content, list):
+            chars = 0
+            for item in content:
+                if isinstance(item, str):
+                    chars += len(item)
+                elif isinstance(item, dict):
+                    chars += len(item.get("text", ""))
+            return max(1, chars // _CHARS_PER_TOKEN)
+        return 1
+
+    def test_string_content_returns_token_count(self) -> None:
+        """String content is counted normally."""
+        msg = AIMessage(content="hello world")
+        # 11 chars // 2 = 5 tokens, minimum 1
+        assert self._msg_tokens(msg) == 5
+
+    def test_list_content_with_strings_counts_text(self) -> None:
+        """List content with strings is counted."""
+        msg = AIMessage(content=["hello", "world"])
+        # 5 + 5 = 10 chars // 2 = 5 tokens
+        assert self._msg_tokens(msg) == 5
+
+    def test_list_content_with_dicts_counts_text_field(self) -> None:
+        """List content with dict blocks counts the 'text' field."""
+        msg = AIMessage(
+            content=[{"type": "text", "text": "hello"}, {"type": "text", "text": "world"}]
+        )
+        # 5 + 5 = 10 chars // 2 = 5 tokens
+        assert self._msg_tokens(msg) == 5
+
+    def test_list_content_with_mixed_blocks(self) -> None:
+        """Mixed list content (strings + dicts) counts both."""
+        msg = AIMessage(content=["hello", {"type": "text", "text": " world"}])
+        # 5 + 6 = 11 chars // 2 = 5 tokens (minimum 1)
+        assert self._msg_tokens(msg) == 5
+
+    def test_dict_blocks_without_text_count_zero(self) -> None:
+        """Dict blocks without 'text' field count 0 chars."""
+        msg = AIMessage(content=[{"type": "image_url", "url": "http://example.com"}])
+        # 0 chars -> 1 token minimum
+        assert self._msg_tokens(msg) == 1

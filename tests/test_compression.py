@@ -47,13 +47,13 @@ def _apply(msgs, llm, min_age: int = 1, min_chars: int = 1):
     )
 
 
-class TestNonStringContentGuard:
-    """apply_message_compression must skip ToolMessages whose content is not a string."""
+class TestMultimodalContentSupport:
+    """apply_message_compression must handle dict-type content blocks in list messages."""
 
-    def test_list_content_skipped_without_error(self) -> None:
-        """LangChain keeps list content as list; the non-string guard must skip it."""
+    def test_list_content_with_dict_blocks_is_eligible(self) -> None:
+        """Dict content blocks like {"type": "text", "text": "..."} should be counted."""
         old_ais = _make_old_ai_messages()
-        # Use a list with a large text block so the str() total triggers the threshold
+        # Use a list with dict content blocks that total enough chars to trigger compression
         big_text = "r" * _TRIGGER_CHARS
         tm = ToolMessage(
             content=[{"type": "text", "text": big_text}],
@@ -62,11 +62,41 @@ class TestNonStringContentGuard:
         )
         assert isinstance(tm.content, list), "Precondition: list content stays as list"
 
-        msgs = old_ais + [tm, AIMessage(content="done")]
+        # With the fix, dict content blocks are now counted toward the min_chars threshold
+        # Since we have _TRIGGER_CHARS of text in the dict block, it should trigger compression
         llm = MagicMock()
-        result = _apply(msgs, llm)
+        compressed_mock = MagicMock()
+        compressed_mock.content = "compressed"
+        llm.invoke.return_value = compressed_mock
+
+        msgs = old_ais + [tm, AIMessage(content="done")]
+        result = _apply(msgs, llm, min_chars=100)
         assert len(result) == len(msgs)
-        llm.invoke.assert_not_called()
+        # The ToolMessage with dict content should now be eligible for compression
+        llm.invoke.assert_called_once()
+
+    def test_list_content_with_mixed_blocks_counts_text(self) -> None:
+        """Mixed list content (strings + dicts) should count both."""
+        tm = ToolMessage(
+            content=["hello", {"type": "text", "text": " world"}, " again"],
+            tool_call_id="tc_mixed",
+            name="my_tool",
+        )
+        # Total text: "hello" (5) + " world" (6) + " again" (6) = 17 chars
+        from src.orchestration.compression import _content_len
+
+        assert _content_len(tm) == 17
+
+    def test_dict_blocks_with_no_text_field_count_zero(self) -> None:
+        """Dict content blocks without 'text' key should count 0 chars."""
+        tm = ToolMessage(
+            content=[{"type": "image_url", "url": "http://example.com/img.png"}],
+            tool_call_id="tc_img",
+            name="my_tool",
+        )
+        from src.orchestration.compression import _content_len
+
+        assert _content_len(tm) == 0
 
     def test_string_content_eligible_for_compression(self) -> None:
         old_ais = _make_old_ai_messages()

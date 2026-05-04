@@ -70,7 +70,13 @@ def _content_len(msg: Any) -> int:
     if isinstance(c, str):
         return len(c)
     if isinstance(c, list):
-        return sum(len(s) for s in c if isinstance(s, str))
+        total = 0
+        for item in c:
+            if isinstance(item, str):
+                total += len(item)
+            elif isinstance(item, dict):
+                total += len(item.get("text", ""))
+        return total
     return 0
 
 
@@ -246,11 +252,26 @@ def apply_message_compression(
             continue
         tcid = getattr(msg, "tool_call_id", None)
         raw_content = getattr(msg, "content", "")
-        if not isinstance(raw_content, str):
+        # Convert list content to string for compression; dict blocks extract "text" field
+        if isinstance(raw_content, list):
+            # Convert list content to string by joining all items
+            # For dict blocks, extract "text" field; for strings, use as-is
+            content_parts: list[str] = []
+            for item in raw_content:
+                if isinstance(item, dict):
+                    content_parts.append(item.get("text", ""))
+                elif isinstance(item, str):
+                    content_parts.append(item)
+                else:
+                    content_parts.append(str(item))
+            content = " ".join(content_parts)
+        elif isinstance(raw_content, str):
+            content = raw_content or ""
+        else:
+            # Skip non-string, non-list content
             continue
-        content = raw_content or ""
         age = msg_age.get(i, 0)
-        if age < effective_min_age or len(content) < min_chars:
+        if age < effective_min_age or _content_len(msg) < min_chars:
             continue
         if tcid and tcid in compression_cache:
             cached[i] = compression_cache[tcid]
@@ -303,8 +324,7 @@ def apply_message_compression(
                 if time.monotonic() > _compress_deadline:
                     _timed_out = True
                     log.warning(
-                        "Compression deadline reached — partial compression applied"
-                        " (%d/%d done)",
+                        "Compression deadline reached — partial compression applied (%d/%d done)",
                         _tool_completed_count,
                         len(futures),
                     )
@@ -334,8 +354,7 @@ def apply_message_compression(
             _timed_out = True
             not_done = len(futures) - len(compressed_results)
             log.warning(
-                "Compression pool timed out (%ds) — %d message(s) not compressed,"
-                " using truncation",
+                "Compression pool timed out (%ds) — %d message(s) not compressed, using truncation",
                 total_timeout,
                 not_done,
             )

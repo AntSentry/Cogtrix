@@ -1043,7 +1043,12 @@ def _apply_context_message_cap(
         if isinstance(content, str):
             return max(1, len(content) // _CHARS_PER_TOKEN)
         if isinstance(content, list):
-            chars = sum(len(item) for item in content if isinstance(item, str))
+            chars = 0
+            for item in content:
+                if isinstance(item, str):
+                    chars += len(item)
+                elif isinstance(item, dict):
+                    chars += len(item.get("text", ""))
             return max(1, chars // _CHARS_PER_TOKEN)
         return 1
 
