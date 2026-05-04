@@ -34,7 +34,9 @@ import pytest
 _TODAY = datetime.now().strftime("%B %-d, %Y")
 
 _CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
-_CEREBRAS_DEFAULT_MODEL = "gpt-oss-120b"
+# Try both Cerebras models — gpt-oss-120b is larger; llama3.1-8b is the
+# guaranteed-available fallback for keys that don't have gpt-oss access.
+_CEREBRAS_MODELS = ["gpt-oss-120b", "llama3.1-8b"]
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 # OpenRouter fallback chain — three different upstream providers so a
@@ -49,7 +51,8 @@ _OPENROUTER_FALLBACK_MODELS = [
 #   Cerebras (preferred CI provider) — fast, 30 RPM free, tool calling
 #   Fallback → explicit CAPABILITY_LLM_* vars → OpenRouter chain
 _CEREBRAS_KEY = os.environ.get("CEREBRAS_API_KEY")
-_CEREBRAS_MODEL = os.environ.get("CEREBRAS_MODEL", _CEREBRAS_DEFAULT_MODEL)
+# Honour explicit CEREBRAS_MODEL; if unset, probe both Cerebras models in order.
+_CEREBRAS_MODEL_OVERRIDE = os.environ.get("CEREBRAS_MODEL")
 
 _BASE_URL = os.environ.get("CAPABILITY_LLM_BASE_URL", _OPENROUTER_BASE_URL)
 _MODEL = os.environ.get("CAPABILITY_LLM_MODEL", _OPENROUTER_FALLBACK_MODELS[0])
@@ -77,8 +80,8 @@ def require_llm_key() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_cerebras_llm() -> Any:
-    """Cerebras gpt-oss-120b: 3000 tok/s, tool calling, 30 RPM free."""
+def _make_cerebras_llm(model: str) -> Any:
+    """Cerebras LLM: ~3000 tok/s, tool calling, 30 RPM free."""
     from src.agent.core import create_llm_from_provider_config
     from src.config import ModelConfig, ProviderConfig
 
@@ -90,7 +93,7 @@ def _make_cerebras_llm() -> Any:
     )
     mc = ModelConfig(
         provider="cerebras",
-        model=_CEREBRAS_MODEL,
+        model=model,
         temperature=0.0,
     )
     return create_llm_from_provider_config(pc, mc)
@@ -162,7 +165,9 @@ def openrouter_llm():
     candidates: list[tuple[str, Any]] = []
 
     if _CEREBRAS_KEY:
-        candidates.append(("Cerebras gpt-oss-120b", _make_cerebras_llm()))
+        models = [_CEREBRAS_MODEL_OVERRIDE] if _CEREBRAS_MODEL_OVERRIDE else _CEREBRAS_MODELS
+        for model in models:
+            candidates.append((f"Cerebras {model}", _make_cerebras_llm(model)))
 
     if _API_KEY and _BASE_URL == _OPENROUTER_BASE_URL:
         for model in _OPENROUTER_FALLBACK_MODELS:

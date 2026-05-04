@@ -228,11 +228,14 @@ jobs:
 
   # 6. Capability tests — real LLM (OpenRouter/Gemma 4), every PR
   capability:
-    name: Capability tests (Gemma 4 / OpenRouter)
+    name: Capability tests (Cerebras / OpenRouter fallback)
     needs: [gate1]
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # External LLM providers can be transiently rate-limited — tests run
+    # and results are visible but a provider outage does not block merges.
+    continue-on-error: true
     env:
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
       CEREBRAS_MODEL: ${{ secrets.CEREBRAS_MODEL }}
