@@ -549,21 +549,30 @@ def _trim_to_token_budget(
     history = history[drop_count:]
     dropped = drop_count
 
-    # Remove orphaned ToolMessages at the head of the trimmed history.
+    # Remove orphaned messages at the head of the trimmed history.
     # A ToolMessage is orphaned if no preceding AIMessage carries its tool_call_id.
+    # An AIMessage at the head is orphaned because there is no preceding user
+    # message, violating role-alternation constraints (llama.cpp Jinja, etc.).
     try:
         from langchain_core.messages import ToolMessage as _ToolMessage
     except ImportError:
         _ToolMessage = None  # type: ignore[assignment, misc]
 
-    if _ToolMessage is not None and AIMessage is not None:
-        orphan_count = 0
-        while orphan_count < len(history) and isinstance(history[orphan_count], _ToolMessage):
-            total_history -= _estimate_msg_tokens(history[orphan_count])
-            orphan_count += 1
-        if orphan_count:
-            history = history[orphan_count:]
-            dropped += orphan_count
+    removed = 0
+    while removed < len(history):
+        msg = history[removed]
+        if _ToolMessage is not None and isinstance(msg, _ToolMessage):
+            total_history -= _estimate_msg_tokens(msg)
+            removed += 1
+            continue
+        if AIMessage is not None and isinstance(msg, AIMessage):
+            total_history -= _estimate_msg_tokens(msg)
+            removed += 1
+            continue
+        break
+    if removed:
+        history = history[removed:]
+        dropped += removed
 
     if dropped:
         _log.info(
