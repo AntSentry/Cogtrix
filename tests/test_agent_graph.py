@@ -1436,6 +1436,66 @@ class TestCorrectToolArgs:
             _tool_arg_schema_cache.clear()
             _tool_arg_schema_cache.update(snapshot)
 
+    def test_schema_introspection_attrerror_logs_warning(self, caplog):
+        """A broken schema whose model_fields raises AttributeError should log a warning."""
+
+        class _BrokenBool:
+            def __bool__(self):
+                raise AttributeError("broken")
+
+        class _BrokenSchema:
+            model_fields = _BrokenBool()
+
+        tool = MagicMock()
+        tool.name = "broken_tool"
+        tool.args_schema = _BrokenSchema()
+        args = {"cmd": "ls"}
+        with caplog.at_level("WARNING", logger="cogtrix"):
+            result = _correct_tool_args(tool, args)
+        assert result == args
+        assert any(
+            "schema introspection failed" in r.message and "broken_tool" in r.message
+            for r in caplog.records
+        )
+
+    def test_schema_introspection_typeerror_logs_warning(self, caplog):
+        """A broken schema whose model_fields raises TypeError should log a warning."""
+
+        class _BrokenBool:
+            def __bool__(self):
+                raise TypeError("broken")
+
+        class _BrokenSchema:
+            model_fields = _BrokenBool()
+
+        tool = MagicMock()
+        tool.name = "broken_tool"
+        tool.args_schema = _BrokenSchema()
+        args = {"cmd": "ls"}
+        with caplog.at_level("WARNING", logger="cogtrix"):
+            result = _correct_tool_args(tool, args)
+        assert result == args
+        assert any(
+            "schema introspection failed" in r.message and "broken_tool" in r.message
+            for r in caplog.records
+        )
+
+    def test_schema_introspection_unexpected_error_propagates(self):
+        """An unexpected exception during schema introspection should propagate."""
+
+        class _BrokenBool:
+            def __bool__(self):
+                raise RuntimeError("surprise")
+
+        class _BrokenSchema:
+            model_fields = _BrokenBool()
+
+        tool = MagicMock()
+        tool.name = "broken_tool"
+        tool.args_schema = _BrokenSchema()
+        with pytest.raises(RuntimeError, match="surprise"):
+            _correct_tool_args(tool, {"cmd": "ls"})
+
 
 # ---------------------------------------------------------------------------
 # Duplicate tool call detection

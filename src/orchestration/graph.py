@@ -1171,7 +1171,13 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
             expected = schema.__fields__  # Pydantic v1
         if not expected:
             return args
-    except Exception:
+    except (AttributeError, TypeError) as exc:
+        tool_name = str(getattr(tool, "name", "") or "<unknown_tool>")
+        get_logger().warning(
+            "_correct_tool_args: schema introspection failed for tool %r: %s — returning args unchanged",
+            tool_name,
+            exc,
+        )
         return args
 
     expected = dict(expected)
