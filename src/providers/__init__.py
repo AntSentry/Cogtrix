@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import threading
+import time
 from typing import TYPE_CHECKING, Any
 
 from src.providers.defaults import (
@@ -35,6 +36,7 @@ __all__ = [
     "CHAT_MODELS",
     "EMBEDDING_MODELS",
     "BASE_URLS",
+    "RetryableChatModel",
     "create_chat_model",
     "create_chat_model_from_configs",
     "create_embeddings",
@@ -75,6 +77,119 @@ def _load_provider(provider_type: str) -> Any:
         module = importlib.import_module(module_path)
         _provider_cache[provider_type] = module
         return module
+
+
+# ── Retryable chat model wrapper ─────────────────────────────────────
+
+
+class RetryableChatModel:
+    """Wrap a LangChain chat model with HTTP-aware retry logic.
+
+    Retries on transient server errors (502, 503) with exponential backoff.
+    Does **not** retry on permanent errors (500, 400, 401, 403, 404).
+
+    Attributes:
+        _MAX_RETRIES: Maximum number of total attempts (default 3).
+        _BASE_DELAY: Initial backoff delay in seconds (doubles each retry).
+    """
+
+    _MAX_RETRIES: int = 3
+    _BASE_DELAY: float = 1.0
+
+    def __init__(self, llm: Any) -> None:
+        """Wrap an existing LangChain chat model instance.
+
+        Args:
+            llm: A LangChain ``BaseChatModel`` instance.
+        """
+        self._llm = llm
+
+    def __getattr__(self, name: str) -> Any:
+        """Delegate attribute access to the wrapped LLM."""
+        return getattr(self._llm, name)
+
+    @staticmethod
+    def _should_retry(exception: Exception) -> bool:
+        """Determine whether an exception represents a transient error.
+
+        Retryable: 503 Service Unavailable, 502 Bad Gateway
+        Not retryable: 500 Internal Server Error (and other 4xx/5xx codes)
+
+        Args:
+            exception: The exception raised by the underlying LLM.
+
+        Returns:
+            ``True`` if the error is transient and worth retrying.
+        """
+        error_str = str(exception).lower()
+        # 502 Bad Gateway / 503 Service Unavailable — transient infrastructure issues
+        if "502" in error_str or "503" in error_str:
+            return True
+        if "bad gateway" in error_str or "service unavailable" in error_str:
+            return True
+        return False
+
+    def invoke(self, *args: Any, **kwargs: Any) -> Any:
+        """Invoke the wrapped LLM with retry on transient failures.
+
+        Args:
+            *args: Positional arguments forwarded to the underlying ``invoke``.
+            **kwargs: Keyword arguments forwarded to the underlying ``invoke``.
+
+        Returns:
+            The LLM response returned by the underlying model.
+
+        Raises:
+            The last exception if all retry attempts are exhausted or the
+            error is not retryable.
+        """
+        last_exception: Exception | None = None
+        for attempt in range(self._MAX_RETRIES):
+            try:
+                return self._llm.invoke(*args, **kwargs)
+            except Exception as exc:
+                last_exception = exc
+                if not self._should_retry(exc) or attempt >= self._MAX_RETRIES - 1:
+                    raise
+                delay = self._BASE_DELAY * (2**attempt)
+                time.sleep(delay)
+
+        # Should be unreachable — raise last known exception as safety net
+        if last_exception is not None:
+            raise last_exception
+        raise RuntimeError("RetryableChatModel.invoke: unexpected retry exhaustion")
+
+    async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
+        """Async version of :meth:`invoke` with retry on transient failures.
+
+        Args:
+            *args: Positional arguments forwarded to ``ainvoke``.
+            **kwargs: Keyword arguments forwarded to ``ainvoke``.
+
+        Returns:
+            The LLM response returned by the underlying model.
+
+        Raises:
+            The last exception if all retry attempts are exhausted or the
+            error is not retryable.
+        """
+        import asyncio
+
+        last_exception: Exception | None = None
+        for attempt in range(self._MAX_RETRIES):
+            try:
+                return await self._llm.ainvoke(*args, **kwargs)
+            except Exception as exc:
+                last_exception = exc
+                if not self._should_retry(exc) or attempt >= self._MAX_RETRIES - 1:
+                    raise
+                delay = self._BASE_DELAY * (2**attempt)
+                await asyncio.sleep(delay)
+
+        # Should be unreachable — raise last known exception as safety net
+        if last_exception is not None:
+            raise last_exception
+        raise RuntimeError("RetryableChatModel.ainvoke: unexpected retry exhaustion")
 
 
 # ── Public helpers ───────────────────────────────────────────────────
