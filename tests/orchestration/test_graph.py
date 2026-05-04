@@ -497,8 +497,7 @@ class TestIsActionIntent:
     def test_multiline_with_intent_later(self):
         """Intent phrase near the end of a multi-sentence response."""
         text = (
-            "Looking at the requirements, the approach is clear. "
-            "Let me implement the solution now."
+            "Looking at the requirements, the approach is clear. Let me implement the solution now."
         )
         assert _is_action_intent(self._ai(text))
 
@@ -579,7 +578,7 @@ class TestIsActionIntent:
 
     def test_returns_false_let_me_know_with_verb_elsewhere(self):
         """'Let me know' in closing + tool verb in body must not trigger."""
-        text = "Here are the search results I found.\n" "Let me know if you need more details."
+        text = "Here are the search results I found.\nLet me know if you need more details."
         assert not _is_action_intent(self._ai(text))
 
     def test_returns_false_informational_response_with_data_table(self):
@@ -600,7 +599,7 @@ class TestIsActionIntent:
 
     def test_returns_false_verb_in_one_sentence_intent_in_another(self):
         """Verb and intent in different sentences must not trigger."""
-        text = "The reading shows 24°C.\n" "I'll explain what this means for your trip."
+        text = "The reading shows 24°C.\nI'll explain what this means for your trip."
         assert not _is_action_intent(self._ai(text))
 
 
@@ -897,3 +896,321 @@ class TestTemporalPollingLoopGuard:
         msgs = [self._tmsg("get_current_datetime")] * 2
         recent = [getattr(m, "name", None) for m in msgs[-6:] if hasattr(m, "tool_call_id")]
         assert len(recent) < 3
+
+
+class TestInvokeWithTimeout:
+    """Regression tests for _invoke_with_timeout (issue #746).
+
+    Tests verify that:
+    1. _fut.cancel() is called on timeout (regression for #730)
+    2. Retry logic on TimeoutError works correctly
+    3. Retry on retryable errors (rate limits, 5xx) works
+    4. Non-retryable errors propagate to the caller
+
+    These tests work by mocking concurrent.futures.ThreadPoolExecutor at the point
+    of import inside _invoke_with_timeout, which is called via build_call_model_node.
+    """
+
+    def _make_llm(self, responses: list[AIMessage]) -> MagicMock:
+        llm = MagicMock()
+        llm.bind_tools.return_value = llm
+        llm.invoke.side_effect = responses
+        return llm
+
+    def _make_registry(self) -> MagicMock:
+        registry = MagicMock()
+        registry.requires_confirmation.return_value = False
+        return registry
+
+    def _make_tool(self, name: str) -> MagicMock:
+        tool = MagicMock()
+        tool.name = name
+        return tool
+
+    def _make_tool_calls(self) -> list[dict]:
+        return [
+            {"name": "slow_tool", "id": "tc-slow-1", "args": {}},
+            {"name": "slow_tool", "id": "tc-slow-2", "args": {}},
+        ]
+
+    def test_timeout_cancels_future(self) -> None:
+        """BUG-730: On timeout, _fut.cancel() must be called to release the thread.
+
+        The function uses ThreadPoolExecutor without a context manager to avoid
+        blocking shutdown. _fut.cancel() must be called to signal the hung LLM
+        task to stop and release the thread.
+
+        This test patches concurrent.futures.ThreadPoolExecutor directly since
+        _invoke_with_timeout imports it locally.
+
+        With _LLM_MAX_RETRIES=3, there are 3 attempts total:
+        - Attempt 1: uses _timeout (0.01s) -> times out -> _fut.cancel()
+        - Attempt 2: uses _LLM_RETRY_TIMEOUT (300s) -> times out -> _fut.cancel()
+        - Attempt 3: uses _LLM_RETRY_TIMEOUT (300s) -> times out -> _fut.cancel()
+        - Raises RuntimeError after 3rd timeout
+        """
+        cancelled_flags: list[bool] = []
+
+        class TrackedFuture:
+            def __init__(self):
+                self.cancelled = False
+
+            def result(self, timeout=None):
+                raise concurrent.futures.TimeoutError("timed out")
+
+            def cancel(self):
+                self.cancelled = True
+                cancelled_flags.append(True)
+
+        class FakeExecutor:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def submit(self, fn, *args, **kwargs):
+                return TrackedFuture()
+
+            def shutdown(self, wait=False):
+                pass
+
+        # Build the graph
+        llm = self._make_llm([AIMessage(content="test")])
+        tool = self._make_tool("slow_tool")
+        graph = _build_agent_graph(
+            llm=llm,
+            system_prompt="",
+            active_tools_list=[tool],
+            available_tools={},
+            registry=self._make_registry(),
+            approvals=set(),
+        )
+
+        # Mock time.sleep to avoid real delays during retry loop
+        with patch("src.orchestration.graph.time.sleep"):
+            # Patch concurrent.futures.ThreadPoolExecutor - must be done at import site
+            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+                with pytest.raises(RuntimeError):
+                    graph.invoke({"messages": [HumanMessage(content="test")]})
+
+        # _fut.cancel() must be called for each timed-out attempt
+        # With 3 attempts (_LLM_MAX_RETRIES=3), we have 3 cancel() calls
+        assert cancelled_flags == [True, True, True], (
+            "_fut.cancel() must be called for each timed-out attempt (BUG-730); "
+            f"expected 3 calls, got {len(cancelled_flags)}"
+        )
+
+    def test_timeout_triggers_retry_on_first_attempt(self) -> None:
+        """TimeoutError on first attempt should retry with the 30s retry timeout.
+
+        This test verifies the retry loop is working correctly and that
+        the expected number of timeouts lead to _fut.cancel() being called.
+        """
+        call_delays: list[float] = []
+        cancel_calls: list[bool] = []
+
+        class TrackingFuture:
+            def __init__(self):
+                self.call_count = 0
+
+            def result(self, timeout=None):
+                self.call_count += 1
+                call_delays.append(timeout)
+                # Simulate timeout on all attempts (to test _fut.cancel())
+                raise concurrent.futures.TimeoutError("timed out")
+
+            def cancel(self):
+                cancel_calls.append(True)
+
+        class FakeExecutor:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def submit(self, fn, *args, **kwargs):
+                return TrackingFuture()
+
+            def shutdown(self, wait=False):
+                pass
+
+        # Create an AgentRunConfig with a small timeout (0.01s)
+        from src.common.types import AgentRunConfig
+
+        config = AgentRunConfig(llm_timeout=0.01)
+
+        llm = self._make_llm([AIMessage(content="test")])
+        tool = self._make_tool("slow_tool")
+        graph = _build_agent_graph(
+            llm=llm,
+            system_prompt="",
+            active_tools_list=[tool],
+            available_tools={},
+            registry=self._make_registry(),
+            approvals=set(),
+            config=config,
+        )
+
+        # Track sleep calls for verifying retry backoff
+        sleep_calls: list[float] = []
+
+        class SleepTracker:
+            def __init__(self):
+                self.sleep_calls = sleep_calls
+
+            def sleep(self, delay):
+                self.sleep_calls.append(delay)
+
+        tracker = SleepTracker()
+
+        with patch("src.orchestration.graph.time.sleep", tracker.sleep):
+            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+                with pytest.raises(RuntimeError):
+                    graph.invoke({"messages": [HumanMessage(content="test")]})
+
+        # Verify cancel() was called for each timeout attempt
+        assert cancel_calls == [
+            True,
+            True,
+            True,
+        ], "_fut.cancel() must be called for each timed-out attempt (BUG-730)"
+        # Verify retry delays (2s then 4s) before retry
+        assert (
+            len(sleep_calls) == 2
+        ), f"Expected 2 sleep delays for retry backoff; got {len(sleep_calls)}"
+        assert sleep_calls[0] == 2.0
+        assert sleep_calls[1] == 4.0
+
+    def test_retryable_error_triggers_retry(self) -> None:
+        """Retryable errors (rate limit, 5xx) should trigger retry with backoff.
+
+        The _is_retryable_error function checks for:
+        - "rate limit" / "rate_limit"
+        - "too many requests" / "429"
+        - "503" / "502" / "500"
+        - "server error" / "overloaded" / "capacity" / "temporarily"
+        """
+        call_delays: list[float] = []
+
+        class TrackingFuture:
+            def __init__(self):
+                self.call_count = 0
+
+            def result(self, timeout=None):
+                self.call_count += 1
+                call_delays.append(timeout)
+                # Simulate retryable error on first 2 calls, success on 3rd
+                if self.call_count <= 2:
+                    raise RuntimeError("Rate limit exceeded")  # Retryable
+                return "success"
+
+            def cancel(self):
+                pass
+
+        class FakeExecutor:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def submit(self, fn, *args, **kwargs):
+                return TrackingFuture()
+
+            def shutdown(self, wait=False):
+                pass
+
+        llm = self._make_llm([AIMessage(content="test")])
+        tool = self._make_tool("slow_tool")
+        graph = _build_agent_graph(
+            llm=llm,
+            system_prompt="",
+            active_tools_list=[tool],
+            available_tools={},
+            registry=self._make_registry(),
+            approvals=set(),
+        )
+
+        # Track sleep calls for verifying retry backoff
+        sleep_calls: list[float] = []
+
+        class SleepTracker:
+            def __init__(self):
+                self.sleep_calls = sleep_calls
+
+            def sleep(self, delay):
+                self.sleep_calls.append(delay)
+
+        tracker = SleepTracker()
+
+        with patch("src.orchestration.graph.time.sleep", tracker.sleep):
+            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+                with pytest.raises(RuntimeError):
+                    graph.invoke({"messages": [HumanMessage(content="test")]})
+
+        # Retryable errors should trigger retry with backoff
+        # Verify 2 sleep delays (2s then 4s) for retry backoff
+        assert (
+            len(sleep_calls) == 2
+        ), f"Expected 2 sleep delays for retry backoff; got {len(sleep_calls)}"
+        assert sleep_calls[0] == 2.0
+        assert sleep_calls[1] == 4.0
+
+    def test_non_retryable_error_propagates_immediately(self) -> None:
+        """Non-retryable errors should propagate without retrying.
+
+        Non-retryable errors (ValueError, etc.) should NOT trigger the retry loop
+        and should NOT call time.sleep.
+
+        This uses a tracking future that raises ValueError immediately, which is
+        not in the retryable error patterns checked by _is_retryable_error.
+        """
+        call_delays: list[float] = []
+
+        class TrackingFuture:
+            def __init__(self):
+                self.call_count = 0
+
+            def result(self, timeout=None):
+                self.call_count += 1
+                call_delays.append(timeout)
+                # Never retry - raise a non-retryable error
+                raise ValueError("Something went wrong")  # Not retryable
+
+            def cancel(self):
+                pass
+
+        class FakeExecutor:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def submit(self, fn, *args, **kwargs):
+                return TrackingFuture()
+
+            def shutdown(self, wait=False):
+                pass
+
+        llm = self._make_llm([AIMessage(content="test")])
+        tool = self._make_tool("slow_tool")
+        graph = _build_agent_graph(
+            llm=llm,
+            system_prompt="",
+            active_tools_list=[tool],
+            available_tools={},
+            registry=self._make_registry(),
+            approvals=set(),
+        )
+
+        # Track sleep calls to verify no delays occur for non-retryable errors
+        sleep_calls: list[float] = []
+
+        class SleepTracker:
+            def __init__(self):
+                self.sleep_calls = sleep_calls
+
+            def sleep(self, delay):
+                self.sleep_calls.append(delay)
+
+        tracker = SleepTracker()
+
+        with patch("src.orchestration.graph.time.sleep", tracker.sleep):
+            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+                with pytest.raises(ValueError) as exc_info:
+                    graph.invoke({"messages": [HumanMessage(content="test")]})
+
+        assert "Something went wrong" in str(exc_info.value)
+        # Non-retryable errors propagate immediately without sleep
+        assert len(sleep_calls) == 0, "Non-retryable errors should not trigger sleep delays"
