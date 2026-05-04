@@ -85,7 +85,7 @@ langchain-core==1.3.2
     #   langgraph-prebuilt
 langchain-ollama==1.0.1
     # via cogtrix
-langchain-openai==1.1.14
+langchain-openai==1.2.1
     # via cogtrix
 langchain-text-splitters==1.1.2
     # via
