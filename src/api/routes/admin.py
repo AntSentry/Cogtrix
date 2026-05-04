@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import base64
 import logging
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth import TokenData, require_admin
+from src.api.auth import TokenData, require_admin, require_superadmin
 from src.api.db import get_db
 from src.api.db.repositories.audit import AuditRepository
 from src.api.db.repositories.organization import OrganizationRepository
@@ -246,14 +247,12 @@ async def get_org_usage(
     Auth: admin bearer token required.
     Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
     """
-    from datetime import datetime as _dt
-
     from_dt = None
     to_dt = None
     if from_date:
-        from_dt = _dt.fromisoformat(from_date)
+        from_dt = datetime.fromisoformat(from_date)
     if to_date:
-        to_dt = _dt.fromisoformat(to_date)
+        to_dt = datetime.fromisoformat(to_date)
 
     repo = UsageRepository(db)
     totals = await repo.aggregate_by_org(org_id, from_date=from_dt, to_date=to_dt)
@@ -319,14 +318,12 @@ async def get_org_audit(
     Auth: admin bearer token required.
     Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
     """
-    from datetime import datetime as _dt
-
     from_dt = None
     to_dt = None
     if from_date:
-        from_dt = _dt.fromisoformat(from_date.replace("Z", "+00:00"))
+        from_dt = datetime.fromisoformat(from_date.replace("Z", "+00:00"))
     if to_date:
-        to_dt = _dt.fromisoformat(to_date.replace("Z", "+00:00"))
+        to_dt = datetime.fromisoformat(to_date.replace("Z", "+00:00"))
 
     repo = AuditRepository(db)
 
