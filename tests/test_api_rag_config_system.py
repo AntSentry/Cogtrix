@@ -996,14 +996,14 @@ class TestSystemInfo:
         assert resp.json()["data"]["uptime_s"] >= 0
 
     def test_version_matches_package_version(self) -> None:
-        from src._version import __version__
+        from src._version import get_version_string
 
         with _api_client() as (client, admin_token, _):
             resp = client.get(
                 "/api/v1/system/info",
                 headers={"Authorization": f"Bearer {admin_token}"},
             )
-        assert resp.json()["data"]["version"] == __version__
+        assert resp.json()["data"]["version"] == get_version_string()
 
     def test_debug_field_reflects_config(self) -> None:
         with _api_client() as (client, admin_token, _):

@@ -13,8 +13,13 @@ class SystemInfoOut(BaseModel):
 
     version: str = Field(
         ...,
-        description="Cogtrix version string.",
-        examples=["0.1.14"],
+        description="Cogtrix version string including commit hash when available.",
+        examples=["0.1.14", "0.2.6+abc1234"],
+    )
+    commit: str | None = Field(
+        default=None,
+        description="Short git commit hash (7 chars), or null when unavailable.",
+        examples=["abc1234"],
     )
     api_version: str = Field(
         ...,
