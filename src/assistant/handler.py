@@ -154,6 +154,7 @@ class MessageHandler:
         self._guardrails = guardrails if guardrails is not None else GuardrailPipeline({})
         self._agent_runner: AgentRunner = agent_runner
         self._parallel_tool_execution = parallel_tool_execution
+        self._config = config  # Store config for recall threshold access
         self._services_config: dict[str, Any] = services_config or {}
         github_cfg = self._services_config.get("github", {}) if self._services_config else {}
         self._github_default_repo: str = str(github_cfg.get("default_repo", "")).strip()
@@ -302,7 +303,11 @@ class MessageHandler:
         if self._knowledge_store:
             try:
                 recall_k = 5
-                knowledge = self._knowledge_store.recall(msg.text, k=recall_k)
+                # Get threshold from config, fall back to store default (0.25)
+                recall_threshold = self._config.get("vector_recall_threshold", 0.25)
+                knowledge = self._knowledge_store.recall(
+                    msg.text, k=recall_k, score_threshold=recall_threshold
+                )
                 if knowledge:
                     section = f"Known facts (learned over time):\n{knowledge}"
                     combined_prefix = (
@@ -751,9 +756,10 @@ class MessageHandler:
 
         if do_extract and sanitized_for_knowledge is not None:
             try:
-                self._knowledge_store.extract_and_store(
-                    sanitized_for_knowledge, response_for_memory, session.session_key
-                )  # type: ignore[union-attr]
+                if self._knowledge_store is not None:
+                    self._knowledge_store.extract_and_store(
+                        sanitized_for_knowledge, response_for_memory, session.session_key
+                    )
             except Exception as exc:
                 log.debug("Knowledge extraction failed: %s", exc)
 
