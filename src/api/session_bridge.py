@@ -129,9 +129,8 @@ async def warm_session(record: ApiSessionRecord, app_state: Any) -> ApiSession:
         )
 
         if llm is None:
-            log.error(
-                "LLM could not be created for session %s — check provider config and API keys",
-                record.id,
+            raise RuntimeError(
+                f"LLM could not be created for session {record.id} — check provider config and API keys"
             )
 
         # 5. Build AgentRunConfig
@@ -208,8 +207,7 @@ def _build_llm(config: dict, app_state: Any) -> Any:
 
         app_cfg = getattr(app_state, "config", None)
         if app_cfg is None:
-            log.warning("Could not build LLM for session: app config not loaded")
-            return None
+            raise RuntimeError("Could not build LLM for session: app config not loaded")
 
         session_model = config.get("model")
 
@@ -219,13 +217,11 @@ def _build_llm(config: dict, app_state: Any) -> Any:
             else:
                 pc, mc = app_cfg.resolve_llm_config()
         except (ValueError, AttributeError) as exc:
-            log.warning("Could not resolve LLM config: %s", exc)
-            return None
+            raise RuntimeError(f"Could not resolve LLM config: {exc}") from exc
 
         return create_chat_model_from_configs(pc, mc, streaming=True)
     except Exception as exc:
-        log.warning("Could not build LLM for session: %s", exc)
-        return None
+        raise RuntimeError(f"Could not build LLM for session: {exc}") from exc
 
 
 def _build_run_config(
@@ -519,7 +515,11 @@ class ApiSessionRegistry:
             if record is None:
                 return None
 
-            session = await warm_session(record, self._app_state)
+            try:
+                session = await warm_session(record, self._app_state)
+            except Exception as exc:
+                log.error("Failed to warm session %s: %s", session_id, exc)
+                return None
 
             discarded: ApiSession | None = None
             async with self._lock:
