@@ -9,7 +9,7 @@ from src.agent.safety import (
     ConfirmationResult,
     ConfirmationUI,
     UserCancelledRun,
-    _confirmation_lock,
+    _get_confirmation_lock,
     create_safe_tool_wrapper,
     run_confirmation_prompt,
 )
@@ -133,8 +133,8 @@ class TestCreateSafeToolWrapper:
         assert isinstance(stub, ConfirmationUI)
 
     def test_confirmation_lock_is_lock(self):
-        """_confirmation_lock is a threading.Lock."""
-        assert isinstance(_confirmation_lock, type(threading.Lock()))
+        """_get_confirmation_lock returns a threading.Lock."""
+        assert isinstance(_get_confirmation_lock(), type(threading.Lock()))
 
     def test_approved_session_adds_to_approvals(self):
         """Choosing 'a' adds the tool name to approvals."""
@@ -409,3 +409,131 @@ class TestRunConfirmationPromptExtended:
         ui = self._make_ui("d")
         result = run_confirmation_prompt("shell", {}, ui)
         assert result == ConfirmationResult.DENIED_DISABLE
+
+
+class TestConfirmationLockScope:
+    """Tests that the confirmation lock is per-thread and does not serialize
+    across concurrent sessions."""
+
+    def _make_tool(self, name="test_tool"):
+        tool = MagicMock()
+        tool.name = name
+        tool.description = "A test tool"
+        tool.args_schema = None
+        tool.func = lambda *args, **kwargs: "executed"
+        return tool
+
+    def _make_registry(self, confirms=True):
+        reg = MagicMock()
+        reg.requires_confirmation.return_value = confirms
+        return reg
+
+    def test_per_thread_locks_are_distinct(self):
+        """Each thread receives a distinct lock object."""
+        lock_a = _get_confirmation_lock()
+        lock_b = _get_confirmation_lock()
+        # Same thread -> same lock
+        assert lock_a is lock_b
+
+        locks: list[threading.Lock] = []
+
+        def collect_lock():
+            locks.append(_get_confirmation_lock())
+
+        t1 = threading.Thread(target=collect_lock)
+        t2 = threading.Thread(target=collect_lock)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        assert len(locks) == 2
+        assert locks[0] is not locks[1]
+        assert locks[0] is not lock_a
+        assert locks[1] is not lock_a
+
+    def test_concurrent_sessions_do_not_block(self):
+        """A slow prompt in session A must not block tool execution in session B."""
+        import time
+        from unittest.mock import patch
+
+        tool_a = self._make_tool("tool_a")
+        tool_b = self._make_tool("tool_b")
+        reg = self._make_registry(confirms=True)
+
+        ss_a = SessionState()
+        ss_b = SessionState()
+        approvals_a: set[str] = set()
+        approvals_b: set[str] = set()
+
+        # UI for A will block for 0.5 s simulating a human reading the prompt
+        ui_a = _StubUI("y")
+        ui_b = _StubUI("y")
+
+        # Patch run_confirmation_prompt for A to sleep, proving the lock is not held
+        original_prompt = run_confirmation_prompt
+
+        def slow_prompt(name, inp, ui):
+            time.sleep(0.3)
+            return original_prompt(name, inp, ui)
+
+        wrapped_a = create_safe_tool_wrapper(
+            tool_a, "tool_a", reg, approvals_a, session_state=ss_a, ui=ui_a
+        )
+        wrapped_b = create_safe_tool_wrapper(
+            tool_b, "tool_b", reg, approvals_b, session_state=ss_b, ui=ui_b
+        )
+
+        results: dict[str, object] = {}
+
+        def run_a():
+            with patch("src.agent.safety.run_confirmation_prompt", slow_prompt):
+                results["a"] = wrapped_a.invoke({})
+
+        def run_b():
+            results["b"] = wrapped_b.invoke({})
+
+        start = time.monotonic()
+        t_a = threading.Thread(target=run_a)
+        t_b = threading.Thread(target=run_b)
+        t_a.start()
+        t_b.start()
+        t_a.join()
+        t_b.join()
+        elapsed = time.monotonic() - start
+
+        # If the locks were global, B would have to wait for A's 0.3 s sleep.
+        # With per-thread locks they should finish in roughly < 0.5 s total.
+        assert elapsed < 0.55, f"elapsed {elapsed:.2f}s — looks like global lock contention"
+        assert "executed" in str(results["a"])
+        assert "executed" in str(results["b"])
+
+    def test_fast_path_still_thread_safe(self):
+        """Concurrent mutations to approvals and session_state remain safe."""
+        tool = self._make_tool("test_tool")
+        reg = self._make_registry(confirms=True)
+        ss = SessionState()
+        approvals: set[str] = set()
+        ui = _StubUI("a")  # approve for session
+
+        wrapped = create_safe_tool_wrapper(
+            tool, "test_tool", reg, approvals, session_state=ss, ui=ui
+        )
+
+        errors: list[Exception] = []
+
+        def run():
+            try:
+                wrapped.invoke({})
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert not errors
+        assert "test_tool" in approvals
+        assert ss.deny_all is False

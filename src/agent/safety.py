@@ -127,7 +127,15 @@ class UserCancelledRun(Exception):
 
 LAST_KEYS: frozenset[str] = frozenset({"content", "body", "text", "code", "data"})
 
-_confirmation_lock = threading.Lock()
+_confirmation_lock_local = threading.local()
+
+
+def _get_confirmation_lock() -> threading.Lock:
+    """Return a per-thread lock so concurrent sessions do not block each other."""
+    if not hasattr(_confirmation_lock_local, "lock"):
+        _confirmation_lock_local.lock = threading.Lock()
+    return _confirmation_lock_local.lock
+
 
 _DIFF_TOOL_NAMES = frozenset({"write_file", "patch_file"})
 _GIT_WRITE_TOOLS = _DIFF_TOOL_NAMES  # tools eligible for git-native auto-commit
@@ -289,35 +297,47 @@ def create_safe_tool_wrapper(
                             ui.pause_spinner()
                         except Exception:
                             pass
-                    with _confirmation_lock:
+                    # Phase 1: fast state checks under lock
+                    need_prompt = False
+                    with _get_confirmation_lock():
                         if ss.is_denied(tool_name):
                             return "User denied execution"
                         if tool_name in approvals:
                             pass
                         else:
-                            if ui is None:
-                                log.warning(
-                                    "Tool '%s' requires confirmation but no UI is available"
-                                    " — denying silently",
-                                    tool_name,
-                                )
+                            need_prompt = True
+
+                    # Phase 2: slow I/O outside lock
+                    if need_prompt:
+                        if ui is None:
+                            log.warning(
+                                "Tool '%s' requires confirmation but no UI is available"
+                                " — denying silently",
+                                tool_name,
+                            )
+                            return "User denied execution"
+
+                        if kwargs:
+                            tool_input = kwargs
+                        else:
+                            tool_input = args[0] if args else {}
+
+                        # Show diff preview for file-write tools
+                        if tool_name in _DIFF_TOOL_NAMES:
+                            diff_result = _compute_file_diff(tool_name, tool_input)
+                            if diff_result is not None:
+                                _diff_path, _diff_lines = diff_result
+                                ui.show_diff_preview(_diff_path, _diff_lines)
+
+                        result = run_confirmation_prompt(tool_name, tool_input, ui)
+
+                        # Phase 3: commit decision under lock
+                        with _get_confirmation_lock():
+                            if ss.is_denied(tool_name):
                                 return "User denied execution"
-
-                            if kwargs:
-                                tool_input = kwargs
-                            else:
-                                tool_input = args[0] if args else {}
-
-                            # Show diff preview for file-write tools
-                            if tool_name in _DIFF_TOOL_NAMES:
-                                diff_result = _compute_file_diff(tool_name, tool_input)
-                                if diff_result is not None:
-                                    _diff_path, _diff_lines = diff_result
-                                    ui.show_diff_preview(_diff_path, _diff_lines)
-
-                            result = run_confirmation_prompt(tool_name, tool_input, ui)
-
-                            if result == ConfirmationResult.APPROVED_SESSION:
+                            if tool_name in approvals:
+                                pass
+                            elif result == ConfirmationResult.APPROVED_SESSION:
                                 approvals.add(tool_name)
                                 ui.show_message(
                                     f"✓ Approved '{tool_name}' for this session", "green"
