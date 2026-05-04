@@ -72,7 +72,13 @@ def _load_prompt_value(value: str, allowed_roots: list[Path] | None = None) -> s
                 )
                 return ""
         try:
-            return path.read_text(encoding="utf-8").strip()
+            content = path.read_text(encoding="utf-8").strip()
+            if not content:
+                log.warning(
+                    "Contact prompt file %s exists but is empty — returning None to caller",
+                    path,
+                )
+            return content
         except OSError as exc:
             log.warning("Failed to read contact prompt file %s: %s", path, exc)
             return ""
