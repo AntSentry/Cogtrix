@@ -431,6 +431,8 @@ def _estimate_msg_tokens(msg: Any) -> int:
 
 def _truncate_content(content: str, max_tokens: int) -> str:
     """Truncate a string to roughly *max_tokens* (at ~4 chars/token)."""
+    if max_tokens <= 0:
+        return content
     max_chars = max_tokens * 4
     if len(content) <= max_chars:
         return content

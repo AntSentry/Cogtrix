@@ -277,6 +277,12 @@ class TestTruncateContent:
         text = "a" * (max_tokens * 4)  # exactly at limit
         assert _truncate_content(text, max_tokens) == text
 
+    def test_non_positive_max_tokens_returns_unchanged(self):
+        text = "hello world"
+        assert _truncate_content(text, max_tokens=0) == text
+        assert _truncate_content(text, max_tokens=-1) == text
+        assert _truncate_content(text, max_tokens=-100) == text
+
 
 # ---------------------------------------------------------------------------
 # prepare_messages_with_context
