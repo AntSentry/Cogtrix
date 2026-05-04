@@ -253,7 +253,7 @@ class TestOutboundPrValidation:
         channel.send.return_value = SendResult(ok=True, message_id="m-1")
         handler, _ = self._handler("Project status: PR #508 is still open.")
 
-        def _fake_run(cmd, capture_output, text, check):
+        def _fake_run(cmd, capture_output, text, check, timeout):
             result = MagicMock()
             result.returncode = 0
             result.stdout = "508\n"
@@ -283,7 +283,7 @@ class TestOutboundPrValidation:
         channel.send.return_value = SendResult(ok=True, message_id="m-2")
         handler, _ = self._handler("Project status: PR #508 and PR #999 are listed.")
 
-        def _fake_run(cmd, capture_output, text, check):
+        def _fake_run(cmd, capture_output, text, check, timeout):
             result = MagicMock()
             pr_number = int(cmd[2].split("/")[-1])
             if pr_number == 508:
@@ -320,7 +320,7 @@ class TestOutboundPrValidation:
         channel.send.return_value = SendResult(ok=True, message_id="m-3")
         handler, _ = self._handler("Project status: PR#123 is referenced without space.")
 
-        def _fake_run(cmd, capture_output, text, check):
+        def _fake_run(cmd, capture_output, text, check, timeout):
             result = MagicMock()
             pr_number = int(cmd[2].split("/")[-1])
             if pr_number == 123:

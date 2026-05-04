@@ -253,9 +253,12 @@ class MessageHandler:
             ".number",
         ]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5)
         except FileNotFoundError:
             log.debug("PR validation skipped — gh CLI not available")
+            return True
+        except subprocess.TimeoutExpired:
+            log.warning("PR validation timed out for #%d — network may be unavailable", pr_number)
             return True
 
         if result.returncode != 0:
