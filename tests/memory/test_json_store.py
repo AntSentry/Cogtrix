@@ -72,11 +72,19 @@ class TestMessageToDict:
         assert d["tool_call_id"] == "tc1"
 
     def test_tool_message_non_string_content(self):
+        """ToolMessage with list content must survive round-trip as a list."""
         if not _LC_AVAILABLE:
             pytest.skip("langchain not installed")
         msg = ToolMessage(content=["list", "content"], name="t", tool_call_id="tc2")
         d = _message_to_dict(msg)
-        assert isinstance(d["content"], str)
+        # Content should remain a list, not be converted to string
+        assert isinstance(d["content"], list)
+        assert d["content"] == ["list", "content"]
+        # Full round-trip
+        restored = _dict_to_message(d)
+        assert isinstance(restored, ToolMessage)
+        assert isinstance(restored.content, list)
+        assert restored.content == ["list", "content"]
 
     def test_plain_dict_human(self):
         d = _message_to_dict({"type": "human", "content": "hi"})
@@ -313,4 +321,5 @@ class TestJsonFileMemoryStore:
         store = JsonFileMemoryStore(base_dir=str(tmp_path))
         long_id = "a" * 300
         path = store._session_path(long_id)
-        assert len(path.stem) <= 128
+        # Path truncation is capped at 200 chars per path_safety.py
+        assert len(path.stem) <= 200

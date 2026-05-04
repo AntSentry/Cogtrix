@@ -62,7 +62,11 @@ def _message_to_dict(msg: Any) -> dict:
     if ToolMessage is not None and isinstance(msg, ToolMessage):
         d: dict[str, Any] = {
             "type": "tool",
-            "content": msg.content if isinstance(msg.content, str) else str(msg.content or ""),
+            "content": (
+                msg.content
+                if isinstance(msg.content, list)
+                else (msg.content if msg.content else "")
+            ),
             "name": getattr(msg, "name", ""),
             "tool_call_id": getattr(msg, "tool_call_id", ""),
         }
@@ -73,7 +77,10 @@ def _message_to_dict(msg: Any) -> dict:
         is_human = HumanMessage is not None and isinstance(msg, HumanMessage)
         role = "human" if is_human else "ai"
         ts = (msg.additional_kwargs or {}).get("_ts")
-        content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+        # Preserve list content as JSON array; string stays as string
+        content: str | list = (
+            msg.content if isinstance(msg.content, list) else (msg.content if msg.content else "")
+        )
         d = {"type": role, "content": content}
 
         # Preserve tool_calls on AIMessages so the agent can see its
@@ -136,6 +143,7 @@ def _dict_to_message(data: dict) -> Any:
 
     # ── ToolMessage ───────────────────────────────────────────────
     if msg_type == "tool" and ToolMessage is not None:
+        # content can be str or list; pass through as-is
         return ToolMessage(
             content=content,
             name=data.get("name", ""),
@@ -149,6 +157,7 @@ def _dict_to_message(data: dict) -> Any:
         if rc:
             additional["reasoning_content"] = rc
         tool_calls_data = data.get("tool_calls")
+        # content can be str or list; pass through as-is
         if tool_calls_data:
             return AIMessage(
                 content=content,
@@ -159,6 +168,7 @@ def _dict_to_message(data: dict) -> Any:
 
     # ── HumanMessage ──────────────────────────────────────────────
     if HumanMessage is not None:
+        # content can be str or list; pass through as-is
         return HumanMessage(content=content, additional_kwargs=additional)
 
     # ── Fallback (no LangChain) ───────────────────────────────────
