@@ -285,7 +285,13 @@ def roll_forward(
         if isinstance(c, str):
             return _chars_to_tokens(len(c))
         if isinstance(c, list):
-            return _chars_to_tokens(sum(len(s) for s in c if isinstance(s, str)))
+            total = 0
+            for item in c:
+                if isinstance(item, str):
+                    total += len(item)
+                elif isinstance(item, dict):
+                    total += len(item.get("text", ""))
+            return _chars_to_tokens(total)
         return 0
 
     def _is_tool_message(msg: Any) -> bool:

@@ -90,7 +90,13 @@ def _msg_tokens(msg: Any) -> int:
     if isinstance(c, str):
         return max(1, len(c) // _CHARS_PER_TOKEN)
     if isinstance(c, list):
-        return max(1, sum(len(s) for s in c if isinstance(s, str)) // _CHARS_PER_TOKEN)
+        total = 0
+        for item in c:
+            if isinstance(item, str):
+                total += len(item)
+            elif isinstance(item, dict):
+                total += len(item.get("text", ""))
+        return max(1, total // _CHARS_PER_TOKEN)
     return 1
 
 
