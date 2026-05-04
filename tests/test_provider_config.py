@@ -67,11 +67,21 @@ class TestProviderConfig:
         assert mc.model == "gpt-4.1"
 
     def test_to_dict_hides_api_key(self):
-        """Test that to_dict masks the API key."""
+        """Test that to_dict masks the API key with first-3+***+last-4."""
         cfg = ProviderConfig(
             name="openai",
             type="openai",
             api_key="sk-secret-key",
+        )
+        d = cfg.to_dict()
+        assert d["api_key"] == "sk-***-key"
+
+    def test_to_dict_masks_short_api_key(self):
+        """Test that to_dict masks short API keys entirely."""
+        cfg = ProviderConfig(
+            name="openai",
+            type="openai",
+            api_key="abc",
         )
         d = cfg.to_dict()
         assert d["api_key"] == "***"

@@ -150,11 +150,17 @@ class ProviderConfig:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize to dictionary."""
+        api_key: str | None = self.api_key
+        if api_key:
+            if len(api_key) < 10:
+                api_key = "***"
+            else:
+                api_key = api_key[:3] + "***" + api_key[-4:]
         return {
             "name": self.name,
             "type": self.type,
             "base_url": self.base_url,
-            "api_key": "***" if self.api_key else None,
+            "api_key": api_key,
             "tool_instructions": self.tool_instructions,
         }
 
