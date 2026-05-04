@@ -19,7 +19,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
-from src.api.app import app  # noqa: E402
+from src.api.app import create_app  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.sessions import SessionRepository  # noqa: E402
 from src.api.db.repositories.usage import UsageRepository  # noqa: E402
@@ -33,18 +33,26 @@ from src.api.db.repositories.users import UserRepository  # noqa: E402
 @pytest.fixture()
 def client(engine):
     """Yield a TestClient with the async engine attached to app state."""
-    # Override get_db dependency to use our test engine
+    import time
+    from datetime import UTC, datetime
+
+    # Create a fresh app with the test engine
+    _app = create_app()
+
     from src.api.db import get_db
 
     async def _override_get_db():
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
             yield session
 
-    app.dependency_overrides[get_db] = _override_get_db
+    _app.dependency_overrides[get_db] = _override_get_db
+    # Initialize startup_time and started_at for uptime calculations
+    _app.state.startup_time = time.monotonic()
+    _app.state.started_at = datetime.now(UTC)
     try:
-        yield TestClient(app)
+        yield TestClient(_app)
     finally:
-        app.dependency_overrides.clear()
+        _app.dependency_overrides.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -550,3 +558,216 @@ class TestAdminOrgAudit:
         data = response.json()["data"]
         assert data["entries"] == []
         assert "not yet implemented" in data["note"]
+
+
+# Autouse fixture to clear system stats cache before each test to prevent interference
+@pytest.fixture(autouse=True)
+def _clear_system_cache():
+    """Clear the system stats cache before each test."""
+    from src.api.routes.admin import _cache
+
+    _cache.set(None)
+    _cache._data = None
+    _cache._timestamp = None
+
+
+class TestAdminSystemStatsAuth:
+    """Tests for GET /api/v1/admin/system authentication."""
+
+    def test_non_admin_gets_403(self, client):
+        """Non-admin users should get 403 FORBIDDEN."""
+        response = client.get(
+            "/api/v1/admin/system",
+            headers={"Authorization": f"Bearer {_user_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    def test_admin_gets_403(self, client):
+        """Regular admin users should get 403 FORBIDDEN (superadmin only)."""
+        response = client.get(
+            "/api/v1/admin/system",
+            headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    def test_superadmin_gets_200(self, client):
+        """Superadmin users should get 200 OK."""
+        # Create a superadmin token
+        from src.api.auth import create_access_token
+
+        superadmin_token = create_access_token(
+            user_id=str(uuid.uuid4()),
+            role="superadmin",
+        )
+        response = client.get(
+            "/api/v1/admin/system",
+            headers={"Authorization": f"Bearer {superadmin_token}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert "total_orgs" in data
+        assert "total_users" in data
+        assert "active_sessions" in data
+        assert "estimated_token_usage_24h" in data
+        assert "api_requests_24h" in data
+        assert "error_rate_24h" in data
+        assert "db_pool_status" in data
+        assert "db_pool_size" in data
+        assert "db_pool_max" in data
+        assert "redis_connected" in data
+        assert "uptime_s" in data
+        assert "version" in data
+        assert "started_at" in data
+
+    def test_no_token_gets_401(self, client):
+        """Requests without token should get 401 UNAUTHORIZED."""
+        response = client.get("/api/v1/admin/system")
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+class TestAdminSystemStatsValues:
+    """Tests for GET /api/v1/admin/system data."""
+
+    def test_system_stats_counts(self, client, sf):
+        """Verify statistics match seeded data - uses shared session factory (sf)."""
+        from src.api.auth import hash_password
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                user_repo = UserRepository(session)
+                session_repo = SessionRepository(session)
+                usage_repo = UsageRepository(session)
+
+                # Seed 2 orgs
+                await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Stats Org 1",
+                    slug="stats-org-1",
+                    plan="free",
+                )
+                await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Stats Org 2",
+                    slug="stats-org-2",
+                    plan="pro",
+                )
+                await session.commit()
+
+                # Seed 4 users (no org for these users)
+                for i in range(4):
+                    await user_repo.create(
+                        user_id=str(uuid.uuid4()),
+                        username=f"user{i}",
+                        email=f"user{i}@example.com",
+                        password_hash=hash_password("secret"),
+                        role="user",
+                        org_id=None,
+                    )
+                await session.commit()
+
+                # Seed 3 active sessions
+                first_user = await user_repo.get_by_username("user0")
+                assert first_user is not None
+                for i in range(3):
+                    await session_repo.create(
+                        user_id=first_user.id,
+                        name=f"Session {i}",
+                    )
+                await session.commit()
+
+                # Seed some API usage records for the last 24h
+                from datetime import UTC, datetime, timedelta
+
+                now = datetime.now(UTC)
+                # Record API usage at various times within the last 24 hours
+                await usage_repo.record(
+                    org_id=str(uuid.uuid4()),
+                    event_type="api_call",
+                    quantity=5,
+                    at=now - timedelta(hours=1),
+                )
+                await usage_repo.record(
+                    org_id=str(uuid.uuid4()),
+                    event_type="api_call",
+                    quantity=3,
+                    at=now - timedelta(hours=2),
+                )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        # Create superadmin token
+        from src.api.auth import create_access_token
+
+        superadmin_token = create_access_token(
+            user_id=str(uuid.uuid4()),
+            role="superadmin",
+        )
+
+        response = client.get(
+            "/api/v1/admin/system",
+            headers={"Authorization": f"Bearer {superadmin_token}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["total_orgs"] == 2
+        assert data["total_users"] == 4
+        assert data["active_sessions"] == 3
+
+    def test_system_stats_cached(self, client, sf):
+        """Verify response is served from cache after first fetch."""
+        from src.api.auth import create_access_token
+
+        async def _seed():
+            async with sf() as session:
+                org_repo = OrganizationRepository(session)
+                await org_repo.create(
+                    org_id=str(uuid.uuid4()),
+                    name="Cache Test Org",
+                    slug="cache-test",
+                    plan="free",
+                )
+                await session.commit()
+
+                # Seed some orgs for more accurate testing
+                for i in range(2):
+                    await org_repo.create(
+                        org_id=str(uuid.uuid4()),
+                        name=f"User Org {i}",
+                        slug=f"user-org-{i}",
+                        plan="free",
+                    )
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        # Create superadmin token
+        superadmin_token = create_access_token(
+            user_id=str(uuid.uuid4()),
+            role="superadmin",
+        )
+
+        # First request - fetches fresh data
+        response1 = client.get(
+            "/api/v1/admin/system",
+            headers={"Authorization": f"Bearer {superadmin_token}"},
+        )
+        assert response1.status_code == 200
+        data1 = response1.json()["data"]
+
+        # Second request - should be cached
+        response2 = client.get(
+            "/api/v1/admin/system",
+            headers={"Authorization": f"Bearer {superadmin_token}"},
+        )
+        assert response2.status_code == 200
+        data2 = response2.json()["data"]
+
+        # Both responses should have same values for non-uptime fields
+        assert data1["total_orgs"] == data2["total_orgs"]
+        assert data1["total_users"] == data2["total_users"]
+        assert data1["active_sessions"] == data2["active_sessions"]

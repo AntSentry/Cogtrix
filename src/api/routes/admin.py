@@ -1,27 +1,34 @@
 """Admin endpoints (admin role required).
 
 Endpoints:
-    GET /api/v1/admin/orgs  — list all organizations (paginated, filterable)
-    GET /api/v1/admin/stats — global system statistics (read-only)
+    GET /api/v1/admin/orgs   — list all organizations (paginated, filterable)
+    GET /api/v1/admin/stats  — global system statistics (admin)
+    GET /api/v1/admin/system — superadmin-only global system stats with DB/Redis health
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
+import time
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth import TokenData, require_admin
+from src.api.auth import TokenData, require_admin, require_superadmin
 from src.api.db import get_db
+from src.api.db.models import UsageRecord
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.sessions import SessionRepository
 from src.api.db.repositories.usage import UsageRepository
 from src.api.db.repositories.users import UserRepository
 from src.api.schemas.common import APIResponse, CursorPage
 from src.api.schemas.organization import AdminStats, OrgAuditLog, OrgSummary, OrgUsage
+from src.api.schemas.system import SystemStats
 
 log = logging.getLogger("cogtrix.api.admin")
 
@@ -67,7 +74,7 @@ def _decode_cursor(cursor: str) -> str:
     "/orgs",
     summary="List all organizations",
     description=(
-        "Return all organizations with cursor-based pagination and optional filters. " "Admin only."
+        "Return all organizations with cursor-based pagination and optional filters. Admin only."
     ),
     response_model=APIResponse[CursorPage[OrgSummary]],
     responses={
@@ -292,3 +299,225 @@ async def get_org_audit(
             note="audit log backed by file; DB endpoint not yet implemented",
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# In-memory cache for system stats (60 seconds)
+# ---------------------------------------------------------------------------
+
+
+class _SystemStatsCache:
+    """Simple in-memory cache with TTL for system stats."""
+
+    def __init__(self, ttl_seconds: int = 60) -> None:
+        self._data: SystemStats | None = None
+        self._timestamp: float | None = None
+        self._ttl = ttl_seconds
+
+    def get(self) -> tuple[SystemStats | None, float | None]:
+        """Return cached data and timestamp if not expired."""
+        if self._data is None or self._timestamp is None:
+            return None, None
+        if time.monotonic() - self._timestamp > self._ttl:
+            return None, None
+        return self._data, self._timestamp
+
+    def set(self, data: SystemStats) -> None:
+        """Store data with current timestamp."""
+        self._data = data
+        self._timestamp = time.monotonic()
+
+
+_cache = _SystemStatsCache(ttl_seconds=60)
+_cache_lock = asyncio.Lock()
+
+
+# ---------------------------------------------------------------------------
+# Superadmin system statistics
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/system",
+    summary="Superadmin global system statistics",
+    description=(
+        "Return comprehensive system statistics including DB pool status, "
+        "Redis health, usage metrics, and uptime. Superadmin only."
+    ),
+    response_model=APIResponse[SystemStats],
+    responses={
+        200: {"description": "System statistics returned."},
+        401: {"description": "Not authenticated."},
+        403: {"description": "Superadmin required (FORBIDDEN)."},
+    },
+)
+async def get_system_stats(
+    request: Request,
+    current_user: TokenData = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> APIResponse[SystemStats]:
+    """Return comprehensive system statistics (superadmin only).
+
+    Includes:
+        - Organization and user counts
+        - Active sessions
+        - Token and API usage (24h)
+        - Error rate
+        - Database pool status
+        - Redis connection status
+        - Server uptime and version
+
+    Auth: superadmin bearer token required.
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
+    """
+    # Check cache first
+    cached, cached_time = _cache.get()
+    if cached is not None and cached_time is not None:
+        # Recalculate uptime for accurate timing in response
+        cached_dict = cached.model_dump()
+        # Update uptime to current value
+        startup_time = getattr(request.app.state, "startup_time", cached_time)
+        current_uptime = time.monotonic() - startup_time
+        cached_dict["uptime_s"] = current_uptime
+        # Update started_at to maintain consistency
+        cached_dict["started_at"] = getattr(request.app.state, "started_at", datetime.now(UTC))
+        return APIResponse(data=SystemStats(**cached_dict))
+
+    # Cache miss - fetch fresh data
+    async with _cache_lock:
+        await _refresh_system_stats_cache(request, db)
+    cached, _ = _cache.get()
+    if cached is None:
+        # Fallback: try one more time in case of race condition
+        async with _cache_lock:
+            await _refresh_system_stats_cache(request, db)
+        cached, _ = _cache.get()
+
+    if cached is None:
+        # Still no data - this should never happen, but handle gracefully
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "code": "INTERNAL_ERROR",
+                "message": "Failed to retrieve system statistics.",
+            },
+        )
+
+    return APIResponse(data=cached)
+
+
+async def _refresh_system_stats_cache(request: Request, db: AsyncSession) -> None:
+    """Fetch fresh system statistics and update cache."""
+    from datetime import timedelta
+
+    from src.api.db.repositories.usage import EVENT_API_CALL
+
+    # Initialize start time from app state if not set
+    if not hasattr(request.app.state, "startup_time"):
+        request.app.state.startup_time = time.monotonic()
+        request.app.state.started_at = datetime.now(UTC)
+
+    org_repo = OrganizationRepository(db)
+    session_repo = SessionRepository(db)
+    user_repo = UserRepository(db)
+
+    total_orgs = await org_repo.count_orgs()
+    active_sessions = await session_repo.count_all_active()
+    total_users = await user_repo.count_all()
+
+    # Compute API usage for last 24h
+    now = datetime.now(UTC)
+    day_ago = now - timedelta(hours=24)
+
+    # Count API calls in last 24h using func.sum on quantity
+    api_result = await db.execute(
+        select(func.coalesce(func.sum(UsageRecord.quantity), 0)).where(
+            UsageRecord.event_type == EVENT_API_CALL,
+            UsageRecord.recorded_at >= day_ago,
+        )
+    )
+    api_requests_24h = api_result.scalar_one()
+
+    # Estimate token usage from API calls (simplified: assume avg tokens per call)
+    # In production, you'd track tokens separately in usage records
+    # For now, estimate based on API calls
+    # TODO: add token usage tracking as a separate event type
+    estimated_token_usage = api_requests_24h * 1000  # rough estimate
+
+    # Count errors (events that indicate errors)
+    # We don't have a dedicated error event type yet, so we'll use 0 for now
+    # In production, track error events in the usage table
+    error_count = 0
+    error_rate: float | None = None
+    if api_requests_24h > 0:
+        error_rate = error_count / api_requests_24h
+
+    # DB pool status
+    db_pool_status = "healthy"
+    db_pool_size = 0
+    db_pool_max = 0
+    try:
+        # Try to get pool info from engine
+        engine = db.get_bind()
+        if hasattr(engine, "pool"):
+            pool = engine.pool
+            db_pool_size = pool.size()
+            db_pool_max = pool.maxoverflow + pool.size()
+            # Check if pool is healthy by running a simple query on a real model
+            from src.api.db.models import User
+
+            await db.execute(select(func.count()).select_from(User.__table__))
+            db_pool_status = "healthy"
+        else:
+            db_pool_status = "warning"
+    except Exception as exc:
+        log.warning("DB pool health check failed: %s", exc)
+        db_pool_status = "critical"
+
+    # Redis connection status
+    redis_connected = False
+    redis_latency_ms = None
+    try:
+        # Check if Redis is configured and connected
+        redis_client = getattr(request.app.state, "redis", None)
+        if redis_client is not None:
+            # Try a simple ping
+            await redis_client.ping()
+            redis_connected = True
+            # Note: aioredis doesn't have a direct ping method in all versions
+            # This is a placeholder for future implementation
+    except Exception as exc:
+        log.warning("Redis health check failed: %s", exc)
+        redis_connected = False
+
+    # Version info
+    version = "unknown"
+    try:
+        from src._version import __version__
+
+        version = __version__
+    except Exception as exc:
+        log.warning("Failed to get version: %s", exc)
+
+    # Uptime and start time
+    uptime = time.monotonic() - request.app.state.startup_time
+    started_at = request.app.state.started_at
+
+    stats = SystemStats(
+        total_orgs=total_orgs,
+        total_users=total_users,
+        active_sessions=active_sessions,
+        estimated_token_usage_24h=estimated_token_usage,
+        api_requests_24h=api_requests_24h,
+        error_rate_24h=error_rate,
+        db_pool_status=db_pool_status,
+        db_pool_size=db_pool_size,
+        db_pool_max=db_pool_max,
+        redis_connected=redis_connected,
+        redis_latency_ms=redis_latency_ms,
+        uptime_s=uptime,
+        version=version,
+        started_at=started_at,
+    )
+
+    _cache.set(stats)

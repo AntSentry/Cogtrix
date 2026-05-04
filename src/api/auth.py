@@ -139,6 +139,11 @@ class TokenData:
         """True when the user holds the 'admin' role."""
         return self.role == "admin"
 
+    @property
+    def is_superadmin(self) -> bool:
+        """True when the user holds the 'superadmin' role."""
+        return self.role == "superadmin"
+
 
 # ---------------------------------------------------------------------------
 # JWT helpers (used by auth routes)
@@ -281,6 +286,23 @@ async def require_admin(current_user: TokenData = Depends(get_current_user)) -> 
         HTTPException 403 FORBIDDEN — authenticated user is not an admin.
     """
     if not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "FORBIDDEN",
+                "message": "Authenticated user lacks permission for this action.",
+            },
+        )
+    return current_user
+
+
+async def require_superadmin(current_user: TokenData = Depends(get_current_user)) -> TokenData:
+    """FastAPI dependency: require superadmin role.
+
+    Raises:
+        HTTPException 403 FORBIDDEN — authenticated user is not a superadmin.
+    """
+    if not current_user.is_superadmin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
