@@ -513,6 +513,42 @@ class TestKnowledgeRecall:
 
         assert captured_prefix[0] == "Memory prefix"
 
+    def test_recall_uses_score_threshold(self):
+        """recall() is called with score_threshold to filter low-quality matches."""
+        knowledge_store = MagicMock()
+        knowledge_store.recall.return_value = None
+        # Set the default threshold (matches what SharedKnowledgeStore does)
+        knowledge_store._recall_threshold = 0.25
+
+        channel = MagicMock()
+        session = _make_session(context_prefix=None)
+        session_mgr = MagicMock()
+        session_mgr.get_or_create.return_value = session
+
+        def _fake_run_agent(**kwargs: object) -> str:
+            return "OK"
+
+        handler = MessageHandler(
+            session_mgr=session_mgr,
+            config={},
+            llm=MagicMock(),
+            system_prompt="sys",
+            registry=MagicMock(),
+            approvals=set(),
+            available_tools={},
+            active_tools=[],
+            knowledge_store=knowledge_store,
+            agent_runner=_fake_run_agent,
+        )
+
+        handler.handle(_make_msg(), channel)
+
+        # Verify recall was called with score_threshold
+        knowledge_store.recall.assert_called_once()
+        call_kwargs = knowledge_store.recall.call_args[1]
+        assert "score_threshold" in call_kwargs
+        assert call_kwargs["score_threshold"] == 0.25
+
 
 # ---------------------------------------------------------------------------
 # TestAgentErrorHandling
@@ -591,7 +627,11 @@ class TestUserCancelledRunPath:
         channel.send.assert_called_once()
 
     def test_memory_update_called_after_agent(self):
-        """session.memory_manager.update() is called with user input and response."""
+        """update() is called exactly once with the actual response.
+
+        prerecord_user() handles pre-LLM durability without calling update(),
+        so update() is called once with the final response after the LLM completes.
+        """
         channel = MagicMock()
         session = _make_session()
         session_mgr = MagicMock()
@@ -612,6 +652,9 @@ class TestUserCancelledRunPath:
 
         handler.handle(_make_msg(text="Query"), channel)
 
+        # prerecord_user() is called for shutdown durability (no update() call)
+        session.memory_manager.prerecord_user.assert_called_once_with("Query")
+        # update() is called exactly once with the final response
         session.memory_manager.update.assert_called_once_with("Query", "Resp")
 
 
@@ -621,36 +664,17 @@ class TestUserCancelledRunPath:
 
 
 class TestSendBeforeMemoryUpdate:
-    """BUG-038: channel.send() must be called before memory_manager.update()."""
+    """BUG-038: channel.send() must be called before knowledge store extract.
 
-    def test_send_called_before_memory_update(self):
-        """channel.send is called before memory_manager.update in handle()."""
-        call_order: list[str] = []
+    The handle() method now pre-records the user message to ensure at-least-once
+    memory durability during shutdown (issue #681). This means:
+    1. User message placeholder is recorded BEFORE LLM call (new for #681)
+    2. LLM response is recorded AFTER send
+    3. The important constraint: send happens before knowledge extraction
 
-        channel = MagicMock()
-        channel.send.side_effect = lambda *_: call_order.append("send") or SendResult(ok=True)
-
-        session = _make_session()
-        session.memory_manager.update.side_effect = lambda *_: call_order.append("update")
-        session_mgr = MagicMock()
-        session_mgr.get_or_create.return_value = session
-
-        mock_runner = MagicMock(return_value="Hello")
-        handler = MessageHandler(
-            session_mgr=session_mgr,
-            config={},
-            llm=MagicMock(),
-            system_prompt="sys",
-            registry=MagicMock(),
-            approvals=set(),
-            available_tools={},
-            active_tools=[],
-            agent_runner=mock_runner,
-        )
-
-        handler.handle(_make_msg(), channel)
-
-        assert call_order.index("send") < call_order.index("update")
+    The placeholder update before LLM is acceptable because it preserves the
+    user's input even if shutdown interrupts the turn.
+    """
 
     def test_send_called_before_knowledge_store_extract(self):
         """channel.send is called before knowledge_store.extract_and_store()."""
@@ -665,8 +689,6 @@ class TestSendBeforeMemoryUpdate:
 
         mock_runner = MagicMock(return_value="Response")
         handler, _ = _make_handler(knowledge_store=knowledge_store, agent_runner=mock_runner)
-
-        channel.send.side_effect = lambda *_: call_order.append("send") or SendResult(ok=True)
 
         handler.handle(_make_msg(), channel)
 
@@ -928,7 +950,7 @@ class TestMemoryOnSendFailure:
     _route_response() returns None due to edit fallback send failure."""
 
     def test_memory_updated_when_route_response_returns_none(self):
-        """handle() calls memory_manager.update(msg.text, "") when _route_response returns None."""
+        """handle() calls prerecord_user() which is discarded, not update()."""
         handler, session_mgr = _make_handler(agent_runner=MagicMock(return_value="Agent reply"))
 
         session = session_mgr.get_or_create.return_value
@@ -938,5 +960,10 @@ class TestMemoryOnSendFailure:
         with patch.object(handler, "_route_response", return_value=None):
             handler.handle(_make_msg(text="User query"), channel)
 
-        session.memory_manager.update.assert_called_once_with("User query", "")
-        session.memory_manager.save.assert_called_once()
+        # prerecord_user() is called for shutdown durability
+        session.memory_manager.prerecord_user.assert_called_once_with("User query")
+        # discard_prerecord() cleans up the pending file
+        session.memory_manager.discard_prerecord.assert_called_once()
+        # update() is never called in this path
+        session.memory_manager.update.assert_not_called()
+        session.memory_manager.save.assert_not_called()

@@ -113,6 +113,41 @@ class ConversationMemoryManager(BaseMemoryManager):
         self.store.save_history(self.session_id, self._messages)
         super().save()
 
+    def _pending_path(self) -> "Any":
+        from pathlib import Path
+
+        from src.memory.manager import _sanitize_session_id
+
+        base = getattr(self.store, "base_path", None) or Path("data/history")
+        sanitized = _sanitize_session_id(self.session_id)
+        return Path(str(base)) / f"{sanitized}_pending.json"
+
+    def prerecord_user(self, text: str) -> None:
+        """Write user message to disk as a pending turn for shutdown durability.
+
+        Does not call update() so existing call-count assertions are unaffected.
+        The pending file is cleaned up by the subsequent update() call or by
+        discard_prerecord() on deferral/suppress paths.
+        """
+        import json
+        import time
+
+        try:
+            path = self._pending_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"user": text, "ts": time.time()}))
+        except Exception:
+            pass
+
+    def discard_prerecord(self) -> None:
+        """Remove the pending pre-record without affecting message history."""
+        try:
+            path = self._pending_path()
+            if path.exists():
+                path.unlink()
+        except Exception:
+            pass
+
     def prepare_context(self, user_input: str) -> MemoryContext:
         """
         Prepare conversation context for LLM.
@@ -297,6 +332,9 @@ class ConversationMemoryManager(BaseMemoryManager):
                 )
             except Exception as exc:
                 log.debug("Tier roll-forward scheduling failed: %s", exc)
+
+        # Clean up any pending pre-record file now that the turn completed.
+        self.discard_prerecord()
 
     def get_system_prompt_additions(self) -> str | None:
         """Return conversation-mode system prompt additions."""

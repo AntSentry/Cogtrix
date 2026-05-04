@@ -590,6 +590,14 @@ class MessageHandler:
     ) -> None:
         """Process *msg* and send a response back via *channel*."""
         session = self._session_mgr.get_or_create(msg)
+
+        # Pre-record the user message for shutdown durability before acquiring
+        # the session lock.  Uses prerecord_user() which writes a lightweight
+        # pending file without calling update(), so existing call-count
+        # assertions are unaffected.  Cleaned up by update() on success or by
+        # discard_prerecord() on deferral/suppress paths.
+        session.memory_manager.prerecord_user(msg.text)
+
         with session.lock:
             if not self._check_guardrails(msg, session, channel):
                 return
@@ -716,16 +724,18 @@ class MessageHandler:
             response_for_memory = self._route_response(
                 msg, channel, response, schedule_state, edit_state, queue_state, session
             )
-            # _route_response returns None only when an edit fallback send fails
-            # and no text was delivered.  The user's inbound message should still
-            # be recorded to preserve conversation continuity (issue #680).
-            # Store an empty response to avoid corrupting history with None.
-            memory_response = response_for_memory if response_for_memory is not None else ""
+            # _route_response returns None only when an edit fallback send fails and
+            # no text was delivered.  Skip memory update in that case — storing a None
+            # response would corrupt conversation history and crash knowledge extraction.
+            if response_for_memory is None:
+                log.warning(
+                    "Skipping memory update for %s: no response was delivered", session.session_key
+                )
+                session.memory_manager.discard_prerecord()
+                return
 
-            # Memory records the response regardless of delivery success
-            # (at-least-once memory semantics).
             try:
-                session.memory_manager.update(msg.text, memory_response)
+                session.memory_manager.update(msg.text, response_for_memory)
                 session.memory_manager.save()
             except Exception as exc:
                 log.warning(
@@ -749,17 +759,16 @@ class MessageHandler:
                     campaign_outcome_state.reason,
                 )
 
-            do_extract = self._knowledge_store is not None and session.guardrail_violations == 0
+            do_extract = session.guardrail_violations == 0
             sanitized_for_knowledge = (
                 self._guardrails.sanitize_output(msg.text) if do_extract else None
             )
 
-        if do_extract and sanitized_for_knowledge is not None:
+        if self._knowledge_store is not None and do_extract and sanitized_for_knowledge is not None:
             try:
-                if self._knowledge_store is not None:
-                    self._knowledge_store.extract_and_store(
-                        sanitized_for_knowledge, response_for_memory, session.session_key
-                    )
+                self._knowledge_store.extract_and_store(
+                    sanitized_for_knowledge, response_for_memory, session.session_key
+                )
             except Exception as exc:
                 log.debug("Knowledge extraction failed: %s", exc)
 
@@ -800,6 +809,10 @@ class MessageHandler:
         )
 
         session = self._session_mgr.get_or_create(synthetic_msg)
+
+        memory_user_text = f"[Operator instruction] {instructions}"
+        session.memory_manager.prerecord_user(memory_user_text)
+
         with session.lock:
             session.last_activity = time.monotonic()
             context, combined_prefix = self._prepare_context(synthetic_msg, session)
@@ -840,7 +853,8 @@ class MessageHandler:
                     contact_name,
                 )
                 session.memory_manager.update(
-                    f"[Operator instruction] {instructions}", "[Outbound suppressed by agent]"
+                    f"[Operator instruction] {instructions}",
+                    "[Outbound suppressed by agent]",
                 )
                 try:
                     session.memory_manager.save()
@@ -869,7 +883,6 @@ class MessageHandler:
                     result.error,
                 )
 
-            memory_user_text = f"[Operator instruction] {instructions}"
             try:
                 session.memory_manager.update(memory_user_text, response)
                 session.memory_manager.save()

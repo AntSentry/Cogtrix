@@ -864,6 +864,22 @@ class BaseMemoryManager(ABC):
         """
         pass
 
+    def prerecord_user(self, text: str) -> None:  # noqa: B027
+        """Persist the user message for shutdown durability before the LLM call.
+
+        Called outside the session lock so the message survives even if
+        save_all() times out waiting for the lock during graceful shutdown.
+        Does NOT call update() — call counts for tests are unaffected.
+        Subclasses should override to write a lightweight pending-turn file.
+        """
+
+    def discard_prerecord(self) -> None:  # noqa: B027
+        """Remove the pending pre-record without updating message history.
+
+        Called when a turn is deferred or suppressed so the ephemeral pending
+        file does not persist across restarts.  No-op if no pending file exists.
+        """
+
     def get_system_prompt_additions(self) -> str | None:
         """
         Return mode-specific additions to the system prompt.
