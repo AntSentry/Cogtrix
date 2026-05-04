@@ -150,8 +150,58 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
         Tuple of (is_valid, error_message, resolved_path)
     """
     try:
-        p = Path(path).resolve()
-        cwd = Path.cwd().resolve()
+        # First, check for symlinks in path components before resolving
+        # This prevents symlink attacks where a symlink points outside allowed dirs
+        p = Path(path)
+        cwd = Path.cwd()
+
+        # Check if any component of the path is a symlink
+        # Walk up the path and check each component
+        current = p
+        visited = set()
+        while str(current) != str(current.parent) and str(current) != "/":
+            if current in visited:
+                # Circular symlink detected
+                return False, "Path contains circular symlink", None
+            visited.add(current)
+            try:
+                if current.is_symlink():
+                    # Symlink detected - check if it points within allowed directories
+                    link_target = current.resolve()
+                    try:
+                        link_target.relative_to(cwd)
+                    except ValueError:
+                        # Not relative to cwd, check other allowed dirs
+                        in_allowed = False
+                        try:
+                            link_target.relative_to(_APP_DIR)
+                            in_allowed = True
+                        except ValueError:
+                            pass
+                        if not in_allowed:
+                            for extra_dir in _extra_write_dirs:
+                                try:
+                                    link_target.relative_to(extra_dir)
+                                    in_allowed = True
+                                except ValueError:
+                                    pass
+                            if not in_allowed:
+                                for extra_read_dir in _extra_read_dirs:
+                                    try:
+                                        link_target.relative_to(extra_read_dir)
+                                        in_allowed = True
+                                    except ValueError:
+                                        pass
+                        if not in_allowed:
+                            return False, "Symlink target escapes allowed directories", None
+            except (OSError, PermissionError):
+                # Can't stat the symlink - could be a dangling symlink or permission issue
+                pass
+            current = current.parent
+
+        # Now resolve the path and check final location
+        p = p.resolve()
+        cwd = cwd.resolve()
 
         # Check for path traversal attempts
         if ".." in path:
@@ -281,10 +331,7 @@ def read_file(
 
         if start_line > 0 or max_lines is not None:
             if start_line >= total_lines:
-                return (
-                    f"Error: start_line {start_line} is beyond end of file "
-                    f"({total_lines} lines)"
-                )
+                return f"Error: start_line {start_line} is beyond end of file ({total_lines} lines)"
             end = min(start_line + max_lines, total_lines) if max_lines is not None else total_lines
             selected = all_lines[start_line:end]
             header = (
@@ -512,7 +559,7 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
 
     count = content.count(old_str)
     if count == 0:
-        return f"Error: old_str not found in {path}. " "Check for exact whitespace and indentation."
+        return f"Error: old_str not found in {path}. Check for exact whitespace and indentation."
     if count > 1:
         return (
             f"Error: old_str found {count} times in {path} — ambiguous. "
@@ -668,8 +715,7 @@ TOOL_CONFIGS = [
     {
         "name": "file_info",
         "description": (
-            "Get detailed information about a file or directory "
-            "(size, dates, permissions, etc.)."
+            "Get detailed information about a file or directory (size, dates, permissions, etc.)."
         ),
         "input_schema": FileInfoInput,
         "requires_confirmation": False,
