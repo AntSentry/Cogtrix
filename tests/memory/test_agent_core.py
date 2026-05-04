@@ -213,6 +213,19 @@ class TestBuildSystemPrompt:
         result = build_system_prompt(models={})
         assert "Available Models" not in result
 
+    def test_current_date_prepended_to_base_prompt(self):
+        result = build_system_prompt(current_date="May 04, 2026")
+        assert result.startswith("Today's date is May 04, 2026.\n\n")
+
+    def test_current_date_with_custom_base_prompt(self):
+        result = build_system_prompt(base_prompt="Custom instructions", current_date="Jan 01, 2025")
+        assert result.startswith("Today's date is Jan 01, 2025.\n\nCustom instructions")
+
+    def test_current_date_with_mode_additions(self):
+        result = build_system_prompt(mode_additions="## Research mode", current_date="Dec 31, 2024")
+        assert result.startswith("Today's date is Dec 31, 2024.\n\n")
+        assert "## Research mode" in result
+
 
 # ---------------------------------------------------------------------------
 # _estimate_msg_tokens

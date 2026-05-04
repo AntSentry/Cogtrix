@@ -331,6 +331,7 @@ def build_system_prompt(
     active_tool_names: set[str] | None = None,
     decision_accountability_prompt: str | None = None,
     pre_action_confirmation_prompt: str | None = None,
+    current_date: str | None = None,
 ) -> str:
     """
     Build a complete system prompt with mode-specific additions.
@@ -360,11 +361,21 @@ def build_system_prompt(
             (``ACCOUNTABILITY_PROMPT`` from ``reflection_delegate.py``).
             Injected last when ``config.decision_accountability["enabled"]``
             is True (M2 integration point — ADR-0052).
+        current_date: Optional current date string to inject at the top of
+            the system prompt (e.g., "May 04, 2026"). Models with pre-current
+            year training cutoffs need this to know what "now" is.
 
     Returns:
         Combined system prompt
     """
     base = base_prompt if base_prompt else DEFAULT_SYSTEM_PROMPT
+
+    # Inject current date at the top of the system prompt if provided.
+    # This ensures models with pre-2026 training cutoffs know what "now" is,
+    # preventing them from discarding valid real-time tool results as "fictional".
+    if current_date:
+        date_prefix = f"Today's date is {current_date}.\n\n"
+        base = date_prefix + base
 
     parts = [base]
 
