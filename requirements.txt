@@ -242,7 +242,7 @@ wcwidth==0.7.0
     # via prompt-toolkit
 wrapt==2.1.2
     # via deprecated
-xxhash==3.6.0
+xxhash==3.7.0
     # via
     #   langgraph
     #   langsmith
