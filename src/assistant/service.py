@@ -328,22 +328,44 @@ class AssistantService:
             return
         self._shutting_down = True
         log.info("Shutdown signal received")
-        self._poller.stop()
-        self._scheduler.stop()
-        self._scheduler.save()
-        if self._deferral_mgr is not None:
-            self._deferral_mgr.stop()
-            self._deferral_mgr.save()
-        if self._campaign_mgr is not None:
-            self._campaign_mgr.stop()
-            self._campaign_mgr.save()
-        self._executor.shutdown(wait=True, cancel_futures=False)
-        self._session_mgr.save_all()
-        if self._knowledge_store is not None:
-            self._knowledge_store.save()
-            self._knowledge_store.flush()
-        log.info("Assistant mode stopped")
-        self._stop_event.set()
+        try:
+            if self._poller:
+                self._poller.stop()
+            try:
+                if self._scheduler:
+                    self._scheduler.stop()
+                    self._scheduler.save()
+            except Exception as exc:
+                log.error("Failed to stop/schedule: %s", exc, exc_info=exc)
+            try:
+                if self._deferral_mgr is not None:
+                    self._deferral_mgr.stop()
+                    self._deferral_mgr.save()
+            except Exception as exc:
+                log.error("Failed to stop/save deferrals: %s", exc, exc_info=exc)
+            try:
+                if self._campaign_mgr is not None:
+                    self._campaign_mgr.stop()
+                    self._campaign_mgr.save()
+            except Exception as exc:
+                log.error("Failed to stop/save campaigns: %s", exc, exc_info=exc)
+            self._executor.shutdown(wait=True, cancel_futures=False)
+            try:
+                self._session_mgr.save_all()
+            except Exception as exc:
+                log.error("Failed to save sessions: %s", exc, exc_info=exc)
+            if self._knowledge_store is not None:
+                try:
+                    self._knowledge_store.save()
+                except Exception as exc:
+                    log.error("Failed to save knowledge store: %s", exc, exc_info=exc)
+                try:
+                    self._knowledge_store.flush()
+                except Exception as exc:
+                    log.error("Failed to flush knowledge store: %s", exc, exc_info=exc)
+            log.info("Assistant mode stopped")
+        finally:
+            self._stop_event.set()
 
     def _discover_channels(self, config: Any) -> list[Channel]:
         asst_cfg: dict[str, Any] = (
