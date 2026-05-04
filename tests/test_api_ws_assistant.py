@@ -671,7 +671,7 @@ class TestAssistantChats:
     """GET /api/v1/assistant/chats."""
 
     def test_no_service_returns_empty_list(self, client: TestClient) -> None:
-        resp = client.get("/api/v1/assistant/chats", headers=_user_headers())
+        resp = client.get("/api/v1/assistant/chats", headers=_admin_headers())
         assert resp.status_code == 200
         assert resp.json()["data"]["items"] == []
 
@@ -691,7 +691,7 @@ class TestAssistantChats:
 
         with TestClient(app) as c:
             app.state.assistant_service = svc
-            resp = c.get("/api/v1/assistant/chats?channel=telegram", headers=_user_headers())
+            resp = c.get("/api/v1/assistant/chats?channel=telegram", headers=_admin_headers())
             app.state.assistant_service = None
 
         assert resp.status_code == 200
@@ -711,7 +711,7 @@ class TestAssistantChats:
 
         with TestClient(app) as c:
             app.state.assistant_service = svc
-            resp = c.get("/api/v1/assistant/chats", headers=_user_headers())
+            resp = c.get("/api/v1/assistant/chats", headers=_admin_headers())
             app.state.assistant_service = None
 
         assert resp.status_code == 200
@@ -740,7 +740,7 @@ class TestAssistantScheduled:
         )
 
     def test_get_scheduled_no_service_returns_empty(self, client: TestClient) -> None:
-        resp = client.get("/api/v1/assistant/scheduled", headers=_user_headers())
+        resp = client.get("/api/v1/assistant/scheduled", headers=_admin_headers())
         assert resp.status_code == 200
         assert resp.json()["data"]["items"] == []
 
@@ -868,7 +868,7 @@ class TestAssistantDeferred:
         )
 
     def test_get_deferred_no_service_returns_empty(self, client: TestClient) -> None:
-        resp = client.get("/api/v1/assistant/deferred", headers=_user_headers())
+        resp = client.get("/api/v1/assistant/deferred", headers=_admin_headers())
         assert resp.status_code == 200
         assert resp.json()["data"] == []
 
@@ -879,7 +879,7 @@ class TestAssistantDeferred:
     def test_delete_deferred_service_not_running_returns_409(self, client: TestClient) -> None:
         resp = client.delete(
             "/api/v1/assistant/deferred/whatsapp::+777",
-            headers=_user_headers(),
+            headers=_admin_headers(),
         )
         assert resp.status_code == 409
 
@@ -893,7 +893,7 @@ class TestAssistantDeferred:
             app.state.assistant_service = svc
             resp = c.delete(
                 "/api/v1/assistant/deferred/nonexistent::key",
-                headers=_user_headers(),
+                headers=_admin_headers(),
             )
             app.state.assistant_service = None
 
@@ -916,7 +916,7 @@ class TestAssistantDeferred:
             app.state.assistant_service = svc
             resp = c.delete(
                 f"/api/v1/assistant/deferred/{key}",
-                headers=_user_headers(),
+                headers=_admin_headers(),
             )
             app.state.assistant_service = None
 
@@ -933,7 +933,7 @@ class TestAssistantDeferred:
 
         with TestClient(app) as c:
             app.state.assistant_service = svc
-            resp = c.get("/api/v1/assistant/deferred", headers=_user_headers())
+            resp = c.get("/api/v1/assistant/deferred", headers=_admin_headers())
             app.state.assistant_service = None
 
         assert resp.status_code == 200
@@ -1031,7 +1031,7 @@ class TestAssistantKnowledge:
         )
 
     def test_get_knowledge_no_service_returns_empty(self, client: TestClient) -> None:
-        resp = client.get("/api/v1/assistant/knowledge", headers=_user_headers())
+        resp = client.get("/api/v1/assistant/knowledge", headers=_admin_headers())
         assert resp.status_code == 200
         assert resp.json()["data"]["items"] == []
 
@@ -1072,7 +1072,7 @@ class TestAssistantKnowledge:
         resp = client.post(
             "/api/v1/assistant/knowledge/search",
             json={"query": "Alice", "top_k": 5},
-            headers=_user_headers(),
+            headers=_admin_headers(),
         )
         assert resp.status_code in (200, 409)
         if resp.status_code == 200:
@@ -1114,7 +1114,7 @@ class TestAssistantKnowledge:
 
         with TestClient(app) as c:
             app.state.assistant_service = svc
-            resp = c.get("/api/v1/assistant/knowledge", headers=_user_headers())
+            resp = c.get("/api/v1/assistant/knowledge", headers=_admin_headers())
             app.state.assistant_service = None
 
         assert resp.status_code == 200
@@ -1131,7 +1131,7 @@ class TestAssistantContacts:
     """GET /api/v1/assistant/contacts."""
 
     def test_get_contacts_no_service_returns_empty(self, client: TestClient) -> None:
-        resp = client.get("/api/v1/assistant/contacts", headers=_user_headers())
+        resp = client.get("/api/v1/assistant/contacts", headers=_admin_headers())
         assert resp.status_code == 200
         assert resp.json()["data"] == []
 
@@ -1154,7 +1154,7 @@ class TestAssistantContacts:
 
         with TestClient(app) as c:
             app.state.assistant_service = svc
-            resp = c.get("/api/v1/assistant/contacts", headers=_user_headers())
+            resp = c.get("/api/v1/assistant/contacts", headers=_admin_headers())
             app.state.assistant_service = None
 
         assert resp.status_code == 200
