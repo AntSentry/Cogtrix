@@ -7,7 +7,7 @@ import logging
 import threading
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, Request, status
@@ -108,7 +108,7 @@ def per_route_rate_limit(max_calls: int, window_seconds: int = 60):
     def _dep(request: Request) -> None:
         client_key = _client_key(request)
         key = (client_key, request.url.path)
-        now = datetime.utcnow()
+        now = datetime.now(UTC)
         cutoff = now - timedelta(seconds=window_seconds)
         with _counters_lock:
             hits = [t for t in _hit_counters[key] if t > cutoff]

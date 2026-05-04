@@ -21,7 +21,7 @@ pytest.importorskip("fastapi")
 os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
 os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
 
-from datetime import datetime, timedelta  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
 
 from fastapi import Depends, FastAPI, Request  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -119,9 +119,9 @@ class TestPerRouteRateLimit:
             assert client.get("/test").status_code == 200
             assert client.get("/test").status_code == 429
 
-            future = datetime.utcnow() + timedelta(seconds=61)
+            future = datetime.now(UTC) + timedelta(seconds=61)
             with patch("src.api.rate_limit.datetime") as mock_dt:
-                mock_dt.utcnow.return_value = future
+                mock_dt.now.return_value = future
                 r = client.get("/test")
                 assert r.status_code == 200
 
