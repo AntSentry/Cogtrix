@@ -962,6 +962,9 @@ def delegate_task(
     if not _delegate_config.get("enabled", True):
         return "**Delegation disabled.** Enable in configuration."
 
+    # Guard against None context (safe default)
+    context = context or ""
+
     # Reject LLM-only delegation with empty context
     if not use_tools and not context.strip():
         return (
@@ -987,6 +990,10 @@ def delegate_task(
 
     # Fill in defaults for anything still None after alias resolution
     resolved_provider, resolved_model = resolve_delegate_defaults(resolved_provider, resolved_model)
+
+    # Guard against None from alias config overrides
+    timeout = timeout if timeout is not None else 60
+    temperature = temperature if temperature is not None else 0.5
 
     # Clamp timeout and temperature to valid ranges
     timeout = max(10, min(600, timeout))  # Allow up to 600s for reasoning models
@@ -1082,7 +1089,7 @@ def delegate_parallel(
         if error:
             return f"**Delegation blocked (task {i + 1}):** {error}"
         task_use_tools = task_def.get("use_tools", True)
-        task_context = task_def.get("context", "")
+        task_context = task_def.get("context") or ""
         if not task_use_tools and not task_context.strip():
             return (
                 f"**Delegation rejected (task {i + 1}):** context is empty "
@@ -1234,7 +1241,7 @@ def delegate_parallel(
     ]
 
     for i, (_idx, result) in enumerate(results):
-        task_desc = tasks[i].get("task", "")[:50]
+        task_desc = (tasks[i].get("task") or "")[:50]
         output_parts.append(f"---\n### Task {i + 1}: {task_desc}...")
 
         if result.success:
