@@ -657,13 +657,14 @@ def log_tool_calls_from_result(result: dict, prior_count: int = 0) -> None:
             if tool_name:
                 from src.api.routes.metrics import TOOL_CALLS_TOTAL
 
-                if TOOL_CALLS_TOTAL is not None:
-                    if isinstance(content, str) and content.startswith("Error"):
-                        _tool_logger.on_tool_error(tool_name, content, call_id=tool_call_id)
+                if isinstance(content, str) and content.startswith("Error"):
+                    _tool_logger.on_tool_error(tool_name, content, call_id=tool_call_id)
+                    if TOOL_CALLS_TOTAL is not None:
                         TOOL_CALLS_TOTAL.labels(tool_name=tool_name, status="error").inc()
-                    else:
-                        output_str = str(content) if content else ""
-                        _tool_logger.on_tool_end(tool_name, output_str, call_id=tool_call_id)
+                else:
+                    output_str = str(content) if content else ""
+                    _tool_logger.on_tool_end(tool_name, output_str, call_id=tool_call_id)
+                    if TOOL_CALLS_TOTAL is not None:
                         TOOL_CALLS_TOTAL.labels(tool_name=tool_name, status="success").inc()
 
 
