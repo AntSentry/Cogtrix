@@ -289,6 +289,10 @@ class InputGuard:
             self._patterns.append(re.compile(p, re.IGNORECASE))
 
     def check(self, text: str) -> GuardrailResult:
+        if text is None:
+            return GuardrailResult(
+                is_safe=False, reason="Input text is None", guard_name="input_validation"
+            )
         if len(text) > self._max_length:
             return GuardrailResult(
                 is_safe=False, reason="Message too long", guard_name="input_length"
