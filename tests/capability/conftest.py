@@ -84,12 +84,25 @@ def _make_llm(model: str, base_url: str, api_key: str) -> Any:
 
 
 def _probe(llm: Any, label: str) -> bool:
-    """Return True if the LLM responds without a rate-limit or 404 error."""
-    try:
-        from langchain_core.messages import HumanMessage
+    """Return True if the LLM responds within 30 seconds without a rate-limit error.
 
+    Uses a hard 30-second timeout so a queued/rate-limited request doesn't
+    block the session setup for the full pytest test timeout (180s).
+    """
+    import concurrent.futures
+
+    from langchain_core.messages import HumanMessage
+
+    def _call() -> None:
         llm.invoke([HumanMessage(content="hi")])
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(_call)
+            future.result(timeout=30)
         return True
+    except concurrent.futures.TimeoutError:
+        return False
     except Exception as exc:
         exc_str = str(exc)
         if "401" in exc_str or "403" in exc_str or "unauthorized" in exc_str.lower():
