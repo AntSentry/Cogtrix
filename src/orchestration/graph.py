@@ -1546,6 +1546,7 @@ def build_agent_graph(
     # After _TOOL_BUDGET_SOFT calls, a synthesis hint is appended to the output.
     # After _TOOL_BUDGET_HARD calls, the tool returns a stop message.
     _tool_call_counts: dict[str, int] = {}
+    _tool_budget_lock = threading.Lock()  # Protects _tool_call_counts and active_tools_list
     _TOOL_BUDGET_SOFT = 5  # nudge: "please synthesize"
     _TOOL_BUDGET_HARD = 8  # stop: "budget exhausted"
     _TOOL_BUDGET_SOFT_EXEMPT = {
@@ -2153,30 +2154,33 @@ def build_agent_graph(
         # 10+ times with diminishing returns.  Exempt tools (request_tools,
         # report_progress, etc.) are not counted.
         if tool_name not in _TOOL_BUDGET_HARD_EXEMPT:
-            count = _tool_call_counts.get(tool_name, 0) + 1
-            _tool_call_counts[tool_name] = count
-            if count > _TOOL_BUDGET_HARD:
-                # Remove from active set AND add to denials so the model
-                # can't re-load it via request_tools(add=[...]).
-                # Also remove from active_tools_list so bind_tools stops
-                # advertising the disabled tool to the LLM, and so
-                # _reset_for_new_run doesn't silently re-enable it by
-                # rebuilding _tool_lookup from the stale list (root cause
-                # of the "Tool names must be unique" 400 on re-add).
-                _tool_lookup.pop(tool_name, None)
-                _active_names.discard(tool_name)
-                session_state.deny_tool(tool_name)
-                _disabled_obj = next(
-                    (t for t in active_tools_list if getattr(t, "name", "") == tool_name),
-                    None,
-                )
-                if _disabled_obj is not None:
-                    with _bound_cache_lock:
-                        try:
-                            active_tools_list.remove(_disabled_obj)
-                        except ValueError:
-                            pass  # already removed by a concurrent invocation
-                _tool_version[0] += 1  # force bind_tools refresh
+            # Critical section: protect compound read-increment-write on
+            # _tool_call_counts and concurrent removal from active_tools_list
+            with _tool_budget_lock:
+                count = _tool_call_counts.get(tool_name, 0) + 1
+                _tool_call_counts[tool_name] = count
+                if count > _TOOL_BUDGET_HARD:
+                    # Remove from active set AND add to denials so the model
+                    # can't re-load it via request_tools(add=[...]).
+                    # Also remove from active_tools_list so bind_tools stops
+                    # advertising the disabled tool to the LLM, and so
+                    # _reset_for_new_run doesn't silently re-enable it by
+                    # rebuilding _tool_lookup from the stale list (root cause
+                    # of the "Tool names must be unique" 400 on re-add).
+                    _tool_lookup.pop(tool_name, None)
+                    _active_names.discard(tool_name)
+                    session_state.deny_tool(tool_name)
+                    _disabled_obj = next(
+                        (t for t in active_tools_list if getattr(t, "name", "") == tool_name),
+                        None,
+                    )
+                    if _disabled_obj is not None:
+                        with _bound_cache_lock:
+                            try:
+                                active_tools_list.remove(_disabled_obj)
+                            except ValueError:
+                                pass  # already removed by a concurrent invocation
+                    _tool_version[0] += 1  # force bind_tools refresh
                 return ToolMessage(
                     content=(
                         f"Tool '{tool_name}' has been disabled after {_TOOL_BUDGET_HARD} calls "
