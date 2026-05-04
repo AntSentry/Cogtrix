@@ -321,6 +321,69 @@ class TestComputeDiff:
         assert result is None
 
 
+class TestAbsPathRe:
+    """Tests for _ABS_PATH_RE regex — ensures absolute paths are sanitized.
+
+    Issue #737: The regex must match single-segment paths like /tmp, /etc, /var.
+    """
+
+    def test_matches_multi_segment_posix_path(self):
+        """Matches standard multi-segment POSIX paths."""
+        from src.agent.safety import _ABS_PATH_RE
+
+        assert _ABS_PATH_RE.search("/home/user/file.txt")
+        assert _ABS_PATH_RE.search("/var/log/syslog")
+        assert _ABS_PATH_RE.search("/usr/local/bin/python")
+
+    def test_matches_single_segment_posix_path(self):
+        """Matches single-segment paths like /tmp, /etc — issue #737 fix."""
+        from src.agent.safety import _ABS_PATH_RE
+
+        assert _ABS_PATH_RE.search("/tmp")
+        assert _ABS_PATH_RE.search("/etc")
+        assert _ABS_PATH_RE.search("/var")
+        assert _ABS_PATH_RE.search("/home")
+
+    def test_matches_path_at_string_start(self):
+        """Matches path at the beginning of a string."""
+        from src.agent.safety import _ABS_PATH_RE
+
+        match = _ABS_PATH_RE.search("/tmp/file.txt is missing")
+        assert match is not None
+        assert match.group() == "/tmp/file.txt"
+
+    def test_matches_path_after_whitespace(self):
+        """Matches path after whitespace in error messages."""
+        from src.agent.safety import _ABS_PATH_RE
+
+        match = _ABS_PATH_RE.search("Error: /etc/passwd not found")
+        assert match is not None
+        assert match.group() == "/etc/passwd"
+
+    def test_does_not_match_relative_paths(self):
+        """Does not match relative paths like src/file.py."""
+        from src.agent.safety import _ABS_PATH_RE
+
+        assert not _ABS_PATH_RE.search("src/file.py")
+        assert not _ABS_PATH_RE.search("../config.yaml")
+        assert not _ABS_PATH_RE.search("file.txt")
+
+    def test_matches_windows_path(self):
+        """Matches Windows absolute paths."""
+        from src.agent.safety import _ABS_PATH_RE
+
+        assert _ABS_PATH_RE.search("C:\\Users\\file.txt")
+        assert _ABS_PATH_RE.search("D:\\Program Files\\app\\config.ini")
+
+    def test_replaces_paths_with_placeholder(self):
+        """Test that _ABS_PATH_RE.sub replaces paths with <path>."""
+        from src.agent.safety import _ABS_PATH_RE
+
+        result = _ABS_PATH_RE.sub("<path>", "Error in /tmp/file.txt at line 5")
+        assert "/tmp/file.txt" not in result
+        assert "<path>" in result
+
+
 class TestRunConfirmationPromptExtended:
     def _make_ui(self, choices):
         if isinstance(choices, str):

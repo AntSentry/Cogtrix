@@ -23,8 +23,8 @@ log = get_logger()
 # C:\Users\user\file with <path>.
 _ABS_PATH_RE = re.compile(
     r"(?:"
-    r"(?:/[a-zA-Z0-9_.@-]+){2,}"  # POSIX absolute path (/home/user/...)
-    r"|(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*)"  # Windows path
+    r"(?:^|(?<=[\s/]))(?:/[a-zA-Z0-9_.@-]+)+"  # POSIX absolute path
+    r"|(?:[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n]+\\)*[^\\/:*?\"<>|\r\n]*)"
     r")"
 )
 
