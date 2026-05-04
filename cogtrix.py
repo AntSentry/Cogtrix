@@ -69,6 +69,8 @@ from src.orchestration.graph import (  # noqa: F401
     build_agent_graph,
 )
 from src.orchestration.intent import (  # noqa: F401
+    _COMPLEX_QUERY_MARKERS,
+    _SIMPLE_QUERY_KEYWORDS,
     ACTION_TARGETS,
     ACTION_VERBS,
     DEEP_THINK_TRIGGERS,
@@ -657,64 +659,6 @@ def _load_project_context() -> tuple[str, str | None]:
 _AT_FILE_RE = re.compile(r"@([\w./\-]+)")
 _AT_MAX_FILE_CHARS = 50_000
 _AT_MAX_FILES = 5
-
-_SIMPLE_QUERY_KEYWORDS = frozenset(
-    {
-        "fix",
-        "what",
-        "list",
-        "show",
-        "rename",
-        "explain",
-        "format",
-        "define",
-        "find",
-        "count",
-        "print",
-        "display",
-        "describe",
-        "translate",
-        "summarize",
-        "convert",
-        "check",
-        "get",
-        "set",
-        "is",
-        "are",
-        "can",
-        "does",
-        "do",
-        "tell",
-        "how",
-        "why",
-        "when",
-        "where",
-        "which",
-        "who",
-    }
-)
-
-_COMPLEX_QUERY_MARKERS = frozenset(
-    {
-        "implement",
-        "build",
-        "create",
-        "write",
-        "design",
-        "refactor",
-        "migrate",
-        "analyze",
-        "debug",
-        "optimize",
-        "architect",
-        "develop",
-        "generate",
-        "test",
-        "deploy",
-        "integrate",
-        "research",
-    }
-)
 
 
 def _build_completion_script(shell: str, data_dir: str | None = None) -> str:

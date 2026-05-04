@@ -1375,6 +1375,69 @@ _SIMPLE_RESEARCH_GATE = re.compile(
     re.IGNORECASE,
 )
 
+# ── Query complexity constants ────────────────────────────────────────────
+# These constants are used by _classify_query_complexity in cogtrix.py.
+# They are defined here to avoid circular import issues (cogtrix.py imports
+# from both this module and memory.mode_selector).
+
+_SIMPLE_QUERY_KEYWORDS = frozenset(
+    {
+        "fix",
+        "what",
+        "list",
+        "show",
+        "rename",
+        "explain",
+        "format",
+        "define",
+        "find",
+        "count",
+        "print",
+        "display",
+        "describe",
+        "translate",
+        "summarize",
+        "convert",
+        "check",
+        "get",
+        "set",
+        "is",
+        "are",
+        "can",
+        "does",
+        "do",
+        "tell",
+        "how",
+        "why",
+        "when",
+        "where",
+        "which",
+        "who",
+    }
+)
+
+_COMPLEX_QUERY_MARKERS = frozenset(
+    {
+        "implement",
+        "build",
+        "create",
+        "write",
+        "design",
+        "refactor",
+        "migrate",
+        "analyze",
+        "debug",
+        "optimize",
+        "architect",
+        "develop",
+        "generate",
+        "test",
+        "deploy",
+        "integrate",
+        "research",
+    }
+)
+
 
 def classify_task_complexity(prompt: str) -> TaskComplexity:
     """Classify prompt complexity for adaptive execution strategy.
