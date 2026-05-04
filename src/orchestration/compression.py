@@ -70,7 +70,13 @@ def _content_len(msg: Any) -> int:
     if isinstance(c, str):
         return len(c)
     if isinstance(c, list):
-        return sum(len(s) for s in c if isinstance(s, str))
+        total = 0
+        for item in c:
+            if isinstance(item, str):
+                total += len(item)
+            elif isinstance(item, dict):
+                total += len(item.get("text", ""))
+        return total
     return 0
 
 
@@ -303,8 +309,7 @@ def apply_message_compression(
                 if time.monotonic() > _compress_deadline:
                     _timed_out = True
                     log.warning(
-                        "Compression deadline reached — partial compression applied"
-                        " (%d/%d done)",
+                        "Compression deadline reached — partial compression applied (%d/%d done)",
                         _tool_completed_count,
                         len(futures),
                     )
@@ -334,8 +339,7 @@ def apply_message_compression(
             _timed_out = True
             not_done = len(futures) - len(compressed_results)
             log.warning(
-                "Compression pool timed out (%ds) — %d message(s) not compressed,"
-                " using truncation",
+                "Compression pool timed out (%ds) — %d message(s) not compressed, using truncation",
                 total_timeout,
                 not_done,
             )
