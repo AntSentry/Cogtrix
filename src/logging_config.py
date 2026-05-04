@@ -68,16 +68,25 @@ _SENSITIVE_RE = _re.compile(
     """,
     _re.IGNORECASE | _re.VERBOSE,
 )
+# Match key names like api_key, secret, password that appear standalone
+_KEY_NAME_RE = _re.compile(r"\b(api[_-]?key|secret|token|password|authorization)\b", _re.IGNORECASE)
 _BEARER_RE = _re.compile(r"Bearer\s+[A-Za-z0-9_\-/.]{8,}", _re.IGNORECASE)
-_SK_RE = _re.compile(r"sk-[A-Za-z0-9]{8,}")
+# Match sk-xxx patterns including those with hyphens
+_SK_RE = _re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
 _KEY_LIKE_RE = _re.compile(r"(?:xai-|exa-|tvly-|BSA)[A-Za-z0-9_\-]{6,}")
 
 
 def _scrub_secrets(text: str) -> str:
     """Replace likely API keys / tokens with a redacted placeholder."""
+    # First replace the actual secret values (api_key=xxx patterns)
     text = _SENSITIVE_RE.sub("***REDACTED***", text)
+    # Then replace standalone key names (api_key, secret, etc.)
+    text = _KEY_NAME_RE.sub("***REDACTED***", text)
+    # Replace Bearer tokens
     text = _BEARER_RE.sub("Bearer ***", text)
+    # Replace sk-xxx patterns (including those with hyphens)
     text = _SK_RE.sub("sk-***", text)
+    # Replace other key-like patterns
     text = _KEY_LIKE_RE.sub("***REDACTED***", text)
     return text
 

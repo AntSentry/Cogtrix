@@ -204,6 +204,7 @@ def start_span(
 # ============================================================================
 
 
+@contextmanager
 def start_http_span(
     method: str,
     path: str,
@@ -236,6 +237,7 @@ def start_http_span(
         yield span
 
 
+@contextmanager
 def start_llm_span(
     provider: str,
     model: str,
@@ -268,6 +270,7 @@ def start_llm_span(
         yield span
 
 
+@contextmanager
 def start_tool_span(
     tool_name: str,
     *,
@@ -297,6 +300,7 @@ def start_tool_span(
         yield span
 
 
+@contextmanager
 def start_db_span(
     query: str,
     *,
@@ -332,6 +336,7 @@ def start_db_span(
         yield span
 
 
+@contextmanager
 def start_mcp_span(
     server_name: str,
     action: str,
