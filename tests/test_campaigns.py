@@ -208,6 +208,21 @@ class TestCampaignLaunch:
         results = mgr.launch(campaign.id)
         assert results["Alice"] == "handler_not_available"
 
+    def test_launch_resets_target_to_pending_on_send_failure(self, tmp_path) -> None:
+        """BUG-853: Target must be reset to 'pending' if handle_outbound raises."""
+        mgr = CampaignManager(tmp_path / "campaigns.json")
+        campaign = _make_campaign()
+        mgr.create(campaign)
+
+        mock_handler = MagicMock()
+        mock_handler.handle_outbound.side_effect = RuntimeError("network down")
+        mgr.set_handler(mock_handler)
+        mgr.set_channels({"whatsapp": MagicMock()})
+
+        results = mgr.launch(campaign.id)
+        assert "error" in results["Alice"]
+        assert campaign.targets[0].status == "pending"
+
 
 class TestCampaignReplyTracking:
     """Reply tracking and goal classification."""
