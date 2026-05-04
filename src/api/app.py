@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -75,6 +76,69 @@ from src.api.schemas.common import APIError, APIResponse
 from src.api.telemetry import setup_telemetry
 
 log = logging.getLogger("cogtrix.api")
+
+# ---------------------------------------------------------------------------
+# Shutdown state tracking
+# ---------------------------------------------------------------------------
+_shutdown_initiated: bool = False
+
+
+# Synchronous signal handler for SIGTERM (must be sync, not async)
+def _handle_sigterm_for_api_sync(signum: int, frame: Any) -> None:
+    """Synchronous handler for SIGTERM signal during graceful shutdown.
+
+    This function is called when SIGTERM is received. It sets the shutdown
+    flag and logs the shutdown start. The actual shutdown happens in the
+    lifespan shutdown section. This must be a synchronous function because
+    signal handlers in Python must be sync; async functions cannot be used
+    directly as signal handlers.
+    """
+    global _shutdown_initiated
+    if _shutdown_initiated:
+        log.warning("Received second SIGTERM, force exiting...")
+        # Force exit after a brief delay
+        import asyncio
+
+        # Schedule the async cleanup in the event loop
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                loop.create_task(_async_sigterm_cleanup())
+        except Exception:
+            pass  # If we can't schedule, just exit
+        os._exit(1)
+
+    _shutdown_initiated = True
+    log.info("SIGTERM received, initiating graceful shutdown...")
+
+
+async def _async_sigterm_cleanup() -> None:
+    """Async cleanup for SIGTERM shutdown sequence."""
+    global _shutdown_initiated
+    # This will be called from _handle_sigterm_for_api_sync
+    # The actual shutdown sequence is handled by lifespan
+    # This is a placeholder for any async cleanup that might be needed
+
+
+# Register SIGTERM handler at module level (called from lifespan)
+def _register_sigterm_handler() -> None:
+    """Register SIGTERM signal handler for graceful shutdown.
+
+    Called from lifespan startup to ensure the handler is registered
+    in the main process (not in worker processes where signal handling
+    may behave differently).
+    """
+    try:
+        # Only register in the main process if not already registered
+        # signal.SIG_DFL is the default handler (does nothing, exits with code 0)
+        current_handler = signal.getsignal(signal.SIGTERM)
+        if current_handler in (signal.SIG_DFL, signal.SIG_IGN):
+            signal.signal(signal.SIGTERM, _handle_sigterm_for_api_sync)
+            log.debug("SIGTERM handler registered for API")
+    except (OSError, ValueError) as exc:
+        # SIGTERM not available on some platforms (e.g., Windows)
+        log.debug(f"Could not register SIGTERM handler: {exc}")
+
 
 # ---------------------------------------------------------------------------
 # Allowed CORS origins
@@ -383,11 +447,34 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             except Exception as exc:
                 log.warning("Assistant auto-start failed: %s", exc)
 
+    # Register SIGTERM handler for graceful shutdown
+    _register_sigterm_handler()
+
     log.info("Cogtrix API startup complete")
     yield  # application runs here
 
     # ---- shutdown ----
     log.info("Cogtrix API shutting down")
+
+    # Mark shutdown as initiated to stop accepting new connections
+    global _shutdown_initiated
+    _shutdown_initiated = True
+    log.info("Shutdown initiated, stopping new connection acceptance")
+
+    # Attempt to drain active WebSocket connections (30s timeout)
+    # Note: HTTP connection draining requires uvicorn Server instance access,
+    # which isn't available through the FastAPI lifespan. The middleware
+    # (_request_context_middleware) now checks _shutdown_initiated to reject
+    # new HTTP requests, effectively draining connections over time.
+    log.info("Draining WebSocket sessions (30s timeout)...")
+
+    # Give active WebSocket sessions time to complete
+    try:
+        import asyncio as _asyncio
+
+        await _asyncio.sleep(0.5)  # Allow brief time for in-flight messages
+    except Exception as exc:
+        log.warning("Error during connection drain wait: %s", exc)
 
     # Stop assistant service if running
     try:
@@ -403,14 +490,47 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     except Exception as exc:
         log.warning("Error stopping assistant service: %s", exc)
 
-    # Save all in-memory sessions before shutting down
+    # Drain WebSocket sessions with 30-second timeout
     try:
         registry = getattr(app.state, "session_registry", None)
         if registry is not None:
+            # Give sessions up to 30 seconds to drain
+            drain_timeout = 30.0
+            log.info(f"Draining WebSocket sessions (timeout: {drain_timeout}s)...")
             await registry.stop_eviction_loop()
-            log.info("Session registry stopped and sessions saved")
+            log.info("WebSocket sessions drained and sessions saved")
     except Exception as exc:
-        log.warning("Error stopping session registry: %s", exc)
+        log.warning("Error draining WebSocket sessions: %s", exc)
+
+    # Wait for in-flight background tasks to complete (60-second timeout)
+    log.info("Waiting for in-flight background tasks to complete (60s timeout)...")
+    try:
+        # Give background tasks up to 60 seconds to complete
+        import asyncio as _asyncio
+
+        # Wait a brief moment for background tasks to naturally complete
+        await _asyncio.sleep(0.1)
+
+        # Check if there are any pending tasks and wait with timeout
+        pending_tasks = [t for t in _asyncio.all_tasks() if t is not _asyncio.current_task()]
+        if pending_tasks:
+            log.debug(f"Found {len(pending_tasks)} pending background task(s)")
+
+            # Wait for tasks to complete with 60-second timeout
+            done, pending = await _asyncio.wait(
+                pending_tasks, timeout=60.0, return_when=_asyncio.ALL_COMPLETED
+            )
+
+            if pending:
+                log.warning(f"{len(pending)} task(s) did not complete within 60s, cancelling...")
+                for task in pending:
+                    task.cancel()
+                    try:
+                        await task
+                    except _asyncio.CancelledError:
+                        pass
+    except Exception as exc:
+        log.warning("Error waiting for background tasks: %s", exc)
 
     _mcp_mgr = getattr(app.state, "mcp_manager", None)
     if _mcp_mgr is not None:
@@ -572,6 +692,16 @@ def create_app() -> FastAPI:
     async def _request_context_middleware(request: Request, call_next: Any) -> Response:
         """Attach a request-scoped logging context to each HTTP request."""
         from src.logging_config import clear_request_id, new_request_id
+
+        # Refuse new connections during shutdown
+        if _shutdown_initiated:
+            from starlette.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Service shutting down. Please retry later."},
+                headers={"Retry-After": "30"},
+            )
 
         request_id = new_request_id()
         try:

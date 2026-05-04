@@ -9,6 +9,7 @@ import atexit
 import concurrent.futures as _cf
 import os
 import re
+import signal
 import sys
 import time as _time_mod
 import warnings
@@ -208,6 +209,33 @@ except ImportError:
     MCP_AVAILABLE = False
     MCPManager = None  # type: ignore[misc, assignment]
     MCPServerConfig = None  # type: ignore[misc, assignment]
+
+
+# Global flag to track if shutdown has been initiated
+_shutdown_initiated: bool = False
+
+
+def _handle_sigterm(signum: int, frame: Any) -> None:
+    """Handle SIGTERM signal for graceful shutdown.
+
+    Raises KeyboardInterrupt to trigger the existing cleanup path.
+    This ensures SIGTERM and Ctrl+C share the same shutdown logic.
+    """
+    global _shutdown_initiated
+    if _shutdown_initiated:
+        # Second SIGTERM - force exit immediately
+        log = get_logger()
+        log.info("Received second SIGTERM, force exiting...")
+        import os as _os_exit
+
+        _os_exit._exit(1)
+
+    _shutdown_initiated = True
+    log = get_logger()
+    log.info("Received SIGTERM, initiating graceful shutdown...")
+    # Raise KeyboardInterrupt to trigger the existing cleanup path
+    raise KeyboardInterrupt("SIGTERM received")
+
 
 # Initialize rich console if available
 if Console is not None:
@@ -3109,6 +3137,15 @@ def main():
         verbosity=config.verbosity,
     )
     log = get_logger()
+
+    # Register SIGTERM handler for graceful shutdown
+    # SIGTERM should behave like Ctrl+C (KeyboardInterrupt)
+    try:
+        signal.signal(signal.SIGTERM, _handle_sigterm)
+        log.debug("SIGTERM handler registered")
+    except (OSError, ValueError) as exc:
+        # SIGTERM not available on some platforms (e.g., Windows)
+        log.debug(f"Could not register SIGTERM handler: {exc}")
 
     if config.log_file is not None:
         log_file_display = config.log_file or "cogtrix.log"
