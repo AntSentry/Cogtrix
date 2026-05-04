@@ -39,7 +39,9 @@ from sqlalchemy.pool import StaticPool
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
 os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
+# Force a module-specific DB file so concurrent pytest sessions don't share state.
+# os.environ.setdefault would be a NO-OP if another test module already set the key.
+os.environ["COGTRIX_DB_URL"] = "sqlite+aiosqlite:///./test_api_phase3.db"
 
 # ---------------------------------------------------------------------------
 # Imports after env setup
@@ -539,7 +541,7 @@ class TestWebSocketLifecycle:
             pass  # Connection closure is expected.
 
     @pytest.mark.xfail(
-        strict=False,
+        strict=True,
         reason="teardown aiosqlite collision when run alongside test_api_ws_assistant",
     )
     @pytest.mark.timeout(10)

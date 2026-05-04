@@ -38,7 +38,8 @@ pytest.importorskip("fastapi")
 # ---------------------------------------------------------------------------
 
 os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
-os.environ.setdefault("COGTRIX_DB_URL", "sqlite+aiosqlite:///:memory:")
+# Use a unique in-memory DB for this module to avoid collisions with other test modules
+os.environ["COGTRIX_DB_URL"] = "sqlite+aiosqlite:///./test_api_ws_assistant.db"
 
 # ---------------------------------------------------------------------------
 # Imports after env setup
@@ -419,7 +420,7 @@ class TestWebSocketPingPong:
     """WebSocket ping/pong and resilience tests."""
 
     @pytest.mark.xfail(
-        strict=False,
+        strict=True,
         reason="setup/teardown aiosqlite collision when run after test_api_phase3",
     )
     @pytest.mark.timeout(10)
@@ -439,7 +440,7 @@ class TestWebSocketPingPong:
             assert resp["type"] == "pong"
 
     @pytest.mark.xfail(
-        strict=False,
+        strict=True,
         reason="setup/teardown aiosqlite collision when run after test_api_phase3",
     )
     @pytest.mark.timeout(10)
@@ -472,7 +473,7 @@ class TestWebSocketReconnect:
     """?last_seq= replay on reconnect."""
 
     @pytest.mark.xfail(
-        strict=False,
+        strict=True,
         reason="setup/teardown aiosqlite collision when run after test_api_phase3",
     )
     @pytest.mark.timeout(10)
