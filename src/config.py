@@ -598,6 +598,13 @@ class Config:
         Path traversal sequences (``..``) that escape ``data_dir`` are rejected.
         """
         subpath = str(subpath)
+        # ── Early traversal guard: reject ``..`` in the raw string ───────
+        # Pathlib normalises ``data/../foo`` to ``foo``, which can hide the
+        # ``..`` before the legacy ``data/`` prefix is stripped below.
+        # Checking the raw string first catches traversal attempts before
+        # any manipulation, closing the ``data/../../../etc`` bypass window.
+        if ".." in subpath.replace("\\", "/").split("/"):
+            raise ConfigError(f"Path traversal detected in data path: {subpath!r}")
         p = Path(subpath)
         if p.is_absolute():
             return p
@@ -610,7 +617,7 @@ class Config:
             result = data_dir / stripped if stripped else data_dir
         else:
             result = data_dir / subpath
-        # Traversal check: use resolved absolute paths to catch ``..`` escapes.
+        # Defense-in-depth: resolve-and-compare as secondary check.
         base_resolved = data_dir.resolve()
         result_resolved = result.resolve()
         if not result_resolved.is_relative_to(base_resolved):
