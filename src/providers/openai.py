@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 from src.providers.defaults import CHAT_MODELS, EMBEDDING_MODELS
 
@@ -190,7 +191,24 @@ if CHAT_AVAILABLE:
 else:
     _DeepSeekChatModel = None  # type: ignore[assignment,misc]
 
-_DEEPSEEK_BASE_URL = "api.deepseek.com"
+_DEEPSEEK_HOSTS: frozenset[str] = frozenset(["api.deepseek.com"])
+
+
+def _is_deepseek_base_url(url: str | None) -> bool:
+    """Check whether *url* targets a known DeepSeek API host.
+
+    Uses ``urllib.parse.urlparse`` to extract the hostname rather than a naive
+    substring match, which would produce false positives for lookalike domains
+    or proxy path segments (e.g. ``api.deepseek.com.evil.com``).
+    """
+    if not url:
+        return False
+    try:
+        hostname = urlparse(url).hostname
+    except Exception:
+        return False
+    return hostname is not None and hostname in _DEEPSEEK_HOSTS
+
 
 try:
     from langchain_openai import OpenAIEmbeddings
@@ -245,7 +263,7 @@ def create_chat_model(
     llm_kwargs.update(kwargs)
     cls = (
         _DeepSeekChatModel
-        if (base_url and _DEEPSEEK_BASE_URL in base_url and _DeepSeekChatModel is not None)
+        if (_is_deepseek_base_url(base_url) and _DeepSeekChatModel is not None)
         else ChatOpenAI
     )
     return cls(**llm_kwargs)
