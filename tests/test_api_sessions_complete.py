@@ -1153,3 +1153,178 @@ class TestSessionRestoreExtra:
         assert "name" in data
         assert "state" in data
         assert r.json()["error"] is None
+
+
+# ---------------------------------------------------------------------------
+# Agent tool restrictions — integration tests
+# ---------------------------------------------------------------------------
+
+
+class TestAgentToolRestrictions:
+    """Verify agent-level tool filtering flows through _build_run_config."""
+
+    def test_build_run_config_filters_by_agent_tools_include(self) -> None:
+        """When agent has tools_include, only those tools appear in available_tools."""
+        from unittest.mock import MagicMock
+
+        from src.agent.registry import AgentConfig, clear, register
+        from src.api.session_bridge import _build_run_config
+
+        clear()
+        register(
+            AgentConfig(
+                name="restricted_agent",
+                tools_include=["search", "read_file"],
+            )
+        )
+
+        # Build a mock tool registry with 4 tools
+        mock_registry = MagicMock()
+        mock_registry.tools = {
+            "search": MagicMock(),
+            "read_file": MagicMock(),
+            "write_file": MagicMock(),
+            "shell": MagicMock(),
+        }
+
+        mock_app_state = MagicMock()
+        mock_app_state.tool_registry = mock_registry
+
+        mock_llm = MagicMock()
+        mock_session_state = MagicMock()
+        mock_memory = MagicMock()
+
+        config = {"agent_name": "restricted_agent"}
+        result = _build_run_config(
+            mock_llm, mock_session_state, mock_memory, config, mock_app_state
+        )
+
+        assert set(result.available_tools.keys()) == {"search", "read_file"}
+        assert "write_file" not in result.available_tools
+        assert "shell" not in result.available_tools
+
+    def test_build_run_config_filters_by_agent_tools_exclude(self) -> None:
+        """When agent has tools_exclude, those tools are removed from available_tools."""
+        from unittest.mock import MagicMock
+
+        from src.agent.registry import AgentConfig, clear, register
+        from src.api.session_bridge import _build_run_config
+
+        clear()
+        register(
+            AgentConfig(
+                name="no_shell",
+                tools_exclude=["shell"],
+            )
+        )
+
+        mock_registry = MagicMock()
+        mock_registry.tools = {
+            "search": MagicMock(),
+            "write_file": MagicMock(),
+            "shell": MagicMock(),
+        }
+
+        mock_app_state = MagicMock()
+        mock_app_state.tool_registry = mock_registry
+
+        config = {"agent_name": "no_shell"}
+        result = _build_run_config(MagicMock(), MagicMock(), MagicMock(), config, mock_app_state)
+
+        assert set(result.available_tools.keys()) == {"search", "write_file"}
+        assert "shell" not in result.available_tools
+
+    def test_build_run_config_no_agent_name_passes_all_tools(self) -> None:
+        """Without agent_name, all tools are available (backward compatible)."""
+        from unittest.mock import MagicMock
+
+        from src.agent.registry import clear
+        from src.api.session_bridge import _build_run_config
+
+        clear()
+
+        mock_registry = MagicMock()
+        mock_registry.tools = {
+            "search": MagicMock(),
+            "write_file": MagicMock(),
+        }
+
+        mock_app_state = MagicMock()
+        mock_app_state.tool_registry = mock_registry
+
+        config: dict = {}
+        result = _build_run_config(MagicMock(), MagicMock(), MagicMock(), config, mock_app_state)
+
+        assert set(result.available_tools.keys()) == {"search", "write_file"}
+
+    def test_build_run_config_unknown_agent_falls_back_to_all_tools(self) -> None:
+        """When agent_name references unknown agent, all tools are available."""
+        from unittest.mock import MagicMock
+
+        from src.agent.registry import clear
+        from src.api.session_bridge import _build_run_config
+
+        clear()
+
+        mock_registry = MagicMock()
+        mock_registry.tools = {
+            "search": MagicMock(),
+            "shell": MagicMock(),
+        }
+
+        mock_app_state = MagicMock()
+        mock_app_state.tool_registry = mock_registry
+
+        config = {"agent_name": "nonexistent_agent"}
+        result = _build_run_config(MagicMock(), MagicMock(), MagicMock(), config, mock_app_state)
+
+        assert set(result.available_tools.keys()) == {"search", "shell"}
+
+    def test_build_run_config_empty_tools_registry(self) -> None:
+        """When tool registry has no tools, filtering is a no-op."""
+        from unittest.mock import MagicMock
+
+        from src.agent.registry import AgentConfig, clear, register
+        from src.api.session_bridge import _build_run_config
+
+        clear()
+        register(
+            AgentConfig(
+                name="restricted",
+                tools_include=["search"],
+            )
+        )
+
+        mock_registry = MagicMock()
+        mock_registry.tools = {}
+
+        mock_app_state = MagicMock()
+        mock_app_state.tool_registry = mock_registry
+
+        config = {"agent_name": "restricted"}
+        result = _build_run_config(MagicMock(), MagicMock(), MagicMock(), config, mock_app_state)
+
+        assert result.available_tools == {}
+
+    def test_build_run_config_no_tool_registry_on_app_state(self) -> None:
+        """When app_state has no tool_registry, available_tools is empty."""
+        from unittest.mock import MagicMock
+
+        from src.agent.registry import AgentConfig, clear, register
+        from src.api.session_bridge import _build_run_config
+
+        clear()
+        register(
+            AgentConfig(
+                name="restricted",
+                tools_include=["search"],
+            )
+        )
+
+        mock_app_state = MagicMock()
+        mock_app_state.tool_registry = None
+
+        config = {"agent_name": "restricted"}
+        result = _build_run_config(MagicMock(), MagicMock(), MagicMock(), config, mock_app_state)
+
+        assert result.available_tools == {}
