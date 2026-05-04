@@ -476,19 +476,27 @@ def build_call_model_node(
 
         if _consecutive_same_tool_with_same_args():
             _stuck_tool = _recent_tool_names[-1]
-            msgs.append(
-                SystemMessage(
-                    content=(
-                        f"You have called '{_stuck_tool}' {_MAX_CONSECUTIVE_SAME_TOOL} times "
-                        f"in a row. This is a polling loop — you cannot wait by repeatedly "
-                        f"checking. If you need to act at a future time, use cron_add to "
-                        f"schedule the action, then stop. Do NOT call '{_stuck_tool}' again "
-                        f"this turn. Tell the user your plan and wait for their input."
-                    )
+            if _stuck_tool == "http_get":
+                # For http_get, same-URL retries are the issue — not the tool itself.
+                # Tell the agent to try a different URL, not to abandon the tool.
+                _msg_content = (
+                    "You have called 'http_get' on the same URL multiple times and it "
+                    "is not returning the data you need. Stop retrying that URL. "
+                    "Either try a DIFFERENT URL from your search results, "
+                    "or use search_web with a more specific query to find a page "
+                    "that has the data. Do NOT retry the same URL again."
                 )
-            )
+            else:
+                _msg_content = (
+                    f"You have called '{_stuck_tool}' {_MAX_CONSECUTIVE_SAME_TOOL} times "
+                    f"in a row with the same arguments. This is a polling loop — you cannot "
+                    f"wait by repeatedly checking. If you need to act at a future time, use "
+                    f"cron_add to schedule the action, then stop. Do NOT call '{_stuck_tool}' "
+                    f"again this turn with the same arguments."
+                )
+            msgs.append(SystemMessage(content=_msg_content))
             _graph_log.warning(
-                "Temporal polling loop detected — '%s' called %d+ consecutive times; injecting break",
+                "Temporal polling loop detected — '%s' called %d+ consecutive times with same args",
                 _stuck_tool,
                 _MAX_CONSECUTIVE_SAME_TOOL,
             )

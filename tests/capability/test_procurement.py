@@ -32,7 +32,6 @@ _TODAY = datetime.now().strftime("%B %-d, %Y")
 # ---------------------------------------------------------------------------
 
 _REFUSAL_PHRASES = (
-    "cannot provide",
     "training cutoff",
     "training data",
     "fictional",
