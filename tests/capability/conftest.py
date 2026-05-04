@@ -2,14 +2,16 @@
 
 Model configuration via environment variables.
 
-    OPENROUTER_API_KEY       — OpenRouter API key (required for CI)
+    CEREBRAS_API_KEY         — Cerebras API key (preferred CI provider, 30 RPM free)
+    CEREBRAS_MODEL           — Cerebras model override (default: gpt-oss-120b)
+    OPENROUTER_API_KEY       — OpenRouter API key (fallback when Cerebras is absent)
     CAPABILITY_LLM_BASE_URL  — override base URL for a local cluster
     CAPABILITY_LLM_MODEL     — override model for a local cluster
     CAPABILITY_LLM_API_KEY   — override API key for a local cluster
 
-CI default: OpenRouter with three free models tried in order.
-If the first model is rate-limited, the next is probed automatically.
-The first that responds is used for the entire session.
+CI default: Cerebras gpt-oss-120b (fast, 30 RPM, tool calling).
+Falls back to OpenRouter free-tier models if CEREBRAS_API_KEY is absent.
+The first provider that responds to a 30-second probe is used for the session.
 
 Local cluster example:
     export CAPABILITY_LLM_BASE_URL="http://your-cluster/v1"
@@ -29,15 +31,20 @@ import pytest
 
 _TODAY = datetime.now().strftime("%B %-d, %Y")
 
+_CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
+_CEREBRAS_DEFAULT_MODEL = "gpt-oss-120b"
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-# Three OpenRouter free models from different upstream providers.
-# The probe tries them in order and uses the first that responds.
+# OpenRouter fallback chain — three different upstream providers.
 _OPENROUTER_MODELS = [
     "google/gemma-4-31b-it:free",  # Google AI Studio
     "nvidia/nemotron-3-super-120b-a12b:free",  # NVIDIA
     "tencent/hy3-preview:free",  # Tencent
 ]
+
+# Cerebras (primary CI provider) — fast, 30 RPM, tool calling
+_CEREBRAS_KEY = os.environ.get("CEREBRAS_API_KEY")
+_CEREBRAS_MODEL = os.environ.get("CEREBRAS_MODEL", _CEREBRAS_DEFAULT_MODEL)
 
 _BASE_URL = os.environ.get("CAPABILITY_LLM_BASE_URL", _OPENROUTER_BASE_URL)
 _MODEL = os.environ.get("CAPABILITY_LLM_MODEL")
@@ -52,10 +59,11 @@ pytestmark = pytest.mark.capability
 
 @pytest.fixture(scope="session", autouse=True)
 def require_llm_key() -> None:
-    if not _API_KEY:
+    if not _CEREBRAS_KEY and not _API_KEY:
         pytest.skip(
-            "No LLM API key found. Set OPENROUTER_API_KEY for CI "
-            "or CAPABILITY_LLM_API_KEY for a local cluster.",
+            "No LLM API key found. Set CEREBRAS_API_KEY (preferred CI provider), "
+            "OPENROUTER_API_KEY (OpenRouter fallback), "
+            "or CAPABILITY_LLM_API_KEY (local cluster).",
             allow_module_level=True,
         )
 
@@ -65,7 +73,7 @@ def require_llm_key() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_llm(model: str, base_url: str, api_key: str) -> Any:
+def _make_llm(model: str, base_url: str, api_key: str | None) -> Any:
     from src.agent.core import create_llm_from_provider_config
     from src.config import ModelConfig, ProviderConfig
 
@@ -73,7 +81,7 @@ def _make_llm(model: str, base_url: str, api_key: str) -> Any:
         name="capability-llm",
         type="openai",
         base_url=base_url,
-        api_key=api_key,
+        api_key=api_key or "",
     )
     mc = ModelConfig(
         provider="capability-llm",
@@ -113,24 +121,38 @@ def _probe(llm: Any, label: str) -> bool:
 
 @pytest.fixture(scope="session")
 def openrouter_llm():
-    """Return the first available LLM from the provider list.
+    """Return the first available LLM using probe-based provider selection.
 
-    For CI: tries OpenRouter models in order; uses the first that responds.
-    For local clusters: uses CAPABILITY_LLM_* env vars directly.
+    Priority:
+      1. Cerebras gpt-oss-120b (CEREBRAS_API_KEY) — 3000 tok/s, 30 RPM
+      2. Local cluster override (CAPABILITY_LLM_BASE_URL + CAPABILITY_LLM_MODEL)
+      3. OpenRouter free-tier models in order (OPENROUTER_API_KEY)
+
     If all providers fail, the test suite fails with a clear error.
+    Skipping is not used — a skip hides missing coverage.
     """
-    # Local cluster override — use directly without probing
+    # 1. Cerebras primary — fast, reliable, tool calling
+    if _CEREBRAS_KEY:
+        llm = _make_llm(_CEREBRAS_MODEL, _CEREBRAS_BASE_URL, _CEREBRAS_KEY)
+        if _probe(llm, f"Cerebras/{_CEREBRAS_MODEL}"):
+            return llm
+
+    # 2. Local cluster override — use directly without probing
     if _MODEL and _BASE_URL != _OPENROUTER_BASE_URL:
         return _make_llm(_MODEL, _BASE_URL, _API_KEY)
 
-    # OpenRouter: probe each model, use the first that responds
-    models = [_MODEL] if _MODEL else _OPENROUTER_MODELS
-    for model in models:
-        llm = _make_llm(model, _OPENROUTER_BASE_URL, _API_KEY)
-        if _probe(llm, model):
-            return llm
+    # 3. OpenRouter fallback chain
+    if _API_KEY:
+        models = [_MODEL] if _MODEL else _OPENROUTER_MODELS
+        for model in models:
+            llm = _make_llm(model, _OPENROUTER_BASE_URL, _API_KEY)
+            if _probe(llm, f"OpenRouter/{model}"):
+                return llm
 
-    pytest.fail("All OpenRouter models are rate-limited or unreachable: " + ", ".join(models))
+    pytest.fail(
+        "All LLM providers failed probe. "
+        "Set CEREBRAS_API_KEY or OPENROUTER_API_KEY and ensure the provider is reachable."
+    )
 
 
 # ---------------------------------------------------------------------------
