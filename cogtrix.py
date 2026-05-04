@@ -956,7 +956,7 @@ def _expand_at_references(text: str) -> tuple[str, list[str]]:
             count[0] += 1
             lines = [f"[Directory: {ref}]"]
             try:
-                all_entries = sorted(path.rglob("*"))
+                all_entries = sorted(path.rglob("*", recurse_symlinks=False))
                 for entry in all_entries[:60]:
                     if entry.is_file():
                         rel = entry.relative_to(path)
