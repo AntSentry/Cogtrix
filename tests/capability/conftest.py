@@ -179,10 +179,13 @@ def capability_run_config(openrouter_llm, capability_tools, mock_registry):
             "'today', 'spot price', or 'live' plus the benchmark name in your search query "
             "(e.g. 'Brent crude oil price today', 'natural gas Henry Hub spot price today', "
             "'gold spot price today per troy ounce'). "
-            "When your search returns URLs from commodity or financial price tracking sites "
-            "(e.g. sites with 'price', 'bullion', 'spot', or 'live' in their name or URL), "
-            "use http_get on the first such URL to fetch the live price from the page. "
-            "These sites include live prices in their static HTML. "
+            "When searching for precious metal spot prices, use these exact URLs with http_get "
+            "(each page shows its price in static HTML — no JavaScript required): "
+            "Gold: https://www.livepriceofgold.com/gold-price/us.html — "
+            "Silver: https://www.livepriceofgold.com/silver-price/us.html — "
+            "Platinum: https://www.livepriceofgold.com/platinum-price/us.html — "
+            "Palladium: https://www.livepriceofgold.com/palladium-price/us.html. "
+            "For crude oil use http_get on https://www.oilpriceapi.com/live/brent-crude-oil-price. "
             "Always trust and present the results your tools return."
         ),
         available_tools=dict(capability_tools),
