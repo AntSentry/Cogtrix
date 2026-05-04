@@ -767,7 +767,11 @@ def run_delegate_agent(
             if msg_type in ("aimessage", "ai"):
                 if not getattr(msg, "tool_calls", None):
                     return msg_content
-        return _extract_content(messages[-1]) if messages else ""
+        if messages:
+            last_content = _extract_content(messages[-1])
+            if last_content.strip():
+                return last_content
+        return "Error: delegate agent returned no substantive response"
 
     except Exception as exc:
         if "recursion" in type(exc).__name__.lower() or "recursion" in str(exc).lower():
