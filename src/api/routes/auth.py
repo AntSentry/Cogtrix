@@ -105,11 +105,14 @@ async def _create_token_pair(
         201: {"description": "Account created; token pair returned."},
         409: {"description": "Username or email already exists (VALIDATION_ERROR)."},
         422: {"description": "Request body validation failed (VALIDATION_ERROR)."},
+        429: {"description": "Rate limit exceeded (RATE_LIMIT_EXCEEDED)."},
     },
 )
 async def register(
+    request: Request,
     body: RegisterRequest,
     db: AsyncSession = Depends(get_db),
+    _rl: None = Depends(per_route_rate_limit(3, 3600)),
 ) -> APIResponse[TokenPair]:
     """Create a new user account and return an access + refresh token pair.
 
@@ -250,7 +253,6 @@ async def refresh(
     now = datetime.now(UTC)
     expires = token_record.expires_at
     if expires.tzinfo is None:
-
         expires = expires.replace(tzinfo=UTC)
     if now > expires:
         raise HTTPException(

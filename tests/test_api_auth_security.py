@@ -273,6 +273,28 @@ class TestAuthRateLimits:
         resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
         assert resp.status_code == 429, resp.text
 
+    def test_register_is_rate_limited_after_three_attempts(self, client: TestClient) -> None:
+        for i in range(3):
+            resp = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "username": f"rl_reg{i}",
+                    "email": f"rl_reg{i}@test.com",
+                    "password": "Password1!",
+                },
+            )
+            assert resp.status_code == 201, resp.text
+
+        resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "rl_reg3",
+                "email": "rl_reg3@test.com",
+                "password": "Password1!",
+            },
+        )
+        assert resp.status_code == 429, resp.text
+
 
 # ---------------------------------------------------------------------------
 # 3. TestApiKeyAuth
