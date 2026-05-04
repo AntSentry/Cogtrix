@@ -512,9 +512,9 @@ class Config:
         def _mask(val: str | None) -> str:
             if not val:
                 return "(none)"
-            if len(val) <= 8:
+            if len(val) < 10:
                 return "***"
-            return val[:4] + "..." + val[-4:]
+            return val[:3] + "***" + val[-4:]
 
         lines = [
             "=== Resolved configuration ===",

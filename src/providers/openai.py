@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from src.providers.defaults import CHAT_MODELS, EMBEDDING_MODELS
+
+_log = logging.getLogger("cogtrix.providers.openai")
 
 # ── Lazy imports ─────────────────────────────────────────────────────
 
@@ -79,12 +82,14 @@ if CHAT_AVAILABLE:
                     )
                     if rc:
                         rc_by_index[i] = rc
-            except (AttributeError, KeyError, TypeError, IndexError):
-                pass  # introspection failure — super() path still runs
+            except (AttributeError, KeyError, TypeError, IndexError) as _exc:
+                _log.debug(
+                    "DeepSeek _create_chat_result: introspection failure skipping "
+                    "reasoning_content: %s",
+                    _exc,
+                )
             except Exception as _exc:
-                import logging as _logging
-
-                _logging.getLogger("cogtrix.providers.openai").warning(
+                _log.warning(
                     "DeepSeek _create_chat_result: unexpected error capturing "
                     "reasoning_content: %s",
                     _exc,
@@ -123,8 +128,12 @@ if CHAT_AVAILABLE:
                         rc = delta.get("reasoning_content") if isinstance(delta, dict) else None
                         if rc and hasattr(result, "message"):
                             result.message.additional_kwargs["reasoning_content"] = rc
-            except (AttributeError, KeyError, TypeError, IndexError):
-                pass
+            except (AttributeError, KeyError, TypeError, IndexError) as _exc:
+                _log.debug(
+                    "DeepSeek _convert_chunk_to_generation_chunk: introspection failure skipping "
+                    "reasoning_content: %s",
+                    _exc,
+                )
             return result
 
         def _get_request_payload(self, input_: Any, *, stop: Any = None, **kwargs: Any) -> dict:
@@ -163,12 +172,14 @@ if CHAT_AVAILABLE:
                                 else:
                                     msg_dict.setdefault("reasoning_content", "")
                             break  # only process the first key that has entries
-            except (AttributeError, KeyError, TypeError):
-                pass  # introspection failure — payload still sent without reasoning_content
+            except (AttributeError, KeyError, TypeError) as _exc:
+                _log.debug(
+                    "DeepSeek _get_request_payload: introspection failure skipping "
+                    "reasoning_content re-injection: %s",
+                    _exc,
+                )
             except Exception as _exc:
-                import logging as _logging
-
-                _logging.getLogger("cogtrix.providers.openai").warning(
+                _log.warning(
                     "DeepSeek _get_request_payload: unexpected error re-injecting "
                     "reasoning_content: %s",
                     _exc,
