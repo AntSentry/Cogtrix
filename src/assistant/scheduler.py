@@ -547,7 +547,8 @@ def _is_in_quiet_window(policy: QuietHoursPolicy, wall_time: float) -> bool:
         import zoneinfo
 
         tz = zoneinfo.ZoneInfo(policy.timezone)
-    except Exception:
+    except (zoneinfo.ZoneInfoNotFoundError, ImportError):
+        # Fall back to UTC if timezone is unavailable or zoneinfo module fails
         import datetime
 
         tz = datetime.UTC  # type: ignore[assignment]
@@ -576,7 +577,8 @@ def _next_quiet_end(policy: QuietHoursPolicy, wall_time: float) -> float:
         import zoneinfo
 
         tz = zoneinfo.ZoneInfo(policy.timezone)
-    except Exception:
+    except (zoneinfo.ZoneInfoNotFoundError, ImportError):
+        # Fall back to UTC if timezone is unavailable or zoneinfo module fails
         import datetime
 
         tz = datetime.UTC  # type: ignore[assignment]
