@@ -33,18 +33,26 @@ import pytest
 
 _TODAY = datetime.now().strftime("%B %-d, %Y")
 
+_CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
+_CEREBRAS_DEFAULT_MODEL = "gpt-oss-120b"
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-# Primary model + two fallbacks — all free on OpenRouter, different upstream
-# providers so they are unlikely to be rate-limited simultaneously.
-_DEFAULT_MODEL = "google/gemma-4-31b-it:free"
-_FALLBACK_MODELS = [
-    "nvidia/nemotron-3-super-120b-a12b:free",  # NVIDIA upstream
-    "tencent/hy3-preview:free",  # Tencent upstream
+# OpenRouter fallback chain — three different upstream providers so a
+# single-provider outage does not block CI.
+_OPENROUTER_FALLBACK_MODELS = [
+    "google/gemma-4-31b-it:free",  # Google AI Studio
+    "nvidia/nemotron-3-super-120b-a12b:free",  # NVIDIA
+    "tencent/hy3-preview:free",  # Tencent
 ]
 
+# Provider selection:
+#   Cerebras (preferred CI provider) — fast, 30 RPM free, tool calling
+#   Fallback → explicit CAPABILITY_LLM_* vars → OpenRouter chain
+_CEREBRAS_KEY = os.environ.get("CEREBRAS_API_KEY")
+_CEREBRAS_MODEL = os.environ.get("CEREBRAS_MODEL", _CEREBRAS_DEFAULT_MODEL)
+
 _BASE_URL = os.environ.get("CAPABILITY_LLM_BASE_URL", _OPENROUTER_BASE_URL)
-_MODEL = os.environ.get("CAPABILITY_LLM_MODEL", _DEFAULT_MODEL)
+_MODEL = os.environ.get("CAPABILITY_LLM_MODEL", _OPENROUTER_FALLBACK_MODELS[0])
 _API_KEY = os.environ.get("CAPABILITY_LLM_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
 
 # ---------------------------------------------------------------------------
@@ -56,32 +64,51 @@ pytestmark = pytest.mark.capability
 
 @pytest.fixture(scope="session", autouse=True)
 def require_llm_key() -> None:
-    if not _API_KEY:
+    if not _CEREBRAS_KEY and not _API_KEY:
         pytest.skip(
-            "No LLM API key found. Set CAPABILITY_LLM_API_KEY (local cluster) "
-            "or OPENROUTER_API_KEY (OpenRouter/CI).",
+            "No LLM API key found. Set CEREBRAS_API_KEY (preferred CI provider), "
+            "CAPABILITY_LLM_API_KEY (local cluster), or OPENROUTER_API_KEY (OpenRouter).",
             allow_module_level=True,
         )
 
 
 # ---------------------------------------------------------------------------
-# LLM — primary + automatic fallback chain
+# LLM — Cerebras primary, OpenRouter fallback chain
 # ---------------------------------------------------------------------------
 
 
-def _make_llm(model: str) -> Any:
-    """Create a single LLM instance pointing at the configured endpoint."""
+def _make_cerebras_llm() -> Any:
+    """Cerebras gpt-oss-120b: 3000 tok/s, tool calling, 30 RPM free."""
     from src.agent.core import create_llm_from_provider_config
     from src.config import ModelConfig, ProviderConfig
 
     pc = ProviderConfig(
-        name="capability-llm",
+        name="cerebras",
+        type="openai",
+        base_url=_CEREBRAS_BASE_URL,
+        api_key=_CEREBRAS_KEY,
+    )
+    mc = ModelConfig(
+        provider="cerebras",
+        model=_CEREBRAS_MODEL,
+        temperature=0.0,
+    )
+    return create_llm_from_provider_config(pc, mc)
+
+
+def _make_openrouter_llm(model: str) -> Any:
+    """OpenRouter fallback — used when CEREBRAS_API_KEY is absent."""
+    from src.agent.core import create_llm_from_provider_config
+    from src.config import ModelConfig, ProviderConfig
+
+    pc = ProviderConfig(
+        name="openrouter",
         type="openai",
         base_url=_BASE_URL,
         api_key=_API_KEY,
     )
     mc = ModelConfig(
-        provider="capability-llm",
+        provider="openrouter",
         model=model,
         temperature=0.0,
     )
@@ -90,22 +117,34 @@ def _make_llm(model: str) -> Any:
 
 @pytest.fixture(scope="session")
 def openrouter_llm():
-    """LLM with automatic fallback chain.
+    """LLM with provider fallback chain.
 
-    If the primary model is rate-limited (HTTP 429), LangChain's
-    with_fallbacks() transparently retries with the next model in the
-    list. If all three are unavailable, the test fails with a clear
-    error — a skip is not acceptable because it hides missing coverage.
+    Priority:
+    1. Cerebras gpt-oss-120b (CEREBRAS_API_KEY) — preferred CI provider
+    2. Explicit CAPABILITY_LLM_* / OPENROUTER_API_KEY — local cluster or OpenRouter
+    3. OpenRouter three-model fallback chain — if primary is rate-limited
+
+    If all providers fail, the test fails with a clear error.
+    Skipping is NOT used — a skip hides missing coverage.
     """
-    primary = _make_llm(_MODEL)
-
-    # Only add OpenRouter fallbacks when using the OpenRouter endpoint.
-    # A local cluster (e.g. qwen3-coder) does not need fallbacks.
-    if _BASE_URL == _OPENROUTER_BASE_URL and _MODEL == _DEFAULT_MODEL:
-        fallbacks = [_make_llm(m) for m in _FALLBACK_MODELS]
+    if _CEREBRAS_KEY:
+        # Cerebras primary + OpenRouter fallback chain
+        primary = _make_cerebras_llm()
+        fallbacks = [_make_openrouter_llm(m) for m in _OPENROUTER_FALLBACK_MODELS]
         return primary.with_fallbacks(fallbacks, exceptions_to_handle=(Exception,))
 
-    return primary
+    if _API_KEY:
+        # Local cluster or OpenRouter without Cerebras
+        custom = _make_openrouter_llm(_MODEL)
+        if _BASE_URL == _OPENROUTER_BASE_URL:
+            # Add OpenRouter fallback chain
+            remaining = [
+                _make_openrouter_llm(m) for m in _OPENROUTER_FALLBACK_MODELS if m != _MODEL
+            ]
+            return custom.with_fallbacks(remaining, exceptions_to_handle=(Exception,))
+        return custom
+
+    pytest.skip("No LLM API key available.", allow_module_level=True)
 
 
 # ---------------------------------------------------------------------------

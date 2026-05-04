@@ -234,6 +234,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+      CEREBRAS_MODEL: ${{ secrets.CEREBRAS_MODEL }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     steps:
       - name: Checkout code
@@ -459,7 +461,7 @@ jobs:
           echo "| Tests + coverage | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 1 — Quality harness (critical scenarios) | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 2 — LLM smoke eval (release branches) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Capability tests (Gemma 4 / OpenRouter) | ${{ needs.capability.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Capability tests (Cerebras / OpenRouter fallback) | ${{ needs.capability.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma container) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dependency security (OSV-scanner, Safety) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY
