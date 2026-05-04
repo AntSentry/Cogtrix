@@ -495,6 +495,7 @@ async def simulate_turn(
     responses={
         200: {"description": "Chat session list returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
     },
 )
 async def list_chats(
@@ -502,7 +503,7 @@ async def list_chats(
     cursor: str | None = None,
     limit: int = 50,
     channel: str | None = None,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[CursorPage[ChatSessionOut]]:
     """List active assistant chat sessions (paginated).
 
@@ -633,6 +634,7 @@ async def list_chats(
     responses={
         200: {"description": "Message history returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
         404: {"description": "Chat session not found (NOT_FOUND)."},
     },
 )
@@ -641,7 +643,7 @@ async def get_chat_messages(
     request: Request,
     cursor: str | None = None,
     limit: int = 50,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[CursorPage[MessageOut]]:
     """Return message history for an assistant chat session (paginated).
 
@@ -782,6 +784,7 @@ def _scheduled_msg_to_out(msg: Any) -> ScheduledMessageOut:
     responses={
         200: {"description": "Scheduled message list returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
     },
 )
 async def list_scheduled(
@@ -790,7 +793,7 @@ async def list_scheduled(
     limit: int = 50,
     channel: str | None = None,
     chat_id: str | None = None,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[CursorPage[ScheduledMessageOut]]:
     """List pending scheduled messages (paginated).
 
@@ -1025,12 +1028,13 @@ def _deferred_record_to_out(session_key: str, record: Any) -> DeferredRecordOut:
     responses={
         200: {"description": "Deferred record list returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
     },
 )
 async def list_deferred(
     request: Request,
     channel: str | None = None,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[list[DeferredRecordOut]]:
     """List pending deferred re-processing records.
 
@@ -1067,13 +1071,14 @@ async def list_deferred(
     responses={
         200: {"description": "Deferred record cancelled."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
         404: {"description": "Deferred record not found (DEFERRED_MSG_NOT_FOUND)."},
     },
 )
 async def cancel_deferred(
     session_key: str,
     request: Request,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[None]:
     """Cancel a pending deferred record.
 
@@ -1117,11 +1122,12 @@ async def cancel_deferred(
     responses={
         200: {"description": "Contact list returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
     },
 )
 async def list_contacts(
     request: Request,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[list[ContactOut]]:
     """Return the merged phonebook from all channels.
 
@@ -1360,6 +1366,7 @@ def _fact_to_out(fact: Any, relevance: float | None = None) -> KnowledgeFactOut:
     responses={
         200: {"description": "Fact list returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
     },
 )
 async def list_knowledge(
@@ -1367,7 +1374,7 @@ async def list_knowledge(
     cursor: str | None = None,
     limit: int = 50,
     source_chat: str | None = None,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[CursorPage[KnowledgeFactOut]]:
     """List facts in the shared knowledge store (paginated).
 
@@ -1446,13 +1453,14 @@ async def list_knowledge(
     responses={
         200: {"description": "Search results returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
         422: {"description": "Validation error (VALIDATION_ERROR)."},
     },
 )
 async def search_knowledge(
     body: KnowledgeSearchRequest,
     request: Request,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[list[KnowledgeFactOut]]:
     """Semantic search over the shared knowledge store.
 
@@ -1712,13 +1720,14 @@ def _campaign_to_out(campaign: Any) -> CampaignOut:
     responses={
         200: {"description": "Campaign list returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
         409: {"description": "Service not running."},
     },
 )
 async def list_campaigns(
     request: Request,
     status_filter: CampaignStatus | None = Query(default=None, description="Filter by status."),
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[list[CampaignOut]]:
     """List all campaigns.
 
@@ -1800,6 +1809,7 @@ async def create_campaign(
     responses={
         200: {"description": "Campaign returned."},
         401: {"description": "Not authenticated."},
+        403: {"description": "Admin required (FORBIDDEN)."},
         404: {"description": "Campaign not found."},
         409: {"description": "Service not running."},
     },
@@ -1807,7 +1817,7 @@ async def create_campaign(
 async def get_campaign(
     request: Request,
     campaign_id: str,
-    current_user: TokenData = Depends(get_current_user),
+    current_user: TokenData = Depends(require_admin),
 ) -> APIResponse[CampaignOut]:
     """Get a campaign by ID.
 
