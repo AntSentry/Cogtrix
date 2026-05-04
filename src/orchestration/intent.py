@@ -1527,6 +1527,24 @@ _ADVISE_PATTERNS = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+# "check on the Internet / web" and similar search requests are unambiguous
+# execute commands — the intent is clearly to search online, not to explain
+# how the user could search themselves. This pattern is tested BEFORE the
+# AMBIGUOUS patterns below so it wins and returns EXECUTE.
+_SEARCH_ON_INTERNET_PATTERNS = re.compile(
+    r"""
+    ^\s*
+    (?:(?:please|can\s+you|could\s+you|would\s+you)\s+)?
+    (?:
+        (?:check|search|look\s+up|find)\s+
+        (?:on\s+)?(?:the\s+)?(?:internet|web|online)\b
+      | (?:check|look)\s+on\s+the\s+(?:internet|web)\b
+      | search\s+(?:the\s+)?(?:internet|web|online)\b
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
 _AMBIGUOUS_PATTERNS = re.compile(
     r"""
     ^\s*
@@ -1606,6 +1624,10 @@ def _classify_ownership_layer1(prompt: str) -> OwnershipResult:
     if _EXECUTE_IMPERATIVE.search(p):
         return OwnershipResult(
             OwnershipMode.EXECUTE, 0.80, not irreversible, "execute_imperative", action
+        )
+    if _SEARCH_ON_INTERNET_PATTERNS.search(p):
+        return OwnershipResult(
+            OwnershipMode.EXECUTE, 0.85, True, "search_internet_execute", action
         )
     if _AMBIGUOUS_PATTERNS.search(p):
         return OwnershipResult(

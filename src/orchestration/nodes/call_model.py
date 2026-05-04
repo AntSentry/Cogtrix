@@ -431,16 +431,50 @@ def build_call_model_node(
                     )
                 )
 
+        # http_get is a research tool that legitimately needs more consecutive calls
+        # (fetching multiple different pages); use a higher limit for it.
         _MAX_CONSECUTIVE_SAME_TOOL = 3
+        _HTTP_GET_LIMIT = 6
         _recent_tool_names = [
             getattr(m, "name", None)
-            for m in repaired_state_messages[-(_MAX_CONSECUTIVE_SAME_TOOL * 2) :]
+            for m in repaired_state_messages[-(_HTTP_GET_LIMIT * 2) :]
             if hasattr(m, "tool_call_id")
         ]
-        if (
-            len(_recent_tool_names) >= _MAX_CONSECUTIVE_SAME_TOOL
-            and len(set(_recent_tool_names[-_MAX_CONSECUTIVE_SAME_TOOL:])) == 1
-        ):
+
+        def _consecutive_same_tool_with_same_args() -> bool:
+            """Return True only when the last N calls are the same tool AND same arguments.
+
+            Calling the same tool with *different* arguments is legitimate research
+            (e.g. http_get on three different URLs). Calling it with the *same*
+            arguments is a genuine temporal polling loop.
+            http_get uses a higher limit (_HTTP_GET_LIMIT) since research requires
+            fetching multiple different pages.
+            """
+            if not _recent_tool_names:
+                return False
+            _tool_name = _recent_tool_names[-1]
+            _limit = _HTTP_GET_LIMIT if _tool_name == "http_get" else _MAX_CONSECUTIVE_SAME_TOOL
+            if not (
+                len(_recent_tool_names) >= _limit and len(set(_recent_tool_names[-_limit:])) == 1
+            ):
+                return False
+            # Collect the call arguments from the last N AIMessage tool_calls
+            _call_args: list[str] = []
+            for _m in reversed(repaired_state_messages):
+                if hasattr(_m, "tool_calls"):
+                    for _tc in getattr(_m, "tool_calls", None) or []:
+                        if _tc.get("name") == _tool_name:
+                            _call_args.append(str(_tc.get("args", {})))
+                        if len(_call_args) >= _limit:
+                            break
+                if len(_call_args) >= _limit:
+                    break
+            # If arguments differ the agent is doing research, not polling
+            if len(set(_call_args)) > 1:
+                return False
+            return True
+
+        if _consecutive_same_tool_with_same_args():
             _stuck_tool = _recent_tool_names[-1]
             msgs.append(
                 SystemMessage(
