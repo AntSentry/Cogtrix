@@ -561,8 +561,8 @@ requires-dist = [
     { name = "slowapi", specifier = "~=0.1" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'api'", specifier = "~=2.0.0" },
     { name = "stripe", marker = "extra == 'api'", specifier = ">=12.0.0" },
-    { name = "tavily-python", marker = "extra == 'dev'", specifier = "~=0.7.21" },
-    { name = "tavily-python", marker = "extra == 'search'", specifier = "~=0.7.21" },
+    { name = "tavily-python", marker = "extra == 'dev'", specifier = "~=0.7.24" },
+    { name = "tavily-python", marker = "extra == 'search'", specifier = "~=0.7.24" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = "~=0.46.0" },
 ]
 provides-extras = ["rag", "search", "postgresql", "saml", "ldap", "dev", "science", "discord", "slack", "mcp", "anthropic", "google", "api"]
@@ -585,7 +585,7 @@ dev = [
     { name = "pytest-structlog", specifier = "~=1.2" },
     { name = "pytest-timeout", specifier = "~=2.4.0" },
     { name = "ruff", specifier = "~=0.15.8" },
-    { name = "tavily-python", specifier = "~=0.7.21" },
+    { name = "tavily-python", specifier = "~=0.7.24" },
 ]
 
 [[package]]
@@ -2701,16 +2701,16 @@ wheels = [
 
 [[package]]
 name = "tavily-python"
-version = "0.7.23"
+version = "0.7.24"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "requests" },
     { name = "tiktoken" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/89/d1/197419d6133643848514e5e84e8f41886e825b73bf91ae235a1595c964f5/tavily_python-0.7.23.tar.gz", hash = "sha256:3b92232e0e29ab68898b765f281bb4f2c650b02210b64affbc48e15292e96161", size = 25968, upload-time = "2026-03-09T19:17:32.333Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/d3/a6a9c24bfafed30b4ce3c3d685ab00806ad631c9742441f2597ec91f0002/tavily_python-0.7.24.tar.gz", hash = "sha256:6c8954193c6472231e813fe50cbd07806bd86c7228957675eb45875a44d58296", size = 27311, upload-time = "2026-04-27T17:26:50.511Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/64/27/f9c6e9249367be0772fb754849e03cbbc6ad8d80a479bf30ea8811828b2e/tavily_python-0.7.23-py3-none-any.whl", hash = "sha256:52ef85c44b926bce3f257570cd32bc1bd4db54666acf3105617f27411a59e188", size = 19079, upload-time = "2026-03-09T19:17:29.593Z" },
+    { url = "https://files.pythonhosted.org/packages/63/ce/37e3aba0f359f540bfc57eb178f73d521161761f21e0aa28749f42750b11/tavily_python-0.7.24-py3-none-any.whl", hash = "sha256:1a750108de42c4b0b46e4c1b7b64aeaf7fad7d7bac9167927edce0081fe166c9", size = 20022, upload-time = "2026-04-27T17:26:48.885Z" },
 ]
 
 [[package]]
