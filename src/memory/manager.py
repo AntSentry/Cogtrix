@@ -1268,9 +1268,11 @@ class BaseMemoryManager(ABC):
             return
         try:
             self.save()
-        except (KeyboardInterrupt, SystemExit):
+        except (KeyboardInterrupt, SystemExit, OSError, PermissionError):
             # Ctrl-C during shutdown — save was interrupted; suppress the
             # traceback because os._exit() follows immediately anyway.
+            # OSError (disk-full, etc.) and PermissionError are also suppressed
+            # since there's nothing recoverable at shutdown time.
             pass
 
     def reset_summary(self) -> None:

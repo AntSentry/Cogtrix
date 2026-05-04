@@ -63,6 +63,28 @@ def test_shutdown_suppresses_system_exit_from_save():
     assert manager._bg_future is None
 
 
+def test_shutdown_suppresses_os_error_from_save():
+    """Real-world exception: disk-full or permission errors during save."""
+    manager = _make_manager()
+    manager.save = MagicMock(side_effect=OSError("No space left on device"))
+
+    manager.shutdown()
+
+    manager.save.assert_called_once_with()
+    assert manager._bg_future is None
+
+
+def test_shutdown_suppresses_permission_error_from_save():
+    """Real-world exception: permission denied during save."""
+    manager = _make_manager()
+    manager.save = MagicMock(side_effect=PermissionError("Permission denied"))
+
+    manager.shutdown()
+
+    manager.save.assert_called_once_with()
+    assert manager._bg_future is None
+
+
 def test_shutdown_skips_save_when_background_job_is_still_running():
     manager = _make_manager()
     manager.save = MagicMock()
