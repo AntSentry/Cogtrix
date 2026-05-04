@@ -1647,6 +1647,7 @@ def build_agent_graph(
     _calls_since_last_checkpoint = [0]  # tool calls since last checkpoint
     _CHECKPOINT_NUDGE_INTERVAL = 8  # nudge after N tool calls without checkpoint
     _same_file_writes: dict[str, int] = {}  # track repeated writes to same file
+    _same_file_writes_lock = threading.Lock()
     _REWRITE_SEARCH_THRESHOLD = 2  # search reminder after N writes to same file
 
     _cached_fingerprint: list[tuple[str, ...]] = [()]
@@ -1675,6 +1676,7 @@ def build_agent_graph(
         _checkpoint_store: CheckpointStore = checkpoint_store
     else:
         _checkpoint_store = CheckpointStore()
+    _checkpoint_store_lock = threading.Lock()
 
     _checkpoint_tool = create_checkpoint_tool(_checkpoint_store)
     if _checkpoint_tool is not None and active_tools_list is not None:
@@ -2846,52 +2848,53 @@ def build_agent_graph(
         # ── Repeated file-write detection ─────────────────────────────
         # If the agent writes to the same file 3+ times, suggest
         # searching for a working reference before rewriting again.
-        for call in getattr(state["messages"][-1], "tool_calls", None) or []:
-            _tname = call.get("name", "")
-            if _tname in ("write_file", "append_file"):
-                _fpath = call.get("args", {}).get("path", "")
-                if _fpath:
-                    _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
-                    if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
-                        result_msgs.append(
-                            HumanMessage(
-                                content=(
-                                    f"[Rewrite detected] You've written to '{_fpath}' "
-                                    f"{_REWRITE_SEARCH_THRESHOLD} times. Before rewriting "
-                                    "again, search the web for a WORKING reference "
-                                    "implementation and adapt it instead of guessing."
+        with _same_file_writes_lock:
+            for call in getattr(state["messages"][-1], "tool_calls", None) or []:
+                _tname = call.get("name", "")
+                if _tname in ("write_file", "append_file"):
+                    _fpath = call.get("args", {}).get("path", "")
+                    if _fpath:
+                        _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
+                        if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
+                            result_msgs.append(
+                                HumanMessage(
+                                    content=(
+                                        f"[Rewrite detected] You've written to '{_fpath}' "
+                                        f"{_REWRITE_SEARCH_THRESHOLD} times. Before rewriting "
+                                        "again, search the web for a WORKING reference "
+                                        "implementation and adapt it instead of guessing."
+                                    )
                                 )
                             )
-                        )
-            # Also detect shell-based file writes: heredocs, python open(), tee
-            if _tname == "execute_shell_command":
-                import re as _re
+                # Also detect shell-based file writes: heredocs, python open(), tee
+                if _tname == "execute_shell_command":
+                    import re as _re
 
-                _cmd = call.get("args", {}).get("command", "")
-                _write_paths: list[str] = []
-                # cat > file, cat >> file
-                for _wm in _re.finditer(r"cat\s*>>?\s*(\S+)", _cmd):
-                    _write_paths.append(_wm.group(1))
-                # tee file, tee -a file
-                for _wm in _re.finditer(r"tee\s+(?:-a\s+)?(\S+)", _cmd):
-                    _write_paths.append(_wm.group(1))
-                # python open('file', 'w')
-                for _wm in _re.finditer(r"open\(['\"]([^'\"]+)['\"],\s*['\"]w", _cmd):
-                    _write_paths.append(_wm.group(1))
-                for _fpath in _write_paths:
-                    _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
-                    if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
-                        result_msgs.append(
-                            HumanMessage(
-                                content=(
-                                    f"[Rewrite detected] You've written to '{_fpath}' "
-                                    f"{_REWRITE_SEARCH_THRESHOLD} times. Before "
-                                    "rewriting again: 1) Read the ERROR message from "
-                                    "your last attempt carefully. 2) Search the web for "
-                                    "a working reference. 3) Fix the SPECIFIC issue."
+                    _cmd = call.get("args", {}).get("command", "")
+                    _write_paths: list[str] = []
+                    # cat > file, cat >> file
+                    for _wm in _re.finditer(r"cat\s*>>?\s*(\S+)", _cmd):
+                        _write_paths.append(_wm.group(1))
+                    # tee file, tee -a file
+                    for _wm in _re.finditer(r"tee\s+(?:-a\s+)?(\S+)", _cmd):
+                        _write_paths.append(_wm.group(1))
+                    # python open('file', 'w')
+                    for _wm in _re.finditer(r"open\(['\"]([^'\"]+)['\"],\s*['\"]w", _cmd):
+                        _write_paths.append(_wm.group(1))
+                    for _fpath in _write_paths:
+                        _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
+                        if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
+                            result_msgs.append(
+                                HumanMessage(
+                                    content=(
+                                        f"[Rewrite detected] You've written to '{_fpath}' "
+                                        f"{_REWRITE_SEARCH_THRESHOLD} times. Before "
+                                        "rewriting again: 1) Read the ERROR message from "
+                                        "your last attempt carefully. 2) Search the web for "
+                                        "a working reference. 3) Fix the SPECIFIC issue."
+                                    )
                                 )
                             )
-                        )
 
         # ── Stuck detection: count consecutive tool errors ─────────────
         # Track consecutive errors to trigger forced reflection.
@@ -3066,11 +3069,10 @@ def build_agent_graph(
         _calls_since_last_checkpoint[0] = 0
         _STUCK_THRESHOLD_CALIBRATED[0] = False
         _STUCK_NO_CHECKPOINT_THRESHOLD[0] = 15
-        # _same_file_writes is intentionally lock-free — graph execution is
-        # single-threaded per turn and the dict is only touched here and in
-        # the tool-output path (which runs on the same thread).
-        _same_file_writes.clear()
-        _checkpoint_store.clear()
+        with _same_file_writes_lock:
+            _same_file_writes.clear()
+        with _checkpoint_store_lock:
+            _checkpoint_store.clear()
         with _tool_budget_lock:
             _tool_call_counts.clear()
         with _history_lock:
