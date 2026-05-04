@@ -141,6 +141,10 @@ _DIFF_TOOL_NAMES = frozenset({"write_file", "patch_file"})
 _GIT_WRITE_TOOLS = _DIFF_TOOL_NAMES  # tools eligible for git-native auto-commit
 
 
+class DiffComputationError(Exception):
+    """Raised when diff computation fails for a tool operation."""
+
+
 def _compute_file_diff(tool_name: str, tool_input: dict) -> tuple[str, list[str]] | None:
     """Compute unified diff for write_file or patch_file calls.
 
@@ -199,9 +203,11 @@ def _compute_file_diff(tool_name: str, tool_input: dict) -> tuple[str, list[str]
                 )
             )
             return (path_str, diff) if diff else None
+    except DiffComputationError:
+        raise
     except Exception as exc:  # noqa: BLE001
-        log.debug("_compute_file_diff failed for tool %r: %s", tool_name, exc)
-        return None
+        log.error("_compute_file_diff failed for tool %r: %s", tool_name, exc)
+        raise DiffComputationError(f"Diff computation failed for {tool_name}: {exc}") from exc
     return None
 
 
@@ -324,7 +330,17 @@ def create_safe_tool_wrapper(
 
                         # Show diff preview for file-write tools
                         if tool_name in _DIFF_TOOL_NAMES:
-                            diff_result = _compute_file_diff(tool_name, tool_input)
+                            try:
+                                diff_result = _compute_file_diff(tool_name, tool_input)
+                            except DiffComputationError as exc:
+                                log.error("Diff computation failed for %s: %s", tool_name, exc)
+                                ui.show_message(
+                                    f"⚠ Warning: Diff computation failed for '{tool_name}' - "
+                                    "proceed with caution",
+                                    "yellow",
+                                )
+                                diff_result = None
+
                             if diff_result is not None:
                                 _diff_path, _diff_lines = diff_result
                                 ui.show_diff_preview(_diff_path, _diff_lines)
