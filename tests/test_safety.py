@@ -242,6 +242,18 @@ class TestCreateSafeToolWrapper:
         result = wrapped.invoke({})
         assert "PermissionError" in result
 
+    def test_error_message_sanitizes_absolute_path(self):
+        """When the underlying tool raises with an absolute path, the path is masked with <path>."""
+        tool = self._make_tool()
+        tool.func = MagicMock(side_effect=FileNotFoundError("No such file: /etc/passwd"))
+        reg = self._make_registry(confirms=False)
+        ss = SessionState()
+        wrapped = create_safe_tool_wrapper(tool, "test_tool", reg, set(), session_state=ss, ui=None)
+        result = wrapped.invoke({})
+        assert "/etc/passwd" not in result
+        assert "<path>" in result
+        assert "FileNotFoundError" in result
+
 
 class TestComputeDiff:
     """Tests for _compute_file_diff() — the diff preview helper."""
@@ -382,6 +394,51 @@ class TestAbsPathRe:
         result = _ABS_PATH_RE.sub("<path>", "Error in /tmp/file.txt at line 5")
         assert "/tmp/file.txt" not in result
         assert "<path>" in result
+
+
+class TestSanitizeErrorMessage:
+    """Tests for the path sanitizer behavior used in create_safe_tool_wrapper."""
+
+    def test_replaces_single_posix_path(self):
+        from src.agent.safety import _ABS_PATH_RE
+
+        result = _ABS_PATH_RE.sub("<path>", "Error in /home/user/file.txt at line 5")
+        assert "/home/user/file.txt" not in result
+        assert "<path>" in result
+
+    def test_replaces_multiple_posix_paths(self):
+        from src.agent.safety import _ABS_PATH_RE
+
+        result = _ABS_PATH_RE.sub("<path>", "See /tmp/a and /var/log/b")
+        assert "/tmp/a" not in result
+        assert "/var/log/b" not in result
+        assert result.count("<path>") == 2
+
+    def test_replaces_windows_path(self):
+        from src.agent.safety import _ABS_PATH_RE
+
+        result = _ABS_PATH_RE.sub("<path>", "Failed to open C:\\Users\\test\\file.txt")
+        assert "C:\\Users\\test\\file.txt" not in result
+        assert "<path>" in result
+
+    def test_leaves_relative_paths_intact(self):
+        from src.agent.safety import _ABS_PATH_RE
+
+        result = _ABS_PATH_RE.sub("<path>", "Error in src/file.py")
+        assert result == "Error in src/file.py"
+
+    def test_empty_string(self):
+        from src.agent.safety import _ABS_PATH_RE
+
+        result = _ABS_PATH_RE.sub("<path>", "")
+        assert result == ""
+
+    def test_no_path_in_message(self):
+        from src.agent.safety import _ABS_PATH_RE
+
+        msg = "Something went wrong"
+        result = _ABS_PATH_RE.sub("<path>", msg)
+        assert result == msg
 
 
 class TestRunConfirmationPromptExtended:
