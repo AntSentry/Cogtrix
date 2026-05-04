@@ -601,14 +601,14 @@ class MessageHandler:
         """Process *msg* and send a response back via *channel*."""
         session = self._session_mgr.get_or_create(msg)
 
-        # Pre-record the user message for shutdown durability before acquiring
-        # the session lock.  Uses prerecord_user() which writes a lightweight
-        # pending file without calling update(), so existing call-count
-        # assertions are unaffected.  Cleaned up by update() on success or by
-        # discard_prerecord() on deferral/suppress paths.
-        session.memory_manager.prerecord_user(msg.text)
-
         with session.lock:
+            # Pre-record the user message for shutdown durability inside the lock
+            # to prevent concurrent message processing from corrupting the pending
+            # state. The pending file is written before the LLM call (which can
+            # take 15+ seconds), so it survives shutdown during LLM processing.
+            # Cleaned up by update() on success or by discard_prerecord() on
+            # deferral/suppress paths.
+            session.memory_manager.prerecord_user(msg.text)
             if not self._check_guardrails(msg, session, channel):
                 session.memory_manager.discard_prerecord()
                 return
