@@ -582,7 +582,23 @@ class TestAgentErrorHandling:
 
         channel.send.assert_called_once()
         sent_text = channel.send.call_args[0][1]
-        assert sent_text == "I encountered an error processing your message. Please try again."
+        assert (
+            sent_text
+            == "I encountered a RuntimeError error. Please try again or contact the administrator."
+        )
+
+    def test_agent_error_includes_exception_type_name(self):
+        """Regression: exception type name is included in the fallback message."""
+        channel = MagicMock()
+        mock_runner = MagicMock(side_effect=ValueError("bad config"))
+        handler, _ = _make_handler(agent_runner=mock_runner)
+
+        handler.handle(_make_msg(), channel)
+
+        channel.send.assert_called_once()
+        sent_text = channel.send.call_args[0][1]
+        assert "ValueError" in sent_text
+        assert "Please try again or contact the administrator." in sent_text
 
     def test_failed_send_logged_but_does_not_raise(self):
         """When channel.send() returns False, handle() logs and does not raise."""

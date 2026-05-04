@@ -425,7 +425,7 @@ class MessageHandler:
             return "", set()
         except Exception as exc:
             log.error("Agent error for session %s: %s", session.session_key, exc)
-            response = "I encountered an error processing your message. Please try again."
+            response = f"I encountered a {type(exc).__name__} error. Please try again or contact the administrator."
             return response, set()
 
         return response, call_session_state.loaded_tools
