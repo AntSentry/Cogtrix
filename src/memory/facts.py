@@ -9,20 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from src.utils.atomic_write import atomic_write_json
+from src.utils.path_safety import _sanitize_session_id
 
 _FACTS_FILE_SUFFIX = "_facts.json"
 _DEFAULT_TTL_DAYS = 7
 _MAX_FACTS = 15
-
-
-def _sanitize_session_id(session_id: str) -> str:
-    if not session_id:
-        return "default"
-    sanitized = "".join(
-        ch if ch.isalnum() or ch in {".", "-", "_"} else f"%{ord(ch):02X}" for ch in session_id
-    )
-    sanitized = sanitized.replace("..", "%2E%2E")
-    return sanitized or "default"
 
 
 @dataclass(slots=True)
