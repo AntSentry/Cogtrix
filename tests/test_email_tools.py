@@ -327,6 +327,60 @@ def test_search_email_crlf_injection_prevention(monkeypatch) -> None:
     assert "SINCE" not in criteria_str
 
 
+def test_folder_crlf_injection_prevention_read_email(monkeypatch) -> None:
+    """Issue #883: folder parameter in read_email must be sanitized for IMAP injection."""
+    imap_cls = _make_imap_cls()
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", imap_cls)
+
+    read_email(limit=5, folder="INBOX\r\nSTATUS INBOX (MESSAGES)\r\nSELECT INBOX")
+
+    select_args = imap_cls._conn.select.call_args[0]
+    folder_arg = str(select_args[0]) if select_args else ""
+    assert "\r" not in folder_arg
+    assert "\n" not in folder_arg
+
+
+def test_folder_crlf_injection_prevention_search_email(monkeypatch) -> None:
+    """Issue #883: folder parameter in search_email must be sanitized for IMAP injection."""
+    imap_cls = _make_imap_cls()
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", imap_cls)
+
+    search_email(subject="test", sender="", since="", folder="INBOX\r\nDELETE INBOX", limit=5)
+
+    select_args = imap_cls._conn.select.call_args[0]
+    folder_arg = str(select_args[0]) if select_args else ""
+    assert "\r" not in folder_arg
+    assert "\n" not in folder_arg
+
+
+def test_since_non_date_value_is_skipped(monkeypatch) -> None:
+    """Issue #883: non-date since values must not be passed to IMAP SINCE."""
+    imap_cls = _make_imap_cls()
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", imap_cls)
+
+    search_email(subject="test", sender="", since="01-Jan-2024 ALL", folder="INBOX", limit=5)
+
+    search_args = imap_cls._conn.search.call_args[0]
+    criteria_str = " ".join(str(a) for a in search_args)
+    # "01-Jan-2024 ALL" is not a valid IMAP SINCE date — it must not appear
+    assert "SINCE" not in criteria_str
+    # Only SUBJECT should be in the criteria
+    assert "SUBJECT" in criteria_str
+
+
+def test_since_valid_date_is_passed(monkeypatch) -> None:
+    """Issue #883: valid DD-Mon-YYYY sine values must be passed to IMAP SINCE."""
+    imap_cls = _make_imap_cls()
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", imap_cls)
+
+    search_email(subject="test", sender="", since="01-Jan-2024", folder="INBOX", limit=5)
+
+    search_args = imap_cls._conn.search.call_args[0]
+    criteria_str = " ".join(str(a) for a in search_args)
+    assert "SINCE 01-Jan-2024" in criteria_str
+    assert "SUBJECT" in criteria_str
+
+
 # ── TOOL_CONFIGS integrity ────────────────────────────────────────────────────
 
 

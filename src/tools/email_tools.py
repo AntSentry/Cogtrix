@@ -241,7 +241,8 @@ def read_email(limit: int = 10, folder: str = "INBOX") -> str:
         return f"Error connecting to IMAP: {exc}"
 
     try:
-        status, data = conn.select(folder, readonly=True)
+        clean_folder = _sanitize_imap_value(folder)
+        status, data = conn.select(clean_folder, readonly=True)
         if status != "OK":
             return f"Error selecting folder {folder!r}: {data}"
 
@@ -371,6 +372,14 @@ def _sanitize_imap_value(value: str) -> str:
     return re.sub(r"[\r\n\x00-\x1f]", "", value)
 
 
+_IMAP_DATE_RE = re.compile(r"^\d{2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{4}$")
+
+
+def _validate_imap_date(value: str) -> bool:
+    """Return True if *value* is a valid IMAP SINCE date (DD-Mon-YYYY)."""
+    return bool(_IMAP_DATE_RE.match(value))
+
+
 def search_email(
     subject: str = "",
     sender: str = "",
@@ -405,7 +414,8 @@ def search_email(
         return f"Error connecting to IMAP: {exc}"
 
     try:
-        status, data = conn.select(folder, readonly=True)
+        clean_folder = _sanitize_imap_value(folder)
+        status, data = conn.select(clean_folder, readonly=True)
         if status != "OK":
             return f"Error selecting folder {folder!r}: {data}"
 
@@ -421,7 +431,7 @@ def search_email(
             escaped = clean_sender.replace('"', '\\"')
             criteria_parts.append(f'FROM "{escaped}"')
         clean_since = _sanitize_imap_value(since).strip()
-        if clean_since:
+        if clean_since and _validate_imap_date(clean_since):
             criteria_parts.append(f"SINCE {clean_since}")
 
         criteria = " ".join(criteria_parts) if criteria_parts else "ALL"
