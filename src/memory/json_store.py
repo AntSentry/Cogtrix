@@ -11,6 +11,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from src.utils.path_safety import _sanitize_session_id
+
 # Best-effort file locking for concurrent same-session writes.
 # fcntl is POSIX-only; on Windows we fall back to a threading lock (which at
 # least guards the in-process case).
@@ -196,22 +198,8 @@ class JsonFileMemoryStore(BaseMemoryStore):
             )
 
     def _session_path(self, session_id: str) -> Path:
-        # Sanitize: replace path separators, traversal sequences, and null bytes
-        safe_id = (
-            session_id.replace("\x00", "_").replace("/", "_").replace("\\", "_").replace("..", "_")
-        )
-
-        # Enforce a reasonable length (filesystem limit is typically 255).
-        # Truncate before any incomplete percent-encoding so we never leave a
-        # bare '%' or '%X' at the end of the filename component.
-        if len(safe_id) > 128:
-            truncated = safe_id[:128]
-            # Walk back from the cut point to skip any incomplete %XX sequence
-            while truncated and truncated[-1] == "%":
-                truncated = truncated[:-1]
-            if len(truncated) >= 2 and truncated[-2] == "%":
-                truncated = truncated[:-2]
-            safe_id = truncated or "_"
+        # Use the shared sanitizer from path_safety.py for consistent encoding
+        safe_id = _sanitize_session_id(session_id)
 
         # Resolve and verify the path stays inside base_path
         full_path = (self.base_path / f"{safe_id}.json").resolve()

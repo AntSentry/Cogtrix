@@ -13,7 +13,13 @@ import atexit
 import json
 import logging
 import os
-import re
+
+from src.utils.path_safety import _sanitize_session_id
+
+__all__ = [
+    "_sanitize_session_id",
+]
+
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -74,31 +80,6 @@ def _get_summarization_pool() -> ThreadPoolExecutor:
                 )
                 atexit.register(_SUMMARIZATION_POOL.shutdown, wait=False, cancel_futures=True)
     return _SUMMARIZATION_POOL
-
-
-def _sanitize_session_id(session_id: str) -> str:
-    """Sanitize a session ID for safe use as a filesystem path component.
-
-    Uses percent-encoding for non-safe characters to ensure bijectivity
-    (distinct session IDs always produce distinct sanitized IDs).
-    """
-    if not session_id:
-        return "default"
-    # Encode anything that isn't alphanumeric, dot, hyphen, or underscore
-    sanitized = re.sub(
-        r"[^a-zA-Z0-9._-]",
-        lambda m: f"%{ord(m.group()):02X}",
-        session_id,
-    )
-    # Still prevent directory traversal via sequences like "..".
-    sanitized = sanitized.replace("..", "%2E%2E")
-    if len(sanitized) > _SESSION_ID_MAX_LEN:
-        sanitized = sanitized[:_SESSION_ID_MAX_LEN]
-        # Don't split a percent-encoded triplet (e.g. %2E)
-        sanitized = re.sub(r"%[0-9A-Fa-f]?$", "", sanitized)
-    if not sanitized:
-        return "default"
-    return sanitized
 
 
 def _msg_tokens(msg: Any) -> int:
