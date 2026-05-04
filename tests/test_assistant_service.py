@@ -1,4 +1,8 @@
-"""Tests for AssistantService system prompt resolution."""
+"""Tests for AssistantService system prompt resolution and executor lifecycle."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from src.assistant.service import _ASSISTANT_SYSTEM_PROMPT, AssistantService
 
@@ -56,3 +60,66 @@ class TestBuildSystemPrompt:
         }
         result = AssistantService._build_system_prompt(asst_cfg, "fallback", "cli wins")
         assert result == "cli wins"
+
+
+class TestExecutorLifecycle:
+    """Regression tests for ThreadPoolExecutor cleanup on __init__ failure."""
+
+    @staticmethod
+    def _make_config() -> MagicMock:
+        cfg = MagicMock()
+        cfg.services = {
+            "assistant": {
+                "knowledge": {"enabled": False},
+                "guardrails": {},
+            }
+        }
+        cfg.data_dir = "data"
+        return cfg
+
+    def test_executor_shutdown_on_init_failure(self, monkeypatch):
+        """When __init__ raises after the executor is created, the executor is shut down."""
+        mock_executor = MagicMock()
+
+        # Make _discover_channels raise to trigger a post-executor failure
+        def _raise(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("simulated init failure")
+
+        monkeypatch.setattr(AssistantService, "_discover_channels", _raise)
+
+        with patch("src.assistant.service.ThreadPoolExecutor", return_value=mock_executor):
+            with pytest.raises(RuntimeError, match="simulated init failure"):
+                AssistantService(
+                    config=self._make_config(),
+                    llm=MagicMock(),
+                    registry=MagicMock(),
+                    system_prompt="",
+                    available_tools={},
+                    active_tools=[],
+                    agent_runner=MagicMock(),
+                )
+
+        mock_executor.shutdown.assert_called_once_with(wait=False)
+
+    def test_executor_not_leaked_when_discover_channels_fails(self, monkeypatch):
+        """Regression: executor pool is shut down even when channel discovery fails."""
+        mock_executor = MagicMock()
+
+        def _raise(*_args: object, **_kwargs: object) -> None:
+            raise ValueError("channel discovery failed")
+
+        monkeypatch.setattr(AssistantService, "_discover_channels", _raise)
+
+        with patch("src.assistant.service.ThreadPoolExecutor", return_value=mock_executor):
+            with pytest.raises(ValueError, match="channel discovery failed"):
+                AssistantService(
+                    config=self._make_config(),
+                    llm=MagicMock(),
+                    registry=MagicMock(),
+                    system_prompt="",
+                    available_tools={},
+                    active_tools=[],
+                    agent_runner=MagicMock(),
+                )
+
+        mock_executor.shutdown.assert_called_once_with(wait=False)
