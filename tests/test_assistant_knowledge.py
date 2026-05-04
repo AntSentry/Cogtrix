@@ -432,6 +432,16 @@ class TestRecall:
         assert result is not None
         assert "- Alice: Is a vet" in result
 
+    def test_recall_empty_query_returns_none(self):
+        """recall() returns None for empty or whitespace-only query."""
+        store = _make_store()
+        _add_fact(store, "Alice", "Is a veterinarian")
+        _add_fact(store, "Bob", "Is a software engineer")
+
+        assert store.recall("") is None
+        assert store.recall("   ") is None
+        assert store.recall("\t\n") is None
+
 
 # ---------------------------------------------------------------------------
 # TestPrivacy

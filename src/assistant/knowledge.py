@@ -392,9 +392,11 @@ class SharedKnowledgeStore:
 
     def _recall_keyword(self, query: str, k: int, facts: list[Fact]) -> list[Fact]:
         """Keyword overlap recall — fallback when FAISS is not available."""
+        if not query or not query.strip():
+            return []
         query_tokens = set(query.lower().split())
         if not query_tokens:
-            return facts[:k]
+            return []
 
         scored: list[tuple[int, Fact]] = []
         for fact in facts:
