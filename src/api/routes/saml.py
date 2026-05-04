@@ -224,6 +224,19 @@ async def _provision_user(
         token = create_access_token(user_id=conflict.id, role=conflict.role)
         return conflict, token
 
+    # Resolve role from SAML attribute mapping, falling back to default_role.
+    attr_map = config.attribute_map
+    role_attr = attr_map.get("role")
+    if role_attr:
+        role = assertion.attributes.get(role_attr, [None])[0]
+        if role and isinstance(role, str) and role.strip():
+            role = role.strip().lower()
+        else:
+            role = None
+    else:
+        role = None
+    provision_role = role if role else config.default_role
+
     # Provision a new user.
     import uuid
 
@@ -235,7 +248,7 @@ async def _provision_user(
                 username=_unique_username(assertion.username),
                 email=assertion.email,
                 password_hash=hash_password(str(uuid.uuid4())),  # random unusable password
-                role=config.default_role,
+                role=provision_role,
                 org_id=org_id,
             )
             await db.commit()

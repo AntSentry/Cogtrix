@@ -58,6 +58,7 @@ from src.api.routes import (
     memory,
     messages,
     metrics,
+    organizations,
     plans,
     rag,
     saml,
@@ -747,6 +748,7 @@ def create_app() -> FastAPI:
     app.include_router(rag.router, prefix=api_prefix)
     app.include_router(system.router, prefix=api_prefix)
     app.include_router(users.router, prefix=api_prefix)
+    app.include_router(organizations.router, prefix=api_prefix)
     app.include_router(admin.router, prefix=api_prefix)
     app.include_router(workflows.router, prefix=api_prefix)
     app.include_router(saml.router, prefix=api_prefix)

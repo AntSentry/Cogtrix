@@ -24,6 +24,7 @@ from src.api.org_context import OrgContext, get_org_context
 from src.api.quota import _quota_config_from_app_config, get_user_quota_status
 from src.api.schemas.common import APIResponse
 from src.api.schemas.user import UserCreateRequest, UserOut, UserUpdateRequest
+from src.audit import record_user_action
 from src.auth.middleware import require
 from src.auth.permissions import Permission
 
@@ -201,6 +202,7 @@ async def update_user(
             detail={"code": "NOT_FOUND", "message": f"User '{user_id}' not found."},
         )
 
+    previous_role = user.role
     user = await repo.update_role(user_id, body.role)
     if user is None:
         raise HTTPException(
@@ -209,6 +211,19 @@ async def update_user(
         )
     await db.commit()
     await db.refresh(user)
+
+    record_user_action(
+        "update_user_role",
+        actor=current_user.user_id,
+        status="ok",
+        detail={
+            "org_id": ctx.org_id,
+            "user_id": user_id,
+            "previous_role": previous_role,
+            "new_role": body.role,
+        },
+    )
+
     return APIResponse(data=_user_to_out(user))
 
 
