@@ -297,6 +297,36 @@ def test_search_email_not_configured() -> None:
     assert "Error" in result or "not configured" in result.lower()
 
 
+def test_search_email_crlf_injection_prevention(monkeypatch) -> None:
+    """Issue #870: IMAP protocol injection via CRLF in subject/sender."""
+    imap_cls = _make_imap_cls()
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", imap_cls)
+
+    # Malicious subject with CRLF injection payload
+    search_email(
+        subject='test"\r\nDELETE INBOX',
+        sender="evil\r\nSTATUS INBOX (MESSAGES)",
+        since="\x00\x1f",
+        folder="INBOX",
+        limit=5,
+    )
+
+    search_args = imap_cls._conn.search.call_args[0]
+    criteria_str = " ".join(str(a) for a in search_args)
+
+    # CRLF and control characters must be stripped from all fields
+    assert "\r" not in criteria_str
+    assert "\n" not in criteria_str
+    assert "\x00" not in criteria_str
+    assert "\x1f" not in criteria_str
+    # The SEARCH command must remain a single logical line (no IMAP command injection)
+    # After sanitization, the text is just search content, not new IMAP commands
+    assert "SUBJECT" in criteria_str
+    assert "FROM" in criteria_str
+    # Since was all control chars so it's stripped away to empty
+    assert "SINCE" not in criteria_str
+
+
 # ── TOOL_CONFIGS integrity ────────────────────────────────────────────────────
 
 
