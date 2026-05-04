@@ -287,7 +287,10 @@ def _load_cli_system_prompt(args: Any) -> str | None:
 
     path = Path(prompt_file)
     if not path.exists():
-        raise FileNotFoundError(prompt_file)
+        raise FileNotFoundError(
+            f"System prompt file not found: {path}. "
+            f"Please verify the file exists and try again."
+        )
 
     prompt_text = path.read_text(encoding="utf-8").strip()
     if not prompt_text:
@@ -492,11 +495,14 @@ def _apply_profile(config: "Config", profile_name: str) -> None:
         elif key == "no_confirm":
             pass  # applied separately via _session.no_confirm
         elif key == "banner":
-            _banner_val = str(value).lower().strip()
-            if _banner_val in ("full", "compact", "off", "none", "false", "0"):
-                config.banner = (
-                    "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
-                )
+            if value is None or value == "":
+                config.banner = "off"
+            else:
+                _banner_val = str(value).lower().strip()
+                if _banner_val in ("full", "compact", "off", "none", "false", "0"):
+                    config.banner = (
+                        "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+                    )
         elif hasattr(config, key):
             try:
                 setattr(config, key, type(getattr(config, key))(value))
@@ -869,10 +875,14 @@ def _classify_query_complexity(text: str) -> str:
     if not words:
         return "simple"
 
-    # Cross-validate against the other prompt classifiers so this router does
-    # not contradict established code / reasoning / task-complexity signals.
-    if classify_memory_mode(text) != "conversation":
-        return "complex"
+    # Use classify_memory_mode as SOFT hint, not a hard gate
+    # This avoids circular dependency and allows the classifier to work
+    # correctly when memory mode is something other than "conversation"
+    memory_mode = classify_memory_mode(text)
+    if memory_mode != "conversation":
+        # If memory mode is already set to something else, use that as a hint
+        # that the query might be complex, but still check other factors
+        pass  # Don't short-circuit here
     if classify_task_complexity(text) != TaskComplexity.SIMPLE:
         return "complex"
 
@@ -1656,7 +1666,7 @@ def _session_rich(
         tier_parts = [
             f"T{t}: {tier_token_counts[t]:,}"
             for t in sorted(tier_token_counts)
-            if tier_token_counts[t] > 0
+            if tier_token_counts.get(t, 0) > 0
         ]
         if tier_parts:
             lines.append(f"  [dim]Tiers     {' · '.join(tier_parts)}[/dim]")

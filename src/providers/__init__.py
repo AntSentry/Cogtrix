@@ -306,13 +306,21 @@ def _load_provider(provider_type: str) -> Any:
     Raises:
         ValueError: If *provider_type* is not a known provider type.
     """
+    # Double-checked locking: quick path without lock
+    if provider_type in _provider_cache:
+        return _provider_cache[provider_type]
+
     with _provider_cache_lock:
+        # Check again after acquiring lock (another thread may have loaded it)
         if provider_type in _provider_cache:
             return _provider_cache[provider_type]
+
         module_path = _MODULES.get(provider_type)
         if module_path is None:
             supported = ", ".join(sorted(PROVIDER_TYPES))
             raise ValueError(f"Unknown provider type: '{provider_type}'. Supported: {supported}")
+
+        # Import and cache - do this inside the lock
         module = importlib.import_module(module_path)
         _provider_cache[provider_type] = module
         return module

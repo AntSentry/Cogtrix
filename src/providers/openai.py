@@ -205,7 +205,8 @@ def _is_deepseek_base_url(url: str | None) -> bool:
         return False
     try:
         hostname = urlparse(url).hostname
-    except Exception:
+    except Exception as exc:
+        _log.debug("Failed to parse URL '%s' for DeepSeek check: %s", url, exc)
         return False
     return hostname is not None and hostname in _DEEPSEEK_HOSTS
 

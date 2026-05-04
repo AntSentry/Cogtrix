@@ -598,6 +598,13 @@ class Config:
         Path traversal sequences (``..``) that escape ``data_dir`` are rejected.
         """
         subpath = str(subpath)
+
+        # IMMEDIATE check for path traversal BEFORE any normalization
+        # This prevents bypass via "data/../etc/passwd" which becomes "../etc/passwd"
+        # after stripping "data/"
+        if ".." in subpath:
+            raise ConfigError(f"Path traversal detected in data path: {subpath!r}")
+
         p = Path(subpath)
         if p.is_absolute():
             return p
@@ -610,7 +617,7 @@ class Config:
             result = data_dir / stripped if stripped else data_dir
         else:
             result = data_dir / subpath
-        # Traversal check: use resolved absolute paths to catch ``..`` escapes.
+        # Traversal check: use resolved absolute paths to catch any remaining issues
         base_resolved = data_dir.resolve()
         result_resolved = result.resolve()
         if not result_resolved.is_relative_to(base_resolved):
@@ -665,6 +672,12 @@ class Config:
                 "falling back to active provider",
                 model_name,
                 mc.provider,
+            )
+        # Guard: check if we have an active provider before calling get_active_provider
+        if not self.models:
+            raise ConfigError(
+                "rag.model is set but no providers are configured and no active model exists. "
+                "Configure at least one provider or set rag.model to None."
             )
         pc = self.get_active_provider()
         return pc.type, None, pc.get_base_url(), pc.api_key
@@ -1141,9 +1154,16 @@ def _apply_config_file(config: Config, path: Path) -> None:
     if "git_native" in data:
         config.git_native = bool(data["git_native"])
     if "banner" in data:
-        _banner_val = str(data["banner"]).lower().strip()
-        if _banner_val in ("full", "compact", "off", "none", "false", "0"):
-            config.banner = "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+        banner_val = data["banner"]
+        if banner_val is None or banner_val == "":
+            # None or empty string → treat as "off"
+            config.banner = "off"
+        else:
+            _banner_val = str(banner_val).lower().strip()
+            if _banner_val in ("full", "compact", "off", "none", "false", "0"):
+                config.banner = (
+                    "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+                )
     if "theme" in data:
         val = data["theme"]
         if isinstance(val, str) and val in ("default", "minimal", "dracula"):
