@@ -43,7 +43,14 @@ from fastapi import (
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth import TokenData, _decode_jwt, get_current_user, verify_session_owner
+from src.api.auth import (
+    TokenData,
+    _decode_jwt,
+    _reject_inactive_user,
+    get_current_user,
+    validate_api_key,
+    verify_session_owner,
+)
 from src.api.db.engine import AsyncSessionLocal, get_db
 from src.api.db.models import Message
 from src.api.db.repositories.messages import MessageRepository
@@ -529,7 +536,7 @@ async def session_websocket(
     # 1. Accept the WebSocket connection so we can send close codes.
     await websocket.accept()
 
-    # 2. Validate JWT from header or query param.
+    # 2. Extract raw token from header or query param.
     raw_token: str | None = token
     if raw_token is None:
         auth_header = websocket.headers.get("authorization", "")
@@ -540,20 +547,6 @@ async def session_websocket(
         await websocket.close(code=4001, reason="Missing bearer token")
         return
 
-    try:
-        claims = _decode_jwt(raw_token)
-    except HTTPException:
-        await websocket.close(code=4001, reason="Invalid or expired token")
-        return
-
-    user_id: str = claims.get("sub", "")
-    role: str = claims.get("role", "user")
-    if not user_id:
-        await websocket.close(code=4001, reason="Invalid token claims")
-        return
-
-    current_user = TokenData(user_id=user_id, role=role, raw_claims=claims)
-
     # 3. Verify session ownership + warm session (single DB session).
     registry = getattr(websocket.app.state, "session_registry", None)
     if registry is None:
@@ -561,6 +554,53 @@ async def session_websocket(
         return
 
     async with AsyncSessionLocal() as db:
+        try:
+            if raw_token.startswith("cgx_live_"):
+                current_user = await validate_api_key(raw_token, db)
+                await _reject_inactive_user(current_user.user_id, db)
+            else:
+                try:
+                    claims = _decode_jwt(raw_token)
+                except HTTPException as local_exc:
+                    detail = local_exc.detail
+                    code = detail.get("code") if isinstance(detail, dict) else None
+                    if code == "TOKEN_EXPIRED":
+                        raise
+                    # UNAUTHORIZED: try OIDC fallback if configured.
+                    from src.api.oidc import get_validator
+
+                    validator = get_validator()
+                    if validator is None:
+                        raise
+                    try:
+                        oidc_claims = validator.validate(raw_token)
+                    except Exception:
+                        raise local_exc from None
+                    oidc_role = validator.map_role(oidc_claims)
+                    oidc_user_id = str(oidc_claims.get("sub", ""))
+                    if not oidc_user_id:
+                        raise local_exc from None
+                    current_user = TokenData(
+                        user_id=oidc_user_id, role=oidc_role, raw_claims=oidc_claims
+                    )
+                    await _reject_inactive_user(current_user.user_id, db)
+                else:
+                    user_id: str = claims.get("sub", "")
+                    role: str = claims.get("role", "user")
+                    if not user_id:
+                        raise HTTPException(
+                            status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail={
+                                "code": "UNAUTHORIZED",
+                                "message": "Missing or invalid bearer token.",
+                            },
+                        )
+                    current_user = TokenData(user_id=user_id, role=role, raw_claims=claims)
+                    await _reject_inactive_user(current_user.user_id, db)
+        except HTTPException:
+            await websocket.close(code=4001, reason="Invalid or expired token")
+            return
+
         try:
             await verify_session_owner(session_id, current_user, db)
         except HTTPException as exc:
