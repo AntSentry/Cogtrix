@@ -341,6 +341,7 @@ class AssistantService:
         self._session_mgr.save_all()
         if self._knowledge_store is not None:
             self._knowledge_store.save()
+            self._knowledge_store.flush()
         log.info("Assistant mode stopped")
         self._stop_event.set()
 
