@@ -265,7 +265,11 @@ class CampaignManager:
             if campaign is None:
                 return None
             for key, value in kwargs.items():
-                if hasattr(campaign, key) and key not in ("id", "created_at", "targets"):
+                if key in campaign.__dataclass_fields__ and key not in (
+                    "id",
+                    "created_at",
+                    "targets",
+                ):
                     setattr(campaign, key, value)
             campaign.updated_at = time.time()
         self.save()

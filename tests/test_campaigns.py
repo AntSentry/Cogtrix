@@ -904,6 +904,25 @@ class TestCampaignBugfixRegressions:
         mgr.launch(campaign.id)
         assert statuses_during_send == ["active"]
 
+    def test_update_rejects_property_names(self, tmp_path) -> None:
+        """BUG-854: update() must not crash on computed property names.
+
+        hasattr() matches @property attributes like is_terminal, but these
+        have no setter. Using __dataclass_fields__ scopes updates to actual
+        writable fields.
+        """
+        mgr = CampaignManager(tmp_path / "campaigns.json")
+        campaign = _make_campaign(status="active")
+        mgr.create(campaign)
+
+        # This used to raise AttributeError: can't set attribute
+        mgr.update(campaign.id, is_terminal=True, name="Still active")
+
+        updated = mgr.get(campaign.id)
+        assert updated is not None
+        assert updated.name == "Still active"
+        assert updated.status == "active"  # is_terminal was ignored
+
 
 class TestCampaignAPIBugfixRegressions:
     """Regression tests for API-level bug fixes."""
