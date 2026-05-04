@@ -262,6 +262,30 @@ class TestJsonFileMemoryStore:
         assert loaded[0].content == "hi"
         assert loaded[1].content == "hello"
 
+    def test_save_and_load_roundtrip_list_content(self, tmp_path):
+        """Verify ToolMessage with list content survives save/load round-trip."""
+        if not _LC_AVAILABLE:
+            pytest.skip("langchain not installed")
+        store = JsonFileMemoryStore(base_dir=str(tmp_path))
+        # ToolMessage with list content (from LangChain)
+        msgs = [
+            HumanMessage(content="hi"),
+            AIMessage(content="response"),
+            ToolMessage(content=["list", "content"], name="tool1", tool_call_id="tc1"),
+        ]
+        store.save_history("session-list", msgs)
+        loaded = store.load_history("session-list")
+        assert len(loaded) == 3
+        assert isinstance(loaded[0], HumanMessage)
+        assert loaded[0].content == "hi"
+        assert isinstance(loaded[1], AIMessage)
+        assert loaded[1].content == "response"
+        assert isinstance(loaded[2], ToolMessage)
+        # The list content should be preserved as a list
+        assert loaded[2].content == ["list", "content"]
+        assert loaded[2].name == "tool1"
+        assert loaded[2].tool_call_id == "tc1"
+
     def test_load_corrupt_json_returns_empty(self, tmp_path):
         store = JsonFileMemoryStore(base_dir=str(tmp_path))
         session_file = tmp_path / "corrupt.json"
