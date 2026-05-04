@@ -3748,6 +3748,7 @@ def main():
 
                 def _task_runner(record: Any) -> str:
                     from src.agent import registry as _ar
+                    from src.agent.registry import filter_tools_for_agent
                     from src.orchestration.session_state import SessionState
 
                     agent_cfg = _ar.get(record.agent_name)
@@ -3762,10 +3763,32 @@ def main():
                         _tq_run_config = AgentRunConfig.from_app_config(config)
                         _tq_run_config.llm = _tq_llm
                         _tq_run_config.system_prompt = _sp
-                        _tq_run_config.available_tools = (
-                            dict(_tq_available_tools) if _tq_available_tools else None
-                        )
-                        _tq_run_config.active_tools_list = list(_tq_tools) if _tq_tools else None
+
+                        # Filter tools based on the agent's include/exclude config
+                        _tq_avail = dict(_tq_available_tools) if _tq_available_tools else {}
+                        if agent_cfg is not None and (
+                            agent_cfg.tools_include or agent_cfg.tools_exclude
+                        ):
+                            _tq_avail, _tq_filtered_list = filter_tools_for_agent(
+                                record.agent_name, _tq_avail
+                            )
+                            _tq_run_config.available_tools = _tq_avail if _tq_avail else None
+                            _tq_run_config.active_tools_list = (
+                                _tq_filtered_list if _tq_filtered_list else None
+                            )
+                            log.info(
+                                "Task agent %r tool filtering: %d tools after filtering "
+                                "(include: %s, exclude: %s)",
+                                record.agent_name,
+                                len(_tq_avail),
+                                agent_cfg.tools_include,
+                                agent_cfg.tools_exclude,
+                            )
+                        else:
+                            _tq_run_config.available_tools = _tq_avail if _tq_avail else None
+                            _tq_run_config.active_tools_list = (
+                                list(_tq_tools) if _tq_tools else None
+                            )
                         _tq_run_config.max_context_tokens = _tq_max_context_tokens
                         _tq_run_config.session_state = SessionState(no_confirm=True)
                         _tq_run_config.memory_manager = memory_manager
