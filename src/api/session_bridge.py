@@ -236,6 +236,7 @@ def _build_run_config(
     app_state: Any,
 ) -> AgentRunConfig:
     """Build an AgentRunConfig from session config and app state."""
+    from src.agent.registry import filter_tools_for_agent
     from src.orchestration.run_config import AgentRunConfig
 
     # Gather tools from the registry
@@ -253,6 +254,23 @@ def _build_run_config(
     # (unwrapped) tool object — mirrors CLI behaviour (BUG-199).
     if available_tools:
         session_state.all_tool_originals = dict(available_tools)
+
+    # Extract agent_name from session config to enable tool filtering
+    agent_name = config.get("agent_name")
+
+    # Filter tools based on agent's tools_include/tools_exclude configuration
+    if agent_name and available_tools:
+        filtered_tools, filtered_list = filter_tools_for_agent(agent_name, available_tools)
+        if filtered_tools != available_tools:
+            log.info(
+                "Agent %r tool filtering: %d tools after filtering (included: %s, excluded: %s)",
+                agent_name,
+                len(filtered_tools),
+                config.get("tools_include", []),
+                config.get("tools_exclude", []),
+            )
+        available_tools = filtered_tools
+        active_tools_list = filtered_list
 
     # Seed active_tools_list with request_tools so the agent can load on-demand tools.
     # Auto-activate query_knowledge_base when a knowledge base exists.
