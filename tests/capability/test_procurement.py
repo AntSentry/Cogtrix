@@ -185,7 +185,7 @@ def test_T2_2_commodity_price_rank(capability_run_config, mock_registry):
     refs = {
         "gold": gold_usd_per_troy_oz(),
         "silver": silver_usd_per_troy_oz(),
-        "platinum": _fetch_ref("PT=F"),
+        "platinum": _fetch_ref("PL=F"),
         "palladium": _fetch_ref("PA=F"),
     }
 

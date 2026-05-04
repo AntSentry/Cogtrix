@@ -452,7 +452,7 @@ jobs:
     name: CI Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [quality, test, gate1, gate2, capability, test-live, security, docker, publish, publish-manifest]
+    needs: [quality, test, gate1, gate2, test-live, security, docker, publish, publish-manifest]
     steps:
       - name: Post summary
         run: |
