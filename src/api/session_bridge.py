@@ -363,8 +363,13 @@ def _build_run_config(
             else:
                 _, mc = app_cfg.resolve_llm_config()
             max_context_tokens = mc.context_window
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning(
+                "Could not resolve context window for session model %r: %s — using fallback %d",
+                session_model,
+                exc,
+                32_768,
+            )
     if max_context_tokens is None:
         max_context_tokens = 32_768  # matches _DEFAULT_CONTEXT_WINDOW in core.py
 
