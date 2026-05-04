@@ -442,6 +442,12 @@ class DeferralManager:
     @staticmethod
     def _msg_to_dict(msg: Any) -> dict[str, Any]:
         """Convert an IncomingMessage to a JSON-serialisable dict."""
+        # Normalize metadata to dict or empty dict, handling non-dict values gracefully
+        meta_raw = msg.metadata
+        try:
+            meta_dict: dict[str, Any] = dict(meta_raw) if meta_raw else {}
+        except (TypeError, ValueError):
+            meta_dict = {}
         return {
             "channel": msg.channel,
             "chat_id": msg.chat_id,
@@ -450,7 +456,7 @@ class DeferralManager:
             "sender_name": msg.sender_name,
             "text": msg.text,
             "timestamp": msg.timestamp,
-            "metadata": dict(msg.metadata) if msg.metadata else {},
+            "metadata": meta_dict,
             "resolved_phone": msg.resolved_phone,
         }
 

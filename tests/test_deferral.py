@@ -1914,3 +1914,58 @@ class TestFireRecordAssertGuard:
         mgr.start()
         assert mgr._thread is not None and mgr._thread.is_alive()
         mgr.stop()
+
+
+# ---------------------------------------------------------------------------
+# Issue #817: _msg_to_dict metadata normalization
+# ---------------------------------------------------------------------------
+
+
+class TestIssue817MetadataNormalization:
+    """Regression test for TypeError when msg.metadata is None or non-dict."""
+
+    def test_metadata_none_produces_empty_dict(self, tmp_path: Path) -> None:
+        """_msg_to_dict must handle None metadata without TypeError."""
+        msg = _make_msg()
+        msg.metadata = None  # type: ignore
+
+        result = DeferralManager._msg_to_dict(msg)
+
+        assert result["metadata"] == {}, "None metadata should become empty dict"
+
+    def test_metadata_bool_produces_empty_dict(self, tmp_path: Path) -> None:
+        """_msg_to_dict must handle boolean metadata without TypeError."""
+        msg = _make_msg()
+        msg.metadata = True  # type: ignore
+
+        result = DeferralManager._msg_to_dict(msg)
+
+        assert result["metadata"] == {}, "Boolean metadata should become empty dict"
+
+    def test_metadata_string_produces_empty_dict(self, tmp_path: Path) -> None:
+        """_msg_to_dict must handle string metadata without TypeError."""
+        msg = _make_msg()
+        msg.metadata = "some-string"  # type: ignore
+
+        result = DeferralManager._msg_to_dict(msg)
+
+        assert result["metadata"] == {}, "String metadata should become empty dict"
+
+    def test_metadata_list_produces_empty_dict(self, tmp_path: Path) -> None:
+        """_msg_to_dict must handle list metadata without TypeError."""
+        msg = _make_msg()
+        msg.metadata = [1, 2, 3]  # type: ignore
+
+        result = DeferralManager._msg_to_dict(msg)
+
+        assert result["metadata"] == {}, "List metadata should become empty dict"
+
+    def test_metadata_dict_works_normally(self, tmp_path: Path) -> None:
+        """_msg_to_dict must handle dict metadata correctly."""
+        msg = _make_msg()
+        msg.metadata = {"key": "value", "number": 42}
+
+        result = DeferralManager._msg_to_dict(msg)
+
+        assert result["metadata"] == {"key": "value", "number": 42}
+        assert isinstance(result["metadata"], dict)
