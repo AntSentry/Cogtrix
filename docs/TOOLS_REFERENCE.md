@@ -1,6 +1,6 @@
 # Cogtrix Tools Reference
 
-Complete documentation of all 88 built-in tools. You don't need to memorize these — the agent picks the right tool automatically based on your request. This page is a reference for when you want to know exactly what's available, what parameters a tool accepts, or how to configure optional providers.
+Complete documentation of all 74 built-in tools. You don't need to memorize these — the agent picks the right tool automatically based on your request. This page is a reference for when you want to know exactly what's available, what parameters a tool accepts, or how to configure optional providers.
 
 **Quick orientation:**
 
@@ -25,6 +25,7 @@ Complete documentation of all 88 built-in tools. You don't need to memorize thes
 - [NLP Tools](#nlp-tools)
 - [WhatsApp Messaging](#whatsapp-messaging)
 - [Telegram Messaging](#telegram-messaging)
+- [Slack Messaging](#slack-messaging)
 - [Scheduling](#scheduling)
 - [Knowledge Base](#knowledge-base)
 - [Delegation](#delegation)
@@ -1412,6 +1413,45 @@ deep_think(
   num_branches=3
 )
 ```
+
+---
+
+## See Also
+
+- [CONFIGURATION.md](CONFIGURATION.md) — Tool configuration
+- [DEVELOPMENT.md](DEVELOPMENT.md) — Adding custom tools
+- [DEEPTHINK.md](DEEPTHINK.md) — Deep Think reasoning guide
+- [RAG_GUIDE.md](RAG_GUIDE.md) — Knowledge base setup
+- [WHATSAPP_GUIDE.md](WHATSAPP_GUIDE.md) — WhatsApp assistant setup
+- [TELEGRAM_GUIDE.md](TELEGRAM_GUIDE.md) — Telegram assistant setup
+
+---
+
+## Slack Messaging
+
+### cogtrix_slack_post_message
+
+Post a message to a Slack channel with automatic markdown-to-mrkdwn conversion. Supports **bold**, tables, and headings.
+
+**Configuration:** Requires `services.slack.bot_token` in `.cogtrix.yaml`.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `channel` | string | Yes | Slack channel ID (e.g., `C0123456789`) |
+| `text` | string | Yes | Message text (supports markdown) |
+| `blocks` | array | No | Optional block structure for rich messaging |
+
+**Example:**
+```python
+cogtrix_slack_post_message(
+    channel="C0123456789",
+    text="**Task Complete!**\n\nThe analysis is ready. See details in the report."
+)
+```
+
+**Returns:** Message timestamp and success status
 
 ---
 

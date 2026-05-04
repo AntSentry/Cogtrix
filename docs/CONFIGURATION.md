@@ -729,6 +729,8 @@ services:
     cse_id: "abc123..."
   openweather:
     api_key: "..."
+  slack:
+    bot_token: "xoxb-..."
 ```
 
 Tools that require an API key are **automatically hidden** from the agent when the key is not configured — no errors, they simply don't appear in the tool list.
@@ -1292,6 +1294,7 @@ Rate limit violations are recorded but do not increment the security violation c
 | `COGTRIX_WHATSAPP_API_KEY` | Waha API key | `yoursecretkey` |
 | `COGTRIX_WHATSAPP_SESSION` | Waha session name | `default` |
 | `COGTRIX_TELEGRAM_TOKEN` | Telegram bot token | `123456:ABC-DEF...` |
+| `COGTRIX_SLACK_BOT_TOKEN` | Slack bot token for `cogtrix_slack_post_message` tool | `xoxb-...` |
 | `COGTRIX_JWT_SECRET` | JWT signing secret for API mode (min 32 chars, required) | `your-secret-key-at-least-32-chars` |
 | `COGTRIX_DB_URL` | Database URL for API mode (default: SQLite `aiosqlite`) | `postgresql+asyncpg://user:pass@host/db` |
 | `COGTRIX_CORS_ORIGINS` | Comma-separated CORS allowed origins for API mode | `http://localhost:5173,https://app.example.com` |

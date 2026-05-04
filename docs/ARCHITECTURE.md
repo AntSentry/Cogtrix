@@ -64,7 +64,7 @@ Cogtrix is a modular LangChain-based AI agent built with a layered architecture:
 ┌───────────────┴───────────────┐ ┌───────────────┴───────────────┐
 │        Memory System          │ │        Tool Modules           │
 │       (src/memory/)           │ │       (src/tools/)            │
-│  • Mode managers              │ │  • 88 built-in tools          │
+│  • Mode managers              │ │  • 74 built-in tools          │
 │  • Context preparation        │ │  • Auto-discovery             │
 │  • JSON persistence           │ │  • Pydantic schemas           │
 └───────────────────────────────┘ └───────────────────────────────┘
@@ -277,6 +277,7 @@ src/
 │   ├── semantic_tool_index.py # Semantic tool description index
 │   ├── serpapi_search.py  # SerpAPI (Google/Bing structured)
 │   ├── shell.py           # Shell commands
+│   ├── slack_tools.py     # Slack messaging (1 tool: cogtrix_slack_post_message)
 │   ├── tavily_search.py   # Tavily AI search (2 tools)
 │   ├── text_tools.py      # Text processing
 │   ├── weather.py         # Weather information
