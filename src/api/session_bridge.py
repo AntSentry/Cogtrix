@@ -133,6 +133,9 @@ async def warm_session(record: ApiSessionRecord, app_state: Any) -> ApiSession:
                 f"LLM could not be created for session {record.id} — check provider config and API keys"
             )
 
+        if memory_manager is None:
+            raise RuntimeError(f"Memory manager could not be created for session {record.id}")
+
         # 5. Build AgentRunConfig
         run_config = _build_run_config(llm, session_state, memory_manager, config, app_state)
 
@@ -192,8 +195,9 @@ def _build_memory_manager(session_id: str, config: dict, app_state: Any) -> Any:
         manager.load()
         return manager
     except Exception as exc:
-        log.warning("Could not build memory manager for session %s: %s", session_id, exc)
-        return None
+        raise RuntimeError(
+            f"Could not build memory manager for session {session_id}: {exc}"
+        ) from exc
 
 
 def _build_llm(config: dict, app_state: Any) -> Any:
