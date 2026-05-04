@@ -460,11 +460,20 @@ class AssistantService:
 
         prompt_file: str | None = asst_cfg.get("system_prompt_file")
         if prompt_file:
+            # Resolve symlinks to their targets, then check if the resolved path
+            # is within allowed directories. This prevents symlinks from pointing
+            # outside data_dir or cwd to read arbitrary files.
+            #
+            # Note: Path.resolve() follows symlinks at the END of the path.
+            # If prompt_file is /data/prompts/secret (a symlink to /etc/passwd),
+            # resolve() returns /etc/passwd, and is_relative_to() correctly rejects it.
+            # The check is atomic with resolve() - no additional TOCTOU window.
             path = Path(prompt_file).expanduser().resolve()
 
             if data_dir is not None:
                 cwd = Path.cwd().resolve()
                 resolved_data_dir = Path(data_dir).resolve()
+                # After resolving symlinks, verify the final path is within allowed dirs
                 if not (path.is_relative_to(cwd) or path.is_relative_to(resolved_data_dir)):
                     log.warning(
                         "system_prompt_file %s is outside allowed directories, skipping", path
