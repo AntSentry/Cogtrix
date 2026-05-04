@@ -523,7 +523,10 @@ async def _run_message_turn_inner(
                 try:
                     await db.rollback()
                 except Exception:
-                    pass
+                    log.error(
+                        "Rollback failed for session %s — DB session may be broken",
+                        session.id,
+                    )
 
         # Update session token counts from the callback accumulator.
         # Use .get() with a default for the LHS so a missing key (e.g. from an
