@@ -266,6 +266,54 @@ class TestFactExtraction:
         assert elapsed < 0.5, f"extract_and_store blocked for {elapsed:.2f}s"
         blocked.set()
 
+    def test_session_key_populates_source_session(self):
+        """source_session is populated when session_key is provided."""
+        store = _make_store()
+
+        mock_response = MagicMock()
+        mock_response.content = json.dumps(
+            [{"entity": "Alice", "fact": "Is a veterinarian in Portland"}]
+        )
+        store._extraction_llm.invoke.return_value = mock_response
+
+        store._extract_and_store_sync(
+            "Alice is a vet.",
+            "Yes, Alice works as a veterinarian in Portland.",
+            session_key="telegram::private_chat_999",
+        )
+
+        assert len(store._facts) == 1
+        assert store._facts[0].source_session == "telegram::private_chat_999"
+
+    def test_session_key_defaults_to_empty_string(self):
+        """When session_key is not provided, source_session remains empty string."""
+        store = _make_store()
+
+        mock_response = MagicMock()
+        mock_response.content = json.dumps([{"entity": "Bob", "fact": "Is a software engineer"}])
+        store._extraction_llm.invoke.return_value = mock_response
+
+        store._extract_and_store_sync("Bob is a dev.", "Yes, Bob works as a software engineer.")
+
+        assert len(store._facts) == 1
+        assert store._facts[0].source_session == ""
+
+    def test_session_key_passed_to_pool_submit(self):
+        """extract_and_store() passes session_key to _extract_and_store_sync via the pool."""
+        from unittest.mock import patch
+
+        store = _make_store()
+
+        with patch("src.assistant.knowledge._get_extraction_pool") as mock_get_pool:
+            mock_pool = MagicMock()
+            mock_get_pool.return_value = mock_pool
+
+            store.extract_and_store("Hello", "Hi there", session_key="session::123")
+
+            mock_pool.submit.assert_called_once_with(
+                store._extract_and_store_sync, "Hello", "Hi there", "session::123"
+            )
+
 
 # ---------------------------------------------------------------------------
 # TestDeduplication

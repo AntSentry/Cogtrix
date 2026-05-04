@@ -752,7 +752,7 @@ class MessageHandler:
         if do_extract and sanitized_for_knowledge is not None:
             try:
                 self._knowledge_store.extract_and_store(
-                    sanitized_for_knowledge, response_for_memory
+                    sanitized_for_knowledge, response_for_memory, session.session_key
                 )  # type: ignore[union-attr]
             except Exception as exc:
                 log.debug("Knowledge extraction failed: %s", exc)

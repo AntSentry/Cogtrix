@@ -151,15 +151,19 @@ class SharedKnowledgeStore:
     # Public API
     # ------------------------------------------------------------------
 
-    def extract_and_store(self, user_input: str, agent_response: str) -> None:
+    def extract_and_store(
+        self, user_input: str, agent_response: str, session_key: str = ""
+    ) -> None:
         """Submit fact extraction to the background pool and return immediately."""
         pool = _get_extraction_pool()
         try:
-            pool.submit(self._extract_and_store_sync, user_input, agent_response)
+            pool.submit(self._extract_and_store_sync, user_input, agent_response, session_key)
         except RuntimeError as exc:
             log.warning("Knowledge extraction pool rejected submission: %s", exc)
 
-    def _extract_and_store_sync(self, user_input: str, agent_response: str) -> None:
+    def _extract_and_store_sync(
+        self, user_input: str, agent_response: str, session_key: str = ""
+    ) -> None:
         """Synchronous fact extraction — runs inside the background pool."""
         try:
             facts = self._extract_facts(user_input, agent_response)
@@ -189,7 +193,7 @@ class SharedKnowledgeStore:
                 fact = Fact(
                     entity=entity,
                     fact=fact_text,
-                    source_session="",
+                    source_session=session_key,
                     timestamp=time.time(),
                     fact_hash=fhash,
                 )

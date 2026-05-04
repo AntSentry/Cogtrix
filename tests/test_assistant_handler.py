@@ -456,7 +456,7 @@ class TestKnowledgeRecall:
         assert "Bob: Likes Python" in prefix
 
     def test_knowledge_extraction_called_after_agent(self):
-        """extract_and_store is called with user input and agent response."""
+        """extract_and_store is called with user input, agent response, and session key."""
         knowledge_store = MagicMock()
         knowledge_store.recall.return_value = None
 
@@ -467,7 +467,7 @@ class TestKnowledgeRecall:
         handler.handle(_make_msg(text="User says hello"), channel)
 
         knowledge_store.extract_and_store.assert_called_once_with(
-            "User says hello", "Agent says hi"
+            "User says hello", "Agent says hi", "telegram::42"
         )
 
     def test_no_knowledge_store_runs_without_error(self):
