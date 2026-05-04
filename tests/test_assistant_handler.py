@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.agent.safety import UserCancelledRun
 from src.assistant.channel import IncomingMessage, SendResult
 from src.assistant.handler import _DEFAULT_EXCLUDED, MessageHandler
 from src.memory.context import MemoryContext
@@ -531,7 +532,41 @@ class TestAgentErrorHandling:
 
         channel.send.assert_called_once()
         sent_text = channel.send.call_args[0][1]
-        assert "error" in sent_text.lower()
+        assert sent_text == "I encountered an error processing your message. Please try again."
+
+    def test_failed_send_logged_but_does_not_raise(self):
+        """When channel.send() returns False, handle() logs and does not raise."""
+        channel = MagicMock()
+        channel.send.return_value = SendResult(ok=False)
+        mock_runner = MagicMock(return_value="Reply")
+        handler, _ = _make_handler(agent_runner=mock_runner)
+
+        handler.handle(_make_msg(), channel)
+
+        channel.send.assert_called_once()
+
+
+class TestUserCancelledRunPath:
+    """Test the UserCancelledRun exception path in _run_agent()."""
+
+    def test_user_cancelled_run_sends_empty_response(self):
+        """When UserCancelledRun is raised, handler sends empty response and updates memory."""
+        channel = MagicMock()
+        channel.send.return_value = SendResult(ok=True, message_id="m2")
+        mock_runner = MagicMock(side_effect=UserCancelledRun())
+        handler, _ = _make_handler(agent_runner=mock_runner)
+
+        handler.handle(_make_msg(), channel)
+
+        # Empty response IS sent (so memory records it properly)
+        channel.send.assert_called_once()
+        sent_text = channel.send.call_args[0][1]
+        assert sent_text == ""
+
+        # Memory is updated with empty response
+        handler._session_mgr.get_or_create.assert_called_once()
+        session = handler._session_mgr.get_or_create()
+        session.memory_manager.update.assert_called_once_with("Hello", "")
 
     def test_successful_response_sent_via_channel(self):
         """channel.send() is called with the agent's response."""
