@@ -37,6 +37,11 @@ router = APIRouter(prefix="/metrics", tags=["Metrics"])
 # This is now handled through the new metrics endpoint format.
 LLM_TOKENS_TOTAL: Any = None
 
+# Legacy compatibility: Export TOOL_CALLS_TOTAL for orchestration code
+# This is now handled through the new metrics endpoint format.
+# The metrics are collected from app.state.tool_stats instead of direct Counter usage.
+TOOL_CALLS_TOTAL: Any = None
+
 
 def _collect_metrics(request: Request) -> dict[str, Any]:
     """Collect all Prometheus metrics from live state."""

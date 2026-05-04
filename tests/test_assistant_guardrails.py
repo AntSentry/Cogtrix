@@ -44,6 +44,15 @@ class TestInputGuardLength:
         guard = InputGuard({})
         assert guard.check("").is_safe
 
+    def test_none_input_blocked(self):
+        """InputGuard.check must handle None input gracefully without crashing."""
+        guard = InputGuard({})
+        result = guard.check(None)
+        assert not result.is_safe
+        assert result.guard_name == "input_validation"
+        assert result.reason is not None
+        assert "None" in result.reason
+
 
 # ---------------------------------------------------------------------------
 # TestInputGuardInjection

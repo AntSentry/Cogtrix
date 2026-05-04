@@ -860,10 +860,23 @@ def run_agent(
     Returns:
         Agent response as string
     """
+    from datetime import datetime
+
     from src.orchestration.phases import is_step_limit_apology, recover_from_step_limit
 
     _base_system_prompt = config.system_prompt
     _run_system_prompt = _base_system_prompt
+
+    # Inject current date into system prompt to help models with pre-current-year
+    # training cutoffs understand what "now" is. This prevents them from discarding
+    # valid real-time search results as "fictional" because they think the date is
+    # in the future relative to their training data.
+    _current_date = datetime.now().strftime("%B %d, %Y")
+    _date_prefix = f"Today's date is {_current_date}.\n\n"
+    if _run_system_prompt:
+        _run_system_prompt = _date_prefix + _run_system_prompt
+    else:
+        _run_system_prompt = _date_prefix
 
     _compression_min_age = config.compression_min_age
     _compression_min_chars = config.compression_min_chars
