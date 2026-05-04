@@ -116,7 +116,13 @@ def _make_openrouter_llm(model: str) -> Any:
 
 
 def _probe_llm(llm: Any, label: str) -> bool:
-    """Return True if the LLM responds to a minimal ping without a 429."""
+    """Return True if the LLM responds to a minimal ping.
+
+    Returns False (try next provider) for:
+      - HTTP 429: rate-limited
+      - HTTP 404: model not found / no access
+    Raises for HTTP 401/403 (bad credentials) — retrying won't help.
+    """
     try:
         from langchain_core.messages import HumanMessage
 
@@ -126,8 +132,16 @@ def _probe_llm(llm: Any, label: str) -> bool:
         exc_str = str(exc)
         if "429" in exc_str or "ratelimit" in exc_str.lower():
             return False
-        # Non-rate-limit errors (auth, network) should propagate
-        raise RuntimeError(f"LLM probe failed for {label}: {exc}") from exc
+        if (
+            "404" in exc_str
+            or "not_found" in exc_str.lower()
+            or "does not exist" in exc_str.lower()
+        ):
+            return False
+        if "401" in exc_str or "403" in exc_str or "unauthorized" in exc_str.lower():
+            raise RuntimeError(f"LLM auth failed for {label}: {exc}") from exc
+        # Any other error (network, timeout) — skip this provider, try next
+        return False
 
 
 @pytest.fixture(scope="session")
