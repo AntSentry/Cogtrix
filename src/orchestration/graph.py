@@ -3066,9 +3066,13 @@ def build_agent_graph(
         _calls_since_last_checkpoint[0] = 0
         _STUCK_THRESHOLD_CALIBRATED[0] = False
         _STUCK_NO_CHECKPOINT_THRESHOLD[0] = 15
+        # _same_file_writes is intentionally lock-free — graph execution is
+        # single-threaded per turn and the dict is only touched here and in
+        # the tool-output path (which runs on the same thread).
         _same_file_writes.clear()
         _checkpoint_store.clear()
-        _tool_call_counts.clear()
+        with _tool_budget_lock:
+            _tool_call_counts.clear()
         with _history_lock:
             _tool_call_history.clear()
         _available_tools_ref[0] = new_available_tools
