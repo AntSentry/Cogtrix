@@ -50,7 +50,7 @@ SENSITIVE_PATTERNS = [
 def load_values_yaml() -> dict[str, Any]:
     """Load the Helm values.yaml file."""
     values_path = Path(__file__).parent.parent.parent / "helm" / "cogtrix" / "values.yaml"
-    with open(values_path, "r", encoding="utf-8") as f:
+    with open(values_path, encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
@@ -95,7 +95,6 @@ def test_config_content_has_no_sensitive_values() -> None:
     findings = find_sensitive_values(content)
 
     if findings:
-        lines = content.split("\n")
         error_lines = [f"Line {ln}: {desc}" for ln, desc in findings]
         error_msg = (
             "ConfigMap content contains sensitive values. Move these to the secrets section:\n\n"
@@ -149,7 +148,6 @@ def test_secrets_section_not_in_config_content() -> None:
 
     # Check for secret-related patterns in config content
     sensitive_keywords = ["secret", "password", "api_key", "api-key", "token", "jwt"]
-    lower_content = config_content.lower()
 
     secret_lines = []
     for line_num, line in enumerate(config_content.split("\n"), 1):
