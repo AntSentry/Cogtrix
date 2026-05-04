@@ -909,9 +909,34 @@ class TestBug110EditFailFallback:
         channel.edit_message.return_value = SendResult(ok=False)
         channel.send.return_value = SendResult(ok=False, error="network error")
 
-        # Should not raise even when fallback send fails;
-        # returns None so undelivered text is not recorded in memory (BUG-138)
+        # Should not raise even when fallback send fails.
+        # _route_response still returns None, but the caller (handle) now
+        # records the user message with "" response for continuity (issue #680).
         result = handler._route_response(
             msg, channel, "original", schedule_state, edit_state, queue_state, session
         )
         assert result is None
+
+
+# ---------------------------------------------------------------------------
+# TestMemoryOnSendFailure (issue #680)
+# ---------------------------------------------------------------------------
+
+
+class TestMemoryOnSendFailure:
+    """issue #680: user message must be recorded in memory even when
+    _route_response() returns None due to edit fallback send failure."""
+
+    def test_memory_updated_when_route_response_returns_none(self):
+        """handle() calls memory_manager.update(msg.text, "") when _route_response returns None."""
+        handler, session_mgr = _make_handler(agent_runner=MagicMock(return_value="Agent reply"))
+
+        session = session_mgr.get_or_create.return_value
+        channel = MagicMock()
+
+        # Simulate _route_response returning None (edit fallback send failure)
+        with patch.object(handler, "_route_response", return_value=None):
+            handler.handle(_make_msg(text="User query"), channel)
+
+        session.memory_manager.update.assert_called_once_with("User query", "")
+        session.memory_manager.save.assert_called_once()

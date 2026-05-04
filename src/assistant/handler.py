@@ -711,19 +711,16 @@ class MessageHandler:
             response_for_memory = self._route_response(
                 msg, channel, response, schedule_state, edit_state, queue_state, session
             )
-            # _route_response returns None only when an edit fallback send fails and
-            # no text was delivered.  Skip memory update in that case — storing a None
-            # response would corrupt conversation history and crash knowledge extraction.
-            if response_for_memory is None:
-                log.warning(
-                    "Skipping memory update for %s: no response was delivered", session.session_key
-                )
-                return
+            # _route_response returns None only when an edit fallback send fails
+            # and no text was delivered.  The user's inbound message should still
+            # be recorded to preserve conversation continuity (issue #680).
+            # Store an empty response to avoid corrupting history with None.
+            memory_response = response_for_memory if response_for_memory is not None else ""
 
             # Memory records the response regardless of delivery success
             # (at-least-once memory semantics).
             try:
-                session.memory_manager.update(msg.text, response_for_memory)
+                session.memory_manager.update(msg.text, memory_response)
                 session.memory_manager.save()
             except Exception as exc:
                 log.warning(
