@@ -230,12 +230,13 @@ jobs:
   capability:
     name: Capability tests (Cerebras / OpenRouter fallback)
     needs: [gate1]
-    if: github.event_name != 'push'
+    # Run only on manual dispatch or scheduled triggers — not on PRs.
+    # Capability tests validate agent behaviour over time using external
+    # LLM providers. They should not block PR merges due to transient
+    # rate limits or provider outages unrelated to the code change.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # External LLM providers can be transiently rate-limited — tests run
-    # and results are visible but a provider outage does not block merges.
-    continue-on-error: true
     env:
       CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
       CEREBRAS_MODEL: ${{ secrets.CEREBRAS_MODEL }}
