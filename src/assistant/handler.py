@@ -600,6 +600,7 @@ class MessageHandler:
 
         with session.lock:
             if not self._check_guardrails(msg, session, channel):
+                session.memory_manager.discard_prerecord()
                 return
 
             session.last_activity = time.monotonic()
@@ -706,6 +707,7 @@ class MessageHandler:
             # Check suppress_reply first — strongest signal: no delivery, no memory update.
             if suppress_state.was_called:
                 log.info("Agent suppressed reply for %s", msg.chat_id)
+                session.memory_manager.discard_prerecord()
                 return
 
             # Check defer_processing — no delivery, no memory update; register deferral.
@@ -719,6 +721,7 @@ class MessageHandler:
                     deferral_depth,
                 )
                 self._deferral_mgr.defer(msg, defer_state.delay_seconds, depth=deferral_depth)
+                session.memory_manager.discard_prerecord()
                 return
 
             response_for_memory = self._route_response(
