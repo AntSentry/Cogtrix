@@ -810,9 +810,17 @@ class TestSetDelegateTools:
         set_delegate_tools([])
 
     def test_filters_excluded_tools(self):
-        """Delegation/recursion tools should be excluded."""
+        """Recursion and destructive tools are excluded; safe tools pass through."""
         tools = []
-        for name in ("read_file", "delegate_task", "deep_think", "request_tools", "shell"):
+        for name in (
+            "read_file",
+            "delegate_task",
+            "deep_think",
+            "request_tools",
+            "execute_shell_command",
+            "write_file",
+            "execute_python",
+        ):
             tool = MagicMock()
             tool.name = name
             tools.append(tool)
@@ -822,11 +830,16 @@ class TestSetDelegateTools:
         import src.tools.delegate as mod
 
         names = [t.name for t in mod._delegate_tools]
+        # Safe research tool passes through
         assert "read_file" in names
-        assert "shell" in names
+        # Recursion / meta tools are excluded
         assert "delegate_task" not in names
         assert "deep_think" not in names
         assert "request_tools" not in names
+        # Destructive tools are sandboxed
+        assert "execute_shell_command" not in names
+        assert "write_file" not in names
+        assert "execute_python" not in names
 
     def test_empty_input_clears_tools(self):
         """Passing an empty list should clear delegate tools."""
