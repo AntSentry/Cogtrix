@@ -203,6 +203,48 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
         p = p.resolve()
         cwd = cwd.resolve()
 
+        # TOCTOU mitigation: after resolution, re-check the resolved path itself
+        # is not a symlink pointing outside allowed directories.
+        # This closes the race where an attacker swaps a symlink AFTER validation
+        # but BEFORE the actual file operation.
+        try:
+            if p.is_symlink():
+                link_target = p.resolve()
+                try:
+                    link_target.relative_to(cwd)
+                except ValueError:
+                    # Not relative to cwd, check other allowed dirs
+                    in_allowed = False
+                    try:
+                        link_target.relative_to(_APP_DIR)
+                        in_allowed = True
+                    except ValueError:
+                        pass
+                    if not in_allowed:
+                        for extra_dir in _extra_write_dirs:
+                            try:
+                                link_target.relative_to(extra_dir)
+                                in_allowed = True
+                            except ValueError:
+                                pass
+                        if not in_allowed:
+                            for extra_read_dir in _extra_read_dirs:
+                                try:
+                                    link_target.relative_to(extra_read_dir)
+                                    in_allowed = True
+                                except ValueError:
+                                    pass
+                    if not in_allowed:
+                        return (
+                            False,
+                            "Resolved path is a symlink escaping allowed directories",
+                            None,
+                        )
+        except (OSError, PermissionError):
+            # Can't stat the symlink - could be a dangling symlink or permission issue
+            # Treat as potentially unsafe and reject
+            return False, "Resolved path is a dangling or inaccessible symlink", None
+
         # Check for path traversal attempts
         if ".." in path:
             in_allowed = False
