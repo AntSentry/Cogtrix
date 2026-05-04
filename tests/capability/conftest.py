@@ -18,6 +18,8 @@ Local cluster example:
     pytest tests/capability/ -m capability -v
 
 CI (GitHub Actions): only OPENROUTER_API_KEY needs to be set as a secret.
+The LLM is configured as a three-model fallback chain via LangChain
+with_fallbacks() so a rate-limited primary never silently skips tests.
 """
 
 from __future__ import annotations
@@ -31,10 +33,17 @@ import pytest
 
 _TODAY = datetime.now().strftime("%B %-d, %Y")
 
-_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-_DEFAULT_MODEL = "google/gemma-4-31b-it:free"
+_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-_BASE_URL = os.environ.get("CAPABILITY_LLM_BASE_URL", _DEFAULT_BASE_URL)
+# Primary model + two fallbacks — all free on OpenRouter, different upstream
+# providers so they are unlikely to be rate-limited simultaneously.
+_DEFAULT_MODEL = "google/gemma-4-31b-it:free"
+_FALLBACK_MODELS = [
+    "nvidia/nemotron-3-super-120b-a12b:free",  # NVIDIA upstream
+    "tencent/hy3-preview:free",  # Tencent upstream
+]
+
+_BASE_URL = os.environ.get("CAPABILITY_LLM_BASE_URL", _OPENROUTER_BASE_URL)
 _MODEL = os.environ.get("CAPABILITY_LLM_MODEL", _DEFAULT_MODEL)
 _API_KEY = os.environ.get("CAPABILITY_LLM_API_KEY") or os.environ.get("OPENROUTER_API_KEY")
 
@@ -55,29 +64,13 @@ def require_llm_key() -> None:
         )
 
 
-@pytest.fixture(autouse=True)
-def skip_on_rate_limit():
-    """Convert LLM 429 rate-limit errors to skips.
-
-    Free-tier models (OpenRouter Gemma 4) can be temporarily rate-limited.
-    A skip is more appropriate than a failure when the external API is unavailable.
-    """
-    try:
-        yield
-    except Exception as exc:
-        exc_str = str(exc)
-        if "429" in exc_str or "ratelimit" in exc_str.lower():
-            pytest.skip(f"LLM rate-limited (HTTP 429) — {exc_str[:120]}")
-        raise
-
-
 # ---------------------------------------------------------------------------
-# LLM
+# LLM — primary + automatic fallback chain
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="session")
-def openrouter_llm():
+def _make_llm(model: str) -> Any:
+    """Create a single LLM instance pointing at the configured endpoint."""
     from src.agent.core import create_llm_from_provider_config
     from src.config import ModelConfig, ProviderConfig
 
@@ -89,10 +82,30 @@ def openrouter_llm():
     )
     mc = ModelConfig(
         provider="capability-llm",
-        model=_MODEL,
+        model=model,
         temperature=0.0,
     )
     return create_llm_from_provider_config(pc, mc)
+
+
+@pytest.fixture(scope="session")
+def openrouter_llm():
+    """LLM with automatic fallback chain.
+
+    If the primary model is rate-limited (HTTP 429), LangChain's
+    with_fallbacks() transparently retries with the next model in the
+    list. If all three are unavailable, the test fails with a clear
+    error — a skip is not acceptable because it hides missing coverage.
+    """
+    primary = _make_llm(_MODEL)
+
+    # Only add OpenRouter fallbacks when using the OpenRouter endpoint.
+    # A local cluster (e.g. qwen3-coder) does not need fallbacks.
+    if _BASE_URL == _OPENROUTER_BASE_URL and _MODEL == _DEFAULT_MODEL:
+        fallbacks = [_make_llm(m) for m in _FALLBACK_MODELS]
+        return primary.with_fallbacks(fallbacks, exceptions_to_handle=(Exception,))
+
+    return primary
 
 
 # ---------------------------------------------------------------------------
