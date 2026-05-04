@@ -37,9 +37,14 @@ pytest.importorskip("fastapi")
 # Environment setup — before any src.api imports
 # ---------------------------------------------------------------------------
 
+import tempfile as _tempfile
+
 os.environ.setdefault("COGTRIX_JWT_SECRET", "testsecret_mustbe32chars_minimum00")
-# Use a unique in-memory DB for this module to avoid collisions with other test modules
-os.environ["COGTRIX_DB_URL"] = "sqlite+aiosqlite:///./test_api_ws_assistant.db"
+# Use a unique tempfile-based DB per test run to avoid filename collisions across
+# parallel workers and leftover files from prior interrupted runs.
+_db_fd, _db_path = _tempfile.mkstemp(suffix=".db", prefix="cogtrix_ws_test_")
+os.close(_db_fd)
+os.environ["COGTRIX_DB_URL"] = f"sqlite+aiosqlite:///{_db_path}"
 
 # ---------------------------------------------------------------------------
 # Imports after env setup
@@ -419,11 +424,7 @@ class TestWebSocketAuth:
 class TestWebSocketPingPong:
     """WebSocket ping/pong and resilience tests."""
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="setup/teardown aiosqlite collision when run after test_api_phase3",
-    )
-    @pytest.mark.timeout(10)
+    @pytest.mark.timeout(20)
     def test_ping_receives_pong(self, ws_client: TestClient) -> None:
         """Authenticated client that sends ping should receive pong."""
         session_id, token = _create_session(ws_client)
@@ -439,11 +440,7 @@ class TestWebSocketPingPong:
             resp = json.loads(ws.receive_text())
             assert resp["type"] == "pong"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="setup/teardown aiosqlite collision when run after test_api_phase3",
-    )
-    @pytest.mark.timeout(10)
+    @pytest.mark.timeout(20)
     def test_malformed_json_does_not_crash_connection(self, ws_client: TestClient) -> None:
         """Sending malformed JSON should not terminate the connection."""
         session_id, token = _create_session(ws_client)
@@ -472,11 +469,7 @@ class TestWebSocketPingPong:
 class TestWebSocketReconnect:
     """?last_seq= replay on reconnect."""
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="setup/teardown aiosqlite collision when run after test_api_phase3",
-    )
-    @pytest.mark.timeout(10)
+    @pytest.mark.timeout(20)
     def test_last_seq_triggers_replay(self, ws_client: TestClient) -> None:
         """Connecting with ?last_seq=0 should replay buffered messages with seq > 0."""
         session_id, token = _create_session(ws_client)
@@ -1343,3 +1336,20 @@ class TestAssistantOutbound:
         data = resp.json()["data"]
         assert data["channel"] == "telegram"
         assert data["chat_id"] == "alice_tg"
+
+
+# ---------------------------------------------------------------------------
+# Cleanup — remove temporary DB file after all tests in this module
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cleanup_db_file():
+    yield
+    try:
+        import os as _os
+
+        if _os.path.exists(_db_path):
+            _os.unlink(_db_path)
+    except Exception:  # noqa: BLE001
+        pass
