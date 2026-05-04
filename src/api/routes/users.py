@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.auth import TokenData, get_current_user, hash_password, require_admin
+from src.api.auth import TokenData, get_current_user, hash_password
 from src.api.db import get_db
 from src.api.db.models import User
 from src.api.db.repositories.users import UserRepository
@@ -24,6 +24,8 @@ from src.api.org_context import OrgContext, get_org_context
 from src.api.quota import _quota_config_from_app_config, get_user_quota_status
 from src.api.schemas.common import APIResponse
 from src.api.schemas.user import UserCreateRequest, UserOut, UserUpdateRequest
+from src.auth.middleware import require
+from src.auth.permissions import Permission
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -81,7 +83,7 @@ async def get_my_quota(
 async def list_users(
     ctx: OrgContext = Depends(get_org_context),
     db: AsyncSession = Depends(get_db),
-    current_user: TokenData = Depends(require_admin),
+    current_user: TokenData = Depends(require(Permission.USERS_MANAGE)),
 ) -> APIResponse[list[UserOut]]:
     """List all registered users in the caller's organization.
 
@@ -118,7 +120,7 @@ async def create_user(
     body: UserCreateRequest,
     ctx: OrgContext = Depends(get_org_context),
     db: AsyncSession = Depends(get_db),
-    current_user: TokenData = Depends(require_admin),
+    current_user: TokenData = Depends(require(Permission.USERS_CREATE)),
 ) -> APIResponse[UserOut]:
     """Create a new user account in the caller's organization (admin only).
 
@@ -168,7 +170,7 @@ async def update_user(
     body: UserUpdateRequest,
     ctx: OrgContext = Depends(get_org_context),
     db: AsyncSession = Depends(get_db),
-    current_user: TokenData = Depends(require_admin),
+    current_user: TokenData = Depends(require(Permission.USERS_UPDATE)),
 ) -> APIResponse[UserOut]:
     """Update user role (admin only, same org).
 
@@ -227,7 +229,7 @@ async def delete_user(
     user_id: str,
     ctx: OrgContext = Depends(get_org_context),
     db: AsyncSession = Depends(get_db),
-    current_user: TokenData = Depends(require_admin),
+    current_user: TokenData = Depends(require(Permission.USERS_DELETE)),
 ) -> APIResponse[None]:
     """Delete a user account (admin only, same org).
 

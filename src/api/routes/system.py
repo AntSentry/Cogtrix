@@ -21,9 +21,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
 
-from src.api.auth import TokenData, _decode_jwt, get_current_user, require_admin
+from src.api.auth import TokenData, _decode_jwt, get_current_user
 from src.api.schemas.common import APIResponse
 from src.api.schemas.system import DebugToggleRequest, SystemInfoOut
+from src.auth.middleware import require
+from src.auth.permissions import Permission
 from src.logging_config import get_verbosity, set_verbosity
 
 log = logging.getLogger("cogtrix.api.system")
@@ -95,7 +97,7 @@ async def system_info(
 )
 async def toggle_debug(
     request: Request,
-    current_user: TokenData = Depends(require_admin),
+    current_user: TokenData = Depends(require(Permission.CONFIG_MANAGE)),
     body: DebugToggleRequest | None = None,
 ) -> APIResponse[SystemInfoOut]:
     """Toggle debug/verbose logging at runtime (admin only).

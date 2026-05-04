@@ -159,6 +159,8 @@ ignore = [
 "src/agent/core.py" = ["E501"]
 "src/tools/delegate.py" = ["E501"]
 "src/api/**" = ["B008"]
+"src/auth/**" = ["B008"]
+"tests/**" = ["B008"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["src"]
