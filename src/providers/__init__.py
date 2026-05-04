@@ -303,6 +303,9 @@ _provider_cache_lock = threading.Lock()
 def _load_provider(provider_type: str) -> Any:
     """Import and return a provider module by type name.
 
+    Uses double-checked locking so that slow imports do not block
+    concurrent cache lookups for already-loaded providers.
+
     Raises:
         ValueError: If *provider_type* is not a known provider type.
     """
@@ -313,9 +316,13 @@ def _load_provider(provider_type: str) -> Any:
         if module_path is None:
             supported = ", ".join(sorted(PROVIDER_TYPES))
             raise ValueError(f"Unknown provider type: '{provider_type}'. Supported: {supported}")
-        module = importlib.import_module(module_path)
-        _provider_cache[provider_type] = module
-        return module
+
+    module = importlib.import_module(module_path)
+
+    with _provider_cache_lock:
+        if provider_type not in _provider_cache:
+            _provider_cache[provider_type] = module
+        return _provider_cache[provider_type]
 
 
 # ── Public helpers ───────────────────────────────────────────────────
