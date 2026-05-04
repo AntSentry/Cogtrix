@@ -36,13 +36,15 @@ class AuditRepository:
         detail: dict[str, Any] | None = None,
     ) -> AuditLogEntry:
         """Insert an audit event and return it."""
+        import json
+
         entry = AuditLogEntry(
             org_id=org_id,
             category=category,
             action=action,
             actor=actor,
             status=status,
-            detail_json=detail or {},
+            detail_json=json.dumps(detail or {}),
         )
         self._db.add(entry)
         await self._db.flush()

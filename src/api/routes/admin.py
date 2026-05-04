@@ -343,8 +343,12 @@ async def get_org_audit(
 
     # Convert to dict for JSON serialization
     audit_entries = []
+    import json
+
     for e in entries:
-        detail = e.detail_json if isinstance(e.detail_json, dict) else {}
+        detail = (
+            e.detail_json if isinstance(e.detail_json, dict) else json.loads(e.detail_json or "{}")
+        )
         audit_entries.append(
             {
                 "event_id": e.id,
