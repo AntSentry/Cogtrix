@@ -480,7 +480,8 @@ _TOOL_VERB_RE = re.compile(
     r"|delet\w{0,8}|remov\w{0,8}|replac\w{0,8}|insert\w{0,8}|rename\w{0,8}"
     r"|modif\w{0,8}|patch\w{0,8}|refactor\w{0,8}"
     # Read / fetch
-    r"|fetch\w{0,8}|retriev\w{0,8}|download\w{0,8}" r"|search\w{0,8}|crawl\w{0,8}|scrape\w{0,8}"
+    r"|fetch\w{0,8}|retriev\w{0,8}|download\w{0,8}"
+    r"|search\w{0,8}|crawl\w{0,8}|scrape\w{0,8}"
     # Build / execution
     r"|build\w{0,8}|compil\w{0,8}|execut\w{0,8}|launch\w{0,8}"
     r"|install\w{0,8}|deploy\w{0,8}|configur\w{0,8}|initializ\w{0,8}"
@@ -495,7 +496,8 @@ _TOOL_VERB_RE = re.compile(
     r"|comput\w{0,8}|calculat\w{0,8}|process\w{0,8}|pars\w{0,8}"
     r"|export\w{0,8}|migrat\w{0,8}|convert\w{0,8}"
     # Infra
-    r"|register\w{0,8}|connect\w{0,8}|verif\w{0,8}|inspect\w{0,8}|examin\w{0,8}" r"|clone\w{0,8}"
+    r"|register\w{0,8}|connect\w{0,8}|verif\w{0,8}|inspect\w{0,8}|examin\w{0,8}"
+    r"|clone\w{0,8}"
     # Short stems — explicit inflections only
     r"|writ(?:e|es|ing|ten)\b"
     r"|read(?:s|ing)?\b"
@@ -521,7 +523,12 @@ _TOOL_VERB_RE = re.compile(
     r"|output(?:s|ting|ted)?\b"
     r"|check(?:s|ing|ed)?\b"
     # Multi-word constructions
-    r"|set\s+up\b" r"|spin\s+up\b" r"|look\s+up\b" r"|wire\s+up\b" r"|stand\s+up\b" r")\b",
+    r"|set\s+up\b"
+    r"|spin\s+up\b"
+    r"|look\s+up\b"
+    r"|wire\s+up\b"
+    r"|stand\s+up\b"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -1818,11 +1825,10 @@ def build_agent_graph(
 
         last_exc: Exception | None = None
         for _attempt in range(_LLM_MAX_RETRIES):
-            # NOT using `with` (context manager) — __exit__ calls shutdown(wait=True)
-            # which blocks until the hung LLM thread finishes, defeating the timeout.
-            _pool = _cf.ThreadPoolExecutor(max_workers=1)
+            # Use a shared executor instead of creating a new one per call to prevent thread leaks.
+            # On timeout, we cancel the future. The shared executor reuses threads instead of leaking them.
+            _pool = _get_tool_executor()
             _fut = _pool.submit(_model.invoke, _messages, _cfg)
-            _pool.shutdown(wait=False)  # allow thread to finish naturally; don't block
             try:
                 _timeout_for_attempt = _LLM_RETRY_TIMEOUT if _attempt > 0 else _timeout
                 return _fut.result(timeout=_timeout_for_attempt)

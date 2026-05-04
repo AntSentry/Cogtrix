@@ -570,67 +570,71 @@ class BaseMemoryManager(ABC):
             total = len(messages)
             window_start = max(0, total - window_size)
 
-        unsummarized_start = min(summary_idx, total)
-        unsummarized_end = window_start
+            # Create a snapshot of messages while holding the lock to prevent
+            # race conditions with update() which modifies messages concurrently.
+            unsummarized_start = min(summary_idx, total)
+            unsummarized_end = window_start
 
-        if unsummarized_start >= unsummarized_end:
-            return
-
-        unsummarized_count = unsummarized_end - unsummarized_start
-        if unsummarized_count < _SUMMARY_BATCH_SIZE:
-            return
-
-        # Gate: only summarize when there is enough *meaningful*
-        # conversation content.  Meaningful = human messages + final AI
-        # responses.  Tool-call intermediaries (AIMessages with
-        # tool_calls, ToolMessages) are excluded — they inflate the raw
-        # message count but carry no conversational substance.
-        # Either enough meaningful messages OR enough total chars
-        # is sufficient to proceed.
-        meaningful_count = 0
-        meaningful_chars = 0
-        for m in messages[unsummarized_start:unsummarized_end]:
-            if self._is_meaningful_message(m):
-                meaningful_count += 1
-                content = getattr(m, "content", None)
-                if content is None and isinstance(m, dict):
-                    content = m.get("content")
-                if isinstance(content, str):
-                    meaningful_chars += len(content)
-        if (
-            meaningful_count < _MIN_MEANINGFUL_MSGS_FOR_SUMMARY
-            and meaningful_chars < _MIN_MEANINGFUL_CHARS_FOR_SUMMARY
-        ):
-            return
-
-        slow_path_disabled = failures >= _SLOW_PATH_MAX_FAILURES
-        if slow_path_disabled:
-            log.warning(
-                "Background memory slow-path disabled after %d consecutive failures — "
-                "summarization LLM may be unreachable",
-                _SLOW_PATH_MAX_FAILURES,
-            )
-            return
-
-        if self._bg_future is not None and not self._bg_future.done():
-            elapsed = time.monotonic() - self._bg_submitted_at
-            if elapsed > _BG_JOB_TIMEOUT_SECONDS:
-                log.warning(
-                    "Background memory summarization has been running for %.0fs "
-                    "(limit %ds) — treating as stuck and allowing a fresh job. "
-                    "The original thread will continue until it finishes naturally.",
-                    elapsed,
-                    _BG_JOB_TIMEOUT_SECONDS,
-                )
-                # Fall through and submit a fresh job; old thread runs to completion.
-            else:
-                if is_verbose():
-                    log.debug("Background memory job still running — skipping")
+            if unsummarized_start >= unsummarized_end:
                 return
 
-        batch = [_shallow_copy(m) for m in messages[unsummarized_start:unsummarized_end]]
-        unsummarized_end_snapshot = unsummarized_end
+            unsummarized_count = unsummarized_end - unsummarized_start
+            if unsummarized_count < _SUMMARY_BATCH_SIZE:
+                return
 
+            # Gate: only summarize when there is enough *meaningful*
+            # conversation content.  Meaningful = human messages + final AI
+            # responses.  Tool-call intermediaries (AIMessages with
+            # tool_calls, ToolMessages) are excluded — they inflate the raw
+            # message count but carry no conversational substance.
+            # Either enough meaningful messages OR enough total chars
+            # is sufficient to proceed.
+            meaningful_count = 0
+            meaningful_chars = 0
+            for m in messages[unsummarized_start:unsummarized_end]:
+                if self._is_meaningful_message(m):
+                    meaningful_count += 1
+                    content = getattr(m, "content", None)
+                    if content is None and isinstance(m, dict):
+                        content = m.get("content")
+                    if isinstance(content, str):
+                        meaningful_chars += len(content)
+            if (
+                meaningful_count < _MIN_MEANINGFUL_MSGS_FOR_SUMMARY
+                and meaningful_chars < _MIN_MEANINGFUL_CHARS_FOR_SUMMARY
+            ):
+                return
+
+            slow_path_disabled = failures >= _SLOW_PATH_MAX_FAILURES
+            if slow_path_disabled:
+                log.warning(
+                    "Background memory slow-path disabled after %d consecutive failures — "
+                    "summarization LLM may be unreachable",
+                    _SLOW_PATH_MAX_FAILURES,
+                )
+                return
+
+            if self._bg_future is not None and not self._bg_future.done():
+                elapsed = time.monotonic() - self._bg_submitted_at
+                if elapsed > _BG_JOB_TIMEOUT_SECONDS:
+                    log.warning(
+                        "Background memory summarization has been running for %.0fs "
+                        "(limit %ds) — treating as stuck and allowing a fresh job. "
+                        "The original thread will continue until it finishes naturally.",
+                        elapsed,
+                        _BG_JOB_TIMEOUT_SECONDS,
+                    )
+                    # Fall through and submit a fresh job; old thread runs to completion.
+                else:
+                    if is_verbose():
+                        log.debug("Background memory job still running — skipping")
+                    return
+
+            batch = [_shallow_copy(m) for m in messages[unsummarized_start:unsummarized_end]]
+            unsummarized_end_snapshot = unsummarized_end
+
+        # Submit the background job outside the lock to avoid blocking
+        # while waiting for the LLM call in the background thread.
         self._bg_future = _get_summarization_pool().submit(
             self._run_slow_path, batch, unsummarized_end_snapshot
         )

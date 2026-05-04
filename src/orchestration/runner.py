@@ -1199,7 +1199,11 @@ def run_agent(
 
             return recover_from_step_limit(graph, result, input_messages, invoke_config, log)
         finally:
-            _drain_background_compression_jobs()
+            # Do NOT drain background compression jobs here. The global
+            # _pending_background_compression_jobs list tracks jobs from all
+            # sessions. Draining in one session's finally would drain jobs from
+            # other sessions that may still be running. Jobs are drained when
+            # needed (before snapshot) in the main execution path.
             if use_per_session_caches:
                 # Merge local snapshots back into the per-session caches.
                 if config.bound_cache is None or config.compression_cache is None:

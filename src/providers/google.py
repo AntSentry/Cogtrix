@@ -3,11 +3,53 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from src.logging_config import get_logger
 from src.providers.defaults import CHAT_MODELS, EMBEDDING_MODELS
 
 log = get_logger()
+
+
+def _redact_url(url: str) -> str:
+    """Redact sensitive information from a URL for safe logging.
+
+    Strips the userinfo portion (username:password) and removes sensitive
+    query parameters like 'token', 'api_key', 'key', 'api-key'.
+
+    Args:
+        url: The URL to redact.
+
+    Returns:
+        A redacted URL safe for logging.
+    """
+    if not url:
+        return url
+
+    try:
+        parsed = urlparse(url)
+
+        # Strip userinfo (username:password@)
+        netloc = parsed.hostname or ""
+        if parsed.port:
+            netloc = f"{netloc}:{parsed.port}"
+
+        # Remove sensitive query parameters
+        query_params = parse_qs(parsed.query, keep_blank_values=True)
+        sensitive_keys = {"token", "api_key", "api-key", "key", "apikey", "password", "passwd"}
+        cleaned_params = {k: v for k, v in query_params.items() if k.lower() not in sensitive_keys}
+        query = urlencode(cleaned_params, doseq=True) if cleaned_params else ""
+
+        # Reconstruct the URL
+        result = urlunparse(
+            (parsed.scheme, netloc, parsed.path, parsed.params, query, parsed.fragment)
+        )
+
+        return result
+    except Exception:
+        # If parsing fails, return the original URL (shouldn't happen in practice)
+        return url
+
 
 # ── Lazy imports ─────────────────────────────────────────────────────
 
@@ -57,11 +99,12 @@ def create_chat_model(
         )
 
     if base_url:
+        redacted = _redact_url(base_url)
         log.warning(
             "Google provider does not support custom base_url and will ignore '%s'. "
             "If you need a proxy or Vertex AI endpoint, configure GOOGLE_API_KEY to "
             "point to your instance or use the 'google' provider's transport= kwarg.",
-            base_url,
+            redacted,
         )
 
     llm_kwargs: dict[str, Any] = {
@@ -100,11 +143,12 @@ def create_embeddings(
         )
 
     if base_url:
+        redacted = _redact_url(base_url)
         log.warning(
             "Google provider does not support custom base_url and will ignore '%s'. "
             "If you need a proxy or Vertex AI endpoint, configure GOOGLE_API_KEY to "
             "point to your instance or use the 'google' provider's transport= kwarg.",
-            base_url,
+            redacted,
         )
 
     resolved_model = model or EMBEDDING_MODELS["google"]
