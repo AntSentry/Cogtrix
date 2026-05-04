@@ -166,10 +166,12 @@ class OrgUsage(BaseModel):
 
 
 class OrgAuditLog(BaseModel):
-    """Audit log entries for an organization (stub until DB audit table exists)."""
+    """Audit log entries for an organization."""
 
     entries: list[dict[str, Any]] = Field(default_factory=list, description="Audit log entries.")
-    note: str = Field(
-        "",
-        description="Human-readable note about audit log availability.",
+    total: int = Field(0, description="Total count of matching entries (before pagination).")
+    org_id: str = Field(..., description="UUID v4 of the organization.")
+    from_date: str | None = Field(
+        default=None, description="Start of the query range (ISO 8601 date)."
     )
+    to_date: str | None = Field(default=None, description="End of the query range (ISO 8601 date).")

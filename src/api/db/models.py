@@ -437,7 +437,7 @@ class RagDocument(Base):
 class ProcessedStripeEvent(Base):
     """Idempotency guard for Stripe webhook events.
 
-    Stripe retries events aggressively on 5xx/timeouts.  Recording the Stripe
+    Stripe retries events on 5xx/timeouts.  Recording the Stripe
     event id here — with event_id as PK — ensures duplicate deliveries are
     detected and skipped before any mutations are applied.
     """
@@ -447,4 +447,37 @@ class ProcessedStripeEvent(Base):
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     processed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+# ---------------------------------------------------------------------------
+# AuditLogEntry
+# ---------------------------------------------------------------------------
+
+
+class AuditLogEntry(Base):
+    """Per-organization audit log entry for compliance and investigation.
+
+    Each row records a discrete audit event (user action, tool call, config change,
+    auth event) scoped to an organization.  The ``category`` field indicates the
+    event type, ``action`` describes what occurred, and ``detail`` holds structured
+    metadata.  All timestamps are UTC.
+    """
+
+    __tablename__ = "audit_log_entries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_new_uuid)
+    org_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    category: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    actor: Mapped[str] = mapped_column(String(256), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")
+    detail_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc, index=True
     )
