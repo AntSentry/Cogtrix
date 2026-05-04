@@ -287,11 +287,16 @@ def _load_cli_system_prompt(args: Any) -> str | None:
 
     path = Path(prompt_file)
     if not path.exists():
-        raise FileNotFoundError(prompt_file)
+        raise FileNotFoundError(
+            f"System prompt file not found: {prompt_file}. "
+            f"Please check that the file exists and the path is correct."
+        )
 
     prompt_text = path.read_text(encoding="utf-8").strip()
     if not prompt_text:
-        raise ValueError(prompt_file)
+        raise ValueError(
+            f"System prompt file is empty: {prompt_file}. Please provide a non-empty prompt file."
+        )
 
     return prompt_text
 
@@ -3708,11 +3713,11 @@ def main():
         _cli_system_prompt: str | None = None
         try:
             _cli_system_prompt = _load_cli_system_prompt(args)
-        except FileNotFoundError:
-            print(f"\n⚠️  System prompt file not found: {args.system_prompt_file}")
+        except FileNotFoundError as e:
+            print(f"\n⚠️  {e}")
             sys.exit(1)
-        except ValueError:
-            print(f"\n⚠️  System prompt file is empty: {args.system_prompt_file}")
+        except ValueError as e:
+            print(f"\n⚠️  {e}")
             sys.exit(1)
 
         if _cli_system_prompt:
