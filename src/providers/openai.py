@@ -200,14 +200,21 @@ def _is_deepseek_base_url(url: str | None) -> bool:
     Uses ``urllib.parse.urlparse`` to extract the hostname rather than a naive
     substring match, which would produce false positives for lookalike domains
     or proxy path segments (e.g. ``api.deepseek.com.evil.com``).
+
+    Returns ``False`` if URL parsing fails or if the hostname is not a known
+    DeepSeek host. Logs warnings for malformed URLs to help diagnose config issues.
     """
     if not url:
         return False
     try:
         hostname = urlparse(url).hostname
-    except Exception:
+    except Exception as exc:
+        _log.warning("Failed to parse DeepSeek base URL %r: %s", url, exc)
         return False
-    return hostname is not None and hostname in _DEEPSEEK_HOSTS
+    if hostname is None:
+        _log.warning("DeepSeek base URL %r has no hostname", url)
+        return False
+    return hostname in _DEEPSEEK_HOSTS
 
 
 try:
