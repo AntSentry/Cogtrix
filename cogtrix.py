@@ -492,11 +492,15 @@ def _apply_profile(config: "Config", profile_name: str) -> None:
         elif key == "no_confirm":
             pass  # applied separately via _session.no_confirm
         elif key == "banner":
-            _banner_val = str(value).lower().strip()
-            if _banner_val in ("full", "compact", "off", "none", "false", "0"):
-                config.banner = (
-                    "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
-                )
+            _banner_val = value
+            if _banner_val is not None and _banner_val != "":
+                _banner_val = str(_banner_val).lower().strip()
+                if _banner_val in ("full", "compact", "off", "none", "false", "0"):
+                    config.banner = (
+                        "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+                    )
+            else:
+                config.banner = "off"
         elif hasattr(config, key):
             try:
                 setattr(config, key, type(getattr(config, key))(value))

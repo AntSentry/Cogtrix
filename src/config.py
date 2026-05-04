@@ -1141,9 +1141,15 @@ def _apply_config_file(config: Config, path: Path) -> None:
     if "git_native" in data:
         config.git_native = bool(data["git_native"])
     if "banner" in data:
-        _banner_val = str(data["banner"]).lower().strip()
-        if _banner_val in ("full", "compact", "off", "none", "false", "0"):
-            config.banner = "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+        _banner_val = data["banner"]
+        if _banner_val is not None and _banner_val != "":
+            _banner_val = str(_banner_val).lower().strip()
+            if _banner_val in ("full", "compact", "off", "none", "false", "0"):
+                config.banner = (
+                    "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+                )
+        else:
+            config.banner = "off"
     if "theme" in data:
         val = data["theme"]
         if isinstance(val, str) and val in ("default", "minimal", "dracula"):
