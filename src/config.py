@@ -658,6 +658,10 @@ class Config:
         Looks up rag.model in the models registry, then resolves provider
         connection details. Falls back to the active provider if rag.model
         is not set or not found.
+
+        Raises:
+            ConfigError: If no models are configured.
+            ValueError: If the active provider is not configured.
         """
         model_name = self.rag.model
         if model_name and model_name in self.models:
@@ -673,8 +677,17 @@ class Config:
                 model_name,
                 mc.provider,
             )
-        pc = self.get_active_provider()
-        return pc.type, None, pc.get_base_url(), pc.api_key
+        # Check if there's an active provider before calling get_active_provider()
+        # to provide a clearer error message
+        try:
+            pc = self.get_active_provider()
+            return pc.type, None, pc.get_base_url(), pc.api_key
+        except (ConfigError, ValueError) as e:
+            # Re-raise with more context
+            raise type(e)(
+                f"Cannot resolve embedding config: {e}. "
+                "Ensure at least one model and provider are configured via /setup or the config file."
+            ) from e
 
     def find_model_entry(self, target: str) -> "tuple[str | None, ModelConfig | None]":
         """Resolve *target* to a (canonical_alias, ModelConfig) pair.
@@ -1148,9 +1161,15 @@ def _apply_config_file(config: Config, path: Path) -> None:
     if "git_native" in data:
         config.git_native = bool(data["git_native"])
     if "banner" in data:
-        _banner_val = str(data["banner"]).lower().strip()
-        if _banner_val in ("full", "compact", "off", "none", "false", "0"):
-            config.banner = "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+        banner_val = data["banner"]
+        if banner_val is None or (isinstance(banner_val, str) and banner_val.strip() == ""):
+            config.banner = "off"
+        else:
+            _banner_val = str(banner_val).lower().strip()
+            if _banner_val in ("full", "compact", "off", "none", "false", "0"):
+                config.banner = (
+                    "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+                )
     if "theme" in data:
         val = data["theme"]
         if isinstance(val, str) and val in ("default", "minimal", "dracula"):

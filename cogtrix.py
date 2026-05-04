@@ -498,11 +498,14 @@ def _apply_profile(config: "Config", profile_name: str) -> None:
         elif key == "no_confirm":
             pass  # applied separately via _session.no_confirm
         elif key == "banner":
-            _banner_val = str(value).lower().strip()
-            if _banner_val in ("full", "compact", "off", "none", "false", "0"):
-                config.banner = (
-                    "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
-                )
+            if value is None or (isinstance(value, str) and value.strip() == ""):
+                config.banner = "off"
+            else:
+                _banner_val = str(value).lower().strip()
+                if _banner_val in ("full", "compact", "off", "none", "false", "0"):
+                    config.banner = (
+                        "off" if _banner_val in ("off", "none", "false", "0") else _banner_val
+                    )
         elif hasattr(config, key):
             try:
                 setattr(config, key, type(getattr(config, key))(value))
@@ -3710,11 +3713,11 @@ def main():
         _cli_system_prompt: str | None = None
         try:
             _cli_system_prompt = _load_cli_system_prompt(args)
-        except FileNotFoundError:
-            print(f"\n⚠️  System prompt file not found: {args.system_prompt_file}")
+        except FileNotFoundError as e:
+            print(f"\n⚠️  {e}")
             sys.exit(1)
-        except ValueError:
-            print(f"\n⚠️  System prompt file is empty: {args.system_prompt_file}")
+        except ValueError as e:
+            print(f"\n⚠️  {e}")
             sys.exit(1)
 
         if _cli_system_prompt:
