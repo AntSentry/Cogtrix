@@ -226,7 +226,34 @@ jobs:
       - name: Run Gate 2 smoke scenarios and log scores
         run: uv run python -m tests.evaluation.ci_gate2
 
-  # 6. Docker build validation (native per-arch)
+  # 6. Capability tests — real LLM (OpenRouter/Gemma 4), every PR
+  capability:
+    name: Capability tests (Gemma 4 / OpenRouter)
+    needs: [gate1]
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
+
+      - name: Install dependencies
+        run: uv sync --dev --extra api
+
+      - name: Run capability tests
+        run: uv run pytest tests/capability/ -m capability -v --timeout=180 --tb=short -x
+
+  # 7. Docker build validation (native per-arch)
   docker:
     name: Docker build (${{ matrix.platform }})
     needs: [quality, test, gate1]
@@ -420,7 +447,7 @@ jobs:
     name: CI Summary
     runs-on: ubuntu-latest
     if: always()
-    needs: [quality, test, gate1, gate2, test-live, security, docker, publish, publish-manifest]
+    needs: [quality, test, gate1, gate2, capability, test-live, security, docker, publish, publish-manifest]
     steps:
       - name: Post summary
         run: |
@@ -432,6 +459,7 @@ jobs:
           echo "| Tests + coverage | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 1 — Quality harness (critical scenarios) | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 2 — LLM smoke eval (release branches) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Capability tests (Gemma 4 / OpenRouter) | ${{ needs.capability.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma container) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dependency security (OSV-scanner, Safety) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY

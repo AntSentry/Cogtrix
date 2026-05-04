@@ -199,6 +199,7 @@ markers = [
     "live_llm: integration tests backed by the local Gemma 3 270M container (localhost:18080)",
     "eval: Gate 2 live-LLM evaluation scenarios (call real APIs, incur cost — never on PR push)",
     "smoke: Gate 2 smoke subset — one model per provider, ~$0.45/run, for release candidates",
+    "capability: end-to-end capability tests using OpenRouter/Gemma 4 — verify the agent can actually search, retrieve, and respond",
 ]
 
 [tool.coverage.run]
@@ -228,4 +229,5 @@ dev = [
     "langchain-anthropic~=1.4.0",
     "langchain-google-genai~=4.2.1",
     "argparse-manpage>=4",
+    "yfinance>=0.2",
 ]
