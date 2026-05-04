@@ -218,6 +218,20 @@ class TestResponseTruncation:
         handler, _ = _make_handler()
         assert handler._max_response_length == 4000
 
+    def test_max_response_length_clamped_to_minimum_of_3(self):
+        """max_response_length below 3 is clamped to 3 with a warning."""
+        handler, _ = _make_handler(config={"max_response_length": 1})
+        assert handler._max_response_length == 3
+
+        handler2, _ = _make_handler(config={"max_response_length": 2})
+        assert handler2._max_response_length == 3
+
+        handler3, _ = _make_handler(config={"max_response_length": 0})
+        assert handler3._max_response_length == 3
+
+        handler4, _ = _make_handler(config={"max_response_length": -1})
+        assert handler4._max_response_length == 3
+
 
 # ---------------------------------------------------------------------------
 # TestOutboundPrValidation

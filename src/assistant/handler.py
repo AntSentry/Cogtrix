@@ -164,7 +164,11 @@ class MessageHandler:
         self._services_config: dict[str, Any] = services_config or {}
         github_cfg = self._services_config.get("github", {}) if self._services_config else {}
         self._github_default_repo: str = str(github_cfg.get("default_repo", "")).strip()
-        self._max_response_length: int = config.get("max_response_length", 4000)
+        _mrl = config.get("max_response_length", 4000)
+        if _mrl < 3:
+            log.warning("max_response_length %d is below minimum (3); using 3", _mrl)
+            _mrl = 3
+        self._max_response_length: int = _mrl
         self._scheduler: MessageScheduler | None = scheduler
         self._deferral_mgr: DeferralManager | None = deferral_mgr
         self._workflow_registry: Any = workflow_registry
