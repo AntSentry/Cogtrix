@@ -1626,9 +1626,7 @@ def _classify_ownership_layer1(prompt: str) -> OwnershipResult:
             OwnershipMode.EXECUTE, 0.80, not irreversible, "execute_imperative", action
         )
     if _SEARCH_ON_INTERNET_PATTERNS.search(p):
-        return OwnershipResult(
-            OwnershipMode.EXECUTE, 0.85, True, "search_internet_execute", action
-        )
+        return OwnershipResult(OwnershipMode.EXECUTE, 0.85, True, "search_internet_execute", action)
     if _AMBIGUOUS_PATTERNS.search(p):
         return OwnershipResult(
             OwnershipMode.AMBIGUOUS, 0.50, not irreversible, "ambiguous_pattern", action

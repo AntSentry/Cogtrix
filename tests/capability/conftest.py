@@ -55,6 +55,22 @@ def require_llm_key() -> None:
         )
 
 
+@pytest.fixture(autouse=True)
+def skip_on_rate_limit():
+    """Convert LLM 429 rate-limit errors to skips.
+
+    Free-tier models (OpenRouter Gemma 4) can be temporarily rate-limited.
+    A skip is more appropriate than a failure when the external API is unavailable.
+    """
+    try:
+        yield
+    except Exception as exc:
+        exc_str = str(exc)
+        if "429" in exc_str or "ratelimit" in exc_str.lower():
+            pytest.skip(f"LLM rate-limited (HTTP 429) — {exc_str[:120]}")
+        raise
+
+
 # ---------------------------------------------------------------------------
 # LLM
 # ---------------------------------------------------------------------------
