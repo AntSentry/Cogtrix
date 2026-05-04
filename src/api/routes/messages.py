@@ -682,7 +682,13 @@ async def session_websocket(
                         )
                         continue
                     except Exception as _quota_exc:
-                        log.warning("WS quota check error: %s", _quota_exc)
+                        log.error("WS quota check error (blocking turn): %s", _quota_exc)
+                        await manager.send(
+                            session_id,
+                            "error",
+                            {"code": "QUOTA_CHECK_ERROR", "message": "Quota check failed"},
+                        )
+                        continue
 
                     async def _run_turn(t: str = text, m: str = mode) -> None:
                         try:
