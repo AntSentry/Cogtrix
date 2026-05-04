@@ -55,14 +55,32 @@ def get_delegate_tools() -> list[Any]:
     return getattr(_delegate_tools_tls, "tools", [])
 
 
-# Names excluded from the delegate tool set to prevent recursion
-# and keep delegate execution fast.
+# Names excluded from the delegate tool set to prevent recursion,
+# keep delegate execution fast, and sandbox delegates from destructive
+# operations (shell execution, file writes, arbitrary code execution).
 _DELEGATE_EXCLUDED_TOOLS = frozenset(
     {
+        # Delegation / recursion
         "delegate_task",
         "delegate_parallel",
         "deep_think",
         "request_tools",
+        # Shell / code execution
+        "execute_shell_command",
+        "execute_python",
+        # File mutation
+        "write_file",
+        "patch_file",
+        "append_file",
+        # Outbound network / messaging
+        "http_post",
+        "send_email",
+        "whatsapp_send",
+        "whatsapp_send_image",
+        "telegram_send",
+        "telegram_send_photo",
+        # Self-modification
+        "self_improve",
     }
 )
 
@@ -73,13 +91,14 @@ def set_delegate_tools(
 ) -> None:
     """Register tools that delegate agents can use.
 
-    Delegates receive **all** tools — both the currently active set and
-    any on-demand tools that the main agent hasn't activated yet.  This
-    means delegates can read files, run shell commands, search the web,
-    etc. from the very first invocation without needing to request tools.
+    Delegates receive the main agent's active and available tool sets,
+    minus a sandbox exclusion list.  Destructive tools (shell execution,
+    file writes, arbitrary code execution, outbound messaging, and
+    self-modification) are stripped so delegates operate in a read-only
+    and research-oriented scope.
 
-    Delegation tools and ``deep_think`` are automatically excluded to
-    prevent recursion.
+    Delegation tools and ``deep_think`` are also excluded to prevent
+    recursion.
 
     Parameters
     ----------
@@ -87,7 +106,7 @@ def set_delegate_tools(
         The main agent's currently active tool list.
     available_tools:
         On-demand tools not yet active in the main agent.  Merged into
-        the delegate toolset so delegates have full capabilities.
+        the delegate toolset after sandbox filtering.
     """
     seen: set[str] = set()
     merged: list[Any] = []
@@ -976,7 +995,7 @@ def delegate_task(
     # Show delegation activity to the user
     alias_hint = f" (alias: {model})" if model and model != resolved_model else ""
     mode_hint = " (with tools)" if use_tools and get_delegate_tools() else ""
-    _emit_status(f"→ Delegating to {resolved_provider}/{resolved_model}" f"{alias_hint}{mode_hint}")
+    _emit_status(f"→ Delegating to {resolved_provider}/{resolved_model}{alias_hint}{mode_hint}")
 
     # Execute with timeout — use explicit executor management so that
     # a timeout does not block in executor.__exit__(wait=True).
@@ -1000,7 +1019,7 @@ def delegate_task(
         except FuturesTimeoutError:
             future.cancel()
             _emit_status(f"✗ Delegation timed out after {timeout}s")
-            return f"**Delegation timed out** after {timeout}s.\n\n" f"Task: {task[:100]}..."
+            return f"**Delegation timed out** after {timeout}s.\n\nTask: {task[:100]}..."
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
 
@@ -1220,8 +1239,7 @@ def delegate_parallel(
 
         if result.success:
             output_parts.append(
-                f"**Model:** `{result.provider}/{result.model_used}` "
-                f"({result.duration_seconds}s)"
+                f"**Model:** `{result.provider}/{result.model_used}` ({result.duration_seconds}s)"
             )
             if tasks[i].get("response_format") == "json":
                 status = "✓" if result.format_valid else "✗"

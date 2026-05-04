@@ -854,23 +854,23 @@ class TestSetDelegateTools:
         """Active + available on-demand tools should be merged for delegates."""
         active = MagicMock()
         active.name = "read_file"
-        ondemand_shell = MagicMock()
-        ondemand_shell.name = "execute_shell_command"
-        ondemand_python = MagicMock()
-        ondemand_python.name = "execute_python"
+        ondemand_search = MagicMock()
+        ondemand_search.name = "search_web"
+        ondemand_calc = MagicMock()
+        ondemand_calc.name = "calculate"
 
         set_delegate_tools(
             [active],
             available_tools={
-                "execute_shell_command": ondemand_shell,
-                "execute_python": ondemand_python,
+                "search_web": ondemand_search,
+                "calculate": ondemand_calc,
             },
         )
 
         import src.tools.delegate as mod
 
         names = {t.name for t in mod._delegate_tools}
-        assert names == {"read_file", "execute_shell_command", "execute_python"}
+        assert names == {"read_file", "search_web", "calculate"}
 
     def test_deduplicates_across_active_and_available(self):
         """A tool in both active and available should appear only once."""
@@ -900,6 +900,98 @@ class TestSetDelegateTools:
         names = {t.name for t in mod._delegate_tools}
         assert "deep_think" not in names
         assert "read_file" in names
+
+    def test_excludes_destructive_tools(self):
+        """High-risk tools (shell, file write, code exec) are sandboxed."""
+        tools = []
+        for name in (
+            "read_file",
+            "execute_shell_command",
+            "execute_python",
+            "write_file",
+            "patch_file",
+            "append_file",
+            "http_post",
+            "send_email",
+            "self_improve",
+        ):
+            tool = MagicMock()
+            tool.name = name
+            tools.append(tool)
+
+        set_delegate_tools(tools)
+
+        import src.tools.delegate as mod
+
+        names = {t.name for t in mod._delegate_tools}
+        assert "read_file" in names
+        assert "execute_shell_command" not in names
+        assert "execute_python" not in names
+        assert "write_file" not in names
+        assert "patch_file" not in names
+        assert "append_file" not in names
+        assert "http_post" not in names
+        assert "send_email" not in names
+        assert "self_improve" not in names
+
+    def test_excludes_destructive_tools_from_available(self):
+        """Sandbox applies to available_tools as well as active tools."""
+        active = MagicMock()
+        active.name = "read_file"
+        shell = MagicMock()
+        shell.name = "execute_shell_command"
+        write = MagicMock()
+        write.name = "write_file"
+
+        set_delegate_tools(
+            [active],
+            available_tools={
+                "execute_shell_command": shell,
+                "write_file": write,
+            },
+        )
+
+        import src.tools.delegate as mod
+
+        names = {t.name for t in mod._delegate_tools}
+        assert names == {"read_file"}
+
+    def test_safe_tools_remain_available_to_delegates(self):
+        """Non-destructive research tools are still passed to delegates."""
+        safe_tools = []
+        for name in (
+            "read_file",
+            "search_web",
+            "search_news",
+            "http_get",
+            "git_status",
+            "git_diff",
+            "list_directory",
+            "file_info",
+            "calculate",
+            "get_current_datetime",
+        ):
+            tool = MagicMock()
+            tool.name = name
+            safe_tools.append(tool)
+
+        set_delegate_tools(safe_tools)
+
+        import src.tools.delegate as mod
+
+        names = {t.name for t in mod._delegate_tools}
+        assert names == {
+            "read_file",
+            "search_web",
+            "search_news",
+            "http_get",
+            "git_status",
+            "git_diff",
+            "list_directory",
+            "file_info",
+            "calculate",
+            "get_current_datetime",
+        }
 
 
 class TestExtractContent:
