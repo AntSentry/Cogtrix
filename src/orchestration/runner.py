@@ -196,7 +196,12 @@ def _auto_load_simple_tools(config: AgentRunConfig) -> None:
         if hasattr(tool, "_resolve"):
             try:
                 tool = tool._resolve()
-            except Exception:
+            except Exception as exc:
+                get_logger().warning(
+                    "Auto-load tool %r failed to resolve: %s",
+                    tool_name,
+                    exc,
+                )
                 available_tools[tool_name] = tool
                 continue
 
@@ -901,8 +906,11 @@ def run_agent(
                     if hasattr(_search_tool, "_resolve"):
                         try:
                             _search_tool = _search_tool._resolve()
-                        except Exception:
-                            # Resolution failed — put it back and skip
+                        except Exception as exc:
+                            get_logger().warning(
+                                "Auto-load search_web failed to resolve: %s",
+                                exc,
+                            )
                             _avail["search_web"] = _search_tool
                             _search_tool = None
                     if _search_tool is not None:

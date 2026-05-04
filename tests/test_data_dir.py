@@ -106,6 +106,18 @@ class TestResolveDataPath:
         with pytest.raises(ConfigError, match="Path traversal detected"):
             config.resolve_data_path("subdir/../../..")
 
+    def test_resolve_data_path_data_prefix_traversal_raises(self):
+        """Path traversal via 'data/../' prefix is rejected (issue #799)."""
+        config = Config()
+        with pytest.raises(ConfigError, match="Path traversal detected"):
+            config.resolve_data_path("data/../etc/passwd")
+
+    def test_resolve_data_path_data_double_prefix_traversal_raises(self):
+        """Path traversal via 'data/data/../' prefix is rejected (issue #799)."""
+        config = Config()
+        with pytest.raises(ConfigError, match="Path traversal detected"):
+            config.resolve_data_path("data/data/../secret")
+
 
 class TestRAGConfigDefaults:
     def test_rag_vectordb_dir_default(self):

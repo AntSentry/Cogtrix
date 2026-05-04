@@ -1159,6 +1159,7 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
     Returns the (possibly corrected) args dict.  On any error, returns the
     original args unchanged.
     """
+    log = get_logger()
     schema = getattr(tool, "args_schema", None)
     if schema is None:
         return args
@@ -1171,7 +1172,12 @@ def _correct_tool_args(tool: Any, args: dict) -> dict:
             expected = schema.__fields__  # Pydantic v1
         if not expected:
             return args
-    except Exception:
+    except Exception as exc:
+        log.warning(
+            "_correct_tool_args failed to introspect schema for tool %r: %s",
+            getattr(tool, "name", "<unknown>"),
+            exc,
+        )
         return args
 
     expected = dict(expected)
@@ -3060,9 +3066,10 @@ def build_agent_graph(
         _calls_since_last_checkpoint[0] = 0
         _STUCK_THRESHOLD_CALIBRATED[0] = False
         _STUCK_NO_CHECKPOINT_THRESHOLD[0] = 15
-        _same_file_writes.clear()
+        with _tool_budget_lock:
+            _same_file_writes.clear()
+            _tool_call_counts.clear()
         _checkpoint_store.clear()
-        _tool_call_counts.clear()
         with _history_lock:
             _tool_call_history.clear()
         _available_tools_ref[0] = new_available_tools

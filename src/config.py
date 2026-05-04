@@ -598,6 +598,10 @@ class Config:
         Path traversal sequences (``..``) that escape ``data_dir`` are rejected.
         """
         subpath = str(subpath)
+        # Path traversal check BEFORE any normalization or stripping.
+        # Reject any path containing ".." which could escape data_dir.
+        if ".." in subpath:
+            raise ConfigError(f"Path traversal detected in data path: {subpath!r}")
         p = Path(subpath)
         if p.is_absolute():
             return p
