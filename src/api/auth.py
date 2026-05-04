@@ -130,7 +130,7 @@ class TokenData:
         self.user_id = user_id
         """UUID v4 of the authenticated user (``sub`` claim)."""
         self.role = role
-        """Role string: 'admin' or 'user'."""
+        """Role string: 'admin', 'superadmin', or 'user'."""
         self.raw_claims = raw_claims
         """Full decoded JWT payload for advanced use."""
 

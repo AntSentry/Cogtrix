@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
 from src.api.app import create_app  # noqa: E402
+from src.api.db.models import Organization  # noqa: E402
 from src.api.db.repositories.organization import OrganizationRepository  # noqa: E402
 from src.api.db.repositories.sessions import SessionRepository  # noqa: E402
 from src.api.db.repositories.usage import UsageRepository  # noqa: E402
@@ -70,6 +71,16 @@ def _admin_token() -> str:
     )
 
 
+def _superadmin_token() -> str:
+    """Return a valid superadmin JWT for test requests."""
+    from src.api.auth import create_access_token
+
+    return create_access_token(
+        user_id=str(uuid.uuid4()),
+        role="superadmin",
+    )
+
+
 def _user_token() -> str:
     """Return a valid non-admin JWT for test requests."""
     from src.api.auth import create_access_token
@@ -94,10 +105,19 @@ class TestAdminOrgListAuth:
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "FORBIDDEN"
 
-    def test_admin_gets_200(self, client):
+    def test_admin_without_superadmin_gets_403(self, client):
+        """Admin role alone (without superadmin) is denied."""
         response = client.get(
             "/api/v1/admin/orgs",
             headers={"Authorization": f"Bearer {_admin_token()}"},
+        )
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "FORBIDDEN"
+
+    def test_superadmin_gets_200(self, client):
+        response = client.get(
+            "/api/v1/admin/orgs",
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -111,14 +131,14 @@ class TestAdminOrgListPagination:
     def test_pagination_limits(self, client):
         response = client.get(
             "/api/v1/admin/orgs?limit=5",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
 
     def test_pagination_limit_too_high(self, client):
         response = client.get(
             "/api/v1/admin/orgs?limit=101",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 422
 
@@ -140,7 +160,7 @@ class TestAdminOrgListPagination:
         # First page with limit=2
         r1 = client.get(
             "/api/v1/admin/orgs?limit=2",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert r1.status_code == 200
         data1 = r1.json()["data"]
@@ -151,7 +171,7 @@ class TestAdminOrgListPagination:
         # Second page
         r2 = client.get(
             f"/api/v1/admin/orgs?limit=2&cursor={data1['next_cursor']}",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert r2.status_code == 200
         data2 = r2.json()["data"]
@@ -161,7 +181,7 @@ class TestAdminOrgListPagination:
         # Third page
         r3 = client.get(
             f"/api/v1/admin/orgs?limit=2&cursor={data2['next_cursor']}",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert r3.status_code == 200
         data3 = r3.json()["data"]
@@ -172,7 +192,7 @@ class TestAdminOrgListPagination:
     def test_invalid_cursor_returns_400(self, client):
         response = client.get(
             "/api/v1/admin/orgs?cursor=not-valid-base64!!!",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 400
         assert response.json()["error"]["code"] == "INVALID_CURSOR"
@@ -195,7 +215,7 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?name=Alpha",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -220,7 +240,7 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?status=inactive",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -243,7 +263,7 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?plan=pro",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
@@ -283,15 +303,50 @@ class TestAdminOrgListFilters:
 
         response = client.get(
             "/api/v1/admin/orgs?name=Alpha&status=active&plan=free",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]
         assert len(data["items"]) == 1
         assert data["items"][0]["name"] == "Alpha Corp"
 
+    def test_filter_created_after(self, client, sf):
+        from datetime import UTC, datetime, timedelta
 
-class TestAdminOrgListMemberCount:
+        async def _seed():
+            async with sf() as session:
+                # Create two orgs directly (bypassing default created_at)
+                old = Organization(
+                    id=str(uuid.uuid4()),
+                    name="Old Org",
+                    slug="old-org",
+                    plan="free",
+                    created_at=datetime.now(UTC) - timedelta(days=30),
+                )
+                new = Organization(
+                    id=str(uuid.uuid4()),
+                    name="New Org",
+                    slug="new-org",
+                    plan="free",
+                )
+                session.add_all([old, new])
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        cutoff = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
+
+        response = client.get(
+            f"/api/v1/admin/orgs?created_after={cutoff}",
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
+        )
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert len(data["items"]) >= 1
+        names = [item["name"] for item in data["items"]]
+        assert "New Org" in names
+        assert "Old Org" not in names
+
     def test_member_count_computed(self, client, sf):
         async def _seed():
             async with sf() as session:
@@ -322,7 +377,7 @@ class TestAdminOrgListMemberCount:
 
         response = client.get(
             "/api/v1/admin/orgs?name=Member Test",
-            headers={"Authorization": f"Bearer {_admin_token()}"},
+            headers={"Authorization": f"Bearer {_superadmin_token()}"},
         )
         assert response.status_code == 200
         data = response.json()["data"]

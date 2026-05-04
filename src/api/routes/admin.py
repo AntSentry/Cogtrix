@@ -74,13 +74,14 @@ def _decode_cursor(cursor: str) -> str:
     "/orgs",
     summary="List all organizations",
     description=(
-        "Return all organizations with cursor-based pagination and optional filters. Admin only."
+        "Return all organizations with cursor-based pagination and optional filters. "
+        "Superadmin only."
     ),
     response_model=APIResponse[CursorPage[OrgSummary]],
     responses={
         200: {"description": "Organization list returned."},
         401: {"description": "Not authenticated."},
-        403: {"description": "Admin required (FORBIDDEN)."},
+        403: {"description": "Superadmin required (FORBIDDEN)."},
         400: {"description": "Invalid cursor (INVALID_CURSOR)."},
     },
 )
@@ -90,22 +91,31 @@ async def list_orgs(
     name: str | None = None,
     status: str | None = None,
     plan: str | None = None,
-    current_user: TokenData = Depends(require_admin),
+    created_after: str | None = Query(
+        default=None,
+        description="ISO 8601 datetime filter (e.g. 2026-01-01T00:00:00). Return orgs created on or after this date.",
+    ),
+    current_user: TokenData = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ) -> APIResponse[CursorPage[OrgSummary]]:
-    """List all organizations (paginated, filterable). Admin only.
+    """List all organizations (paginated, filterable). Superadmin only.
 
     Query parameters:
-        cursor — opaque pagination cursor from the previous response.
-        limit  — page size (1–100, default 20).
-        name   — substring filter on organization name (case-insensitive).
-        status — exact filter on organization status (active/inactive/suspended).
-        plan   — exact filter on subscription plan.
+        cursor       — opaque pagination cursor from the previous response.
+        limit        — page size (1–100, default 20).
+        name         — substring filter on organization name (case-insensitive).
+        status       — exact filter on organization status (active/inactive/suspended).
+        plan         — exact filter on subscription plan.
+        created_after — ISO 8601 datetime; return orgs created on or after this date.
 
-    Auth: admin bearer token required.
+    Auth: superadmin bearer token required.
     Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, INVALID_CURSOR.
     """
     after_id = _decode_cursor(cursor) if cursor else None
+
+    created_after_dt: datetime | None = None
+    if created_after:
+        created_after_dt = datetime.fromisoformat(created_after)
 
     repo = OrganizationRepository(db)
     rows = await repo.list_orgs(
@@ -114,6 +124,7 @@ async def list_orgs(
         name_filter=name,
         status_filter=status,
         plan_filter=plan,
+        created_after=created_after_dt,
     )
 
     has_more = len(rows) > limit
@@ -145,6 +156,7 @@ async def list_orgs(
         name_filter=name,
         status_filter=status,
         plan_filter=plan,
+        created_after=created_after_dt,
     )
 
     page: CursorPage[OrgSummary] = CursorPage(

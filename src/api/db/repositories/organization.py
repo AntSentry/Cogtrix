@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,6 +70,7 @@ class OrganizationRepository:
         name_filter: str | None = None,
         status_filter: str | None = None,
         plan_filter: str | None = None,
+        created_after: datetime | None = None,
     ) -> list[Organization]:
         """Return organizations with optional filters and cursor pagination.
 
@@ -78,6 +80,7 @@ class OrganizationRepository:
             name_filter: Substring match on org name (case-insensitive).
             status_filter: Exact match on status.
             plan_filter: Exact match on plan.
+            created_after: Return orgs created on or after this datetime.
         """
         stmt = select(Organization).order_by(Organization.id)
 
@@ -89,6 +92,8 @@ class OrganizationRepository:
             stmt = stmt.where(Organization.status == status_filter)
         if plan_filter:
             stmt = stmt.where(Organization.plan == plan_filter)
+        if created_after:
+            stmt = stmt.where(Organization.created_at >= created_after)
 
         stmt = stmt.limit(limit + 1)
         result = await self._db.execute(stmt)
@@ -100,6 +105,7 @@ class OrganizationRepository:
         name_filter: str | None = None,
         status_filter: str | None = None,
         plan_filter: str | None = None,
+        created_after: datetime | None = None,
     ) -> int:
         """Return total count of organizations matching the filters."""
         stmt = select(func.count()).select_from(Organization)
@@ -109,6 +115,8 @@ class OrganizationRepository:
             stmt = stmt.where(Organization.status == status_filter)
         if plan_filter:
             stmt = stmt.where(Organization.plan == plan_filter)
+        if created_after:
+            stmt = stmt.where(Organization.created_at >= created_after)
         result = await self._db.execute(stmt)
         return result.scalar_one()
 
