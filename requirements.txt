@@ -204,7 +204,7 @@ slowapi==0.1.9
     # via cogtrix
 sniffio==1.3.1
     # via openai
-sqlalchemy==2.0.46
+sqlalchemy==2.0.49
     # via
     #   langchain-classic
     #   langchain-community
