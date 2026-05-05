@@ -1,9 +1,11 @@
-"""Concurrency and thread-safety tests for ConversationMemoryManager.
+"""Concurrency and thread-safety tests for memory managers.
 
 Issue #753 — Memory managers have zero concurrency/thread-safety tests.
+Issue #987 — CodeDevelopmentMemoryManager and ReasoningMemoryManager have
+zero concurrency test coverage.
+
 Verifies that concurrent ``update()``, ``save()``, and ``shutdown()`` calls
-do not corrupt state when ``ConversationMemoryManager`` is used across
-multiple async sessions.
+do not corrupt state across all memory modes.
 """
 
 from __future__ import annotations
@@ -18,7 +20,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from langchain_core.messages import AIMessage, HumanMessage  # type: ignore[import-untyped]
 
 from src.memory.json_store import JsonFileMemoryStore
+from src.memory.modes.code import CodeDevelopmentMemoryManager
 from src.memory.modes.conversation import ConversationMemoryManager
+from src.memory.modes.reasoning import ReasoningMemoryManager
 
 
 def _make_manager(tmpdir: str, session_id: str = "test-session") -> ConversationMemoryManager:
@@ -297,3 +301,367 @@ def test_shutdown_does_not_lose_inflight_messages() -> None:
         messages = reloaded.load_history("test-shutdown-msg-loss")
         # 5 pre-shutdown turns (10 msgs) + 1 final turn (2 msgs) = 12
         assert len(messages) == 12, f"Expected 12 messages after shutdown, got {len(messages)}"
+
+
+# ── CodeDevelopmentMemoryManager concurrency tests ───────────────────────────
+
+
+def _make_code_manager(
+    tmpdir: str, session_id: str = "test-code-session"
+) -> CodeDevelopmentMemoryManager:
+    """Create a CodeDevelopmentMemoryManager with summarization disabled."""
+    store = JsonFileMemoryStore(base_dir=tmpdir)
+    return CodeDevelopmentMemoryManager(
+        store=store,
+        session_id=session_id,
+        config={"summarization": False},
+    )
+
+
+def test_code_concurrent_update_calls_do_not_lose_messages() -> None:
+    """Multiple threads calling ``update()`` on CodeDevelopmentMemoryManager must not drop turns."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_code_manager(tmpdir)
+        num_workers = 10
+        calls_per_worker = 50
+
+        barrier = threading.Barrier(num_workers)
+
+        def _worker(worker_id: int) -> None:
+            barrier.wait()
+            for i in range(calls_per_worker):
+                manager.update(f"u-{worker_id}-{i}", f"ai-{worker_id}-{i}")
+
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            futures = [executor.submit(_worker, w) for w in range(num_workers)]
+            for f in as_completed(futures):
+                f.result()
+
+        expected = num_workers * calls_per_worker * 2
+        actual = manager.get_message_count()
+        assert (
+            actual == expected
+        ), f"Expected {expected} messages, got {actual} — messages were lost"
+
+        manager.save()
+        reloaded = manager.store.load_history(manager.session_id)
+        assert (
+            len(reloaded) == expected
+        ), f"Reloaded count mismatch: expected {expected}, got {len(reloaded)}"
+
+
+def test_code_concurrent_update_does_not_corrupt_file_tracking() -> None:
+    """Concurrent ``update()`` with file references must not corrupt the file map."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_code_manager(tmpdir)
+        num_workers = 10
+        files_per_worker = 20
+
+        barrier = threading.Barrier(num_workers)
+
+        def _worker(worker_id: int) -> None:
+            barrier.wait()
+            for i in range(files_per_worker):
+                manager.update(
+                    f"Look at `file_{worker_id}_{i}.py`",
+                    f"Fixed `file_{worker_id}_{i}.py`",
+                )
+
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            futures = [executor.submit(_worker, w) for w in range(num_workers)]
+            for f in as_completed(futures):
+                f.result()
+
+        # All files should be tracked (up to max_files limit)
+        tracked = manager.get_tracked_files()
+        max_files = manager._mode_config["max_files"]
+        assert len(tracked) <= max_files, f"Tracked files {len(tracked)} exceed limit {max_files}"
+        assert len(tracked) > 0, "Expected some files to be tracked"
+
+        # Verify no duplicate corruption — every tracked path should be a string
+        for path in tracked:
+            assert isinstance(path, str), f"Corrupted file path: {path!r}"
+            assert path.endswith(".py"), f"Unexpected file path: {path}"
+
+
+def test_code_concurrent_file_context_and_update() -> None:
+    """Concurrent ``set_file_context()`` and ``update()`` must not corrupt state."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_code_manager(tmpdir)
+        iterations = 100
+        errors: list[Exception] = []
+
+        def _file_setter() -> None:
+            for i in range(iterations):
+                try:
+                    manager.set_file_context(f"path_{i}.py", snippet=f"code {i}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+        def _updater() -> None:
+            for i in range(iterations):
+                try:
+                    manager.update(f"msg {i}", f"resp {i}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+        t1 = threading.Thread(target=_file_setter)
+        t2 = threading.Thread(target=_updater)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10.0)
+        t2.join(timeout=10.0)
+
+        assert not errors, f"Errors during concurrent file+update: {errors}"
+        assert manager.get_message_count() == iterations * 2
+        # File context should not be corrupted
+        for path, fc in manager._files.items():
+            assert isinstance(path, str)
+            assert fc.path == path
+
+
+def test_code_concurrent_save_and_update_loop_consistency() -> None:
+    """Rapid concurrent ``save()`` + ``update()`` for code mode must not corrupt state."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_code_manager(tmpdir, session_id="code-stress")
+        iterations = 100
+
+        manager.update("initial", "initial-ai")
+
+        for i in range(iterations):
+            start_barrier = threading.Barrier(2, timeout=5.0)
+            errors: list[Exception] = []
+
+            def _save(
+                _barrier: threading.Barrier = start_barrier,
+                _errs: list[Exception] = errors,
+            ) -> None:
+                try:
+                    _barrier.wait()
+                    manager.save()
+                except Exception as exc:  # noqa: BLE001
+                    _errs.append(exc)
+
+            def _upd(
+                _barrier: threading.Barrier = start_barrier,
+                _errs: list[Exception] = errors,
+                _i: int = i,
+            ) -> None:
+                try:
+                    _barrier.wait()
+                    manager.update(f"stress-{_i}", f"stress-ai-{_i}")
+                except Exception as exc:  # noqa: BLE001
+                    _errs.append(exc)
+
+            t1 = threading.Thread(target=_save)
+            t2 = threading.Thread(target=_upd)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+            assert not errors, f"Iteration {i}: {errors}"
+
+        expected = 202
+        actual = manager.get_message_count()
+        assert actual == expected, f"Expected {expected} messages after stress loop, got {actual}"
+
+
+# ── ReasoningMemoryManager concurrency tests ─────────────────────────────────
+
+
+def _make_reasoning_manager(
+    tmpdir: str, session_id: str = "test-reasoning-session"
+) -> ReasoningMemoryManager:
+    """Create a ReasoningMemoryManager with summarization disabled."""
+    store = JsonFileMemoryStore(base_dir=tmpdir)
+    return ReasoningMemoryManager(
+        store=store,
+        session_id=session_id,
+        config={"summarization": False},
+    )
+
+
+def test_reasoning_concurrent_update_calls_do_not_lose_messages() -> None:
+    """Multiple threads calling ``update()`` on ReasoningMemoryManager must not drop turns."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_reasoning_manager(tmpdir)
+        num_workers = 10
+        calls_per_worker = 50
+
+        barrier = threading.Barrier(num_workers)
+
+        def _worker(worker_id: int) -> None:
+            barrier.wait()
+            for i in range(calls_per_worker):
+                manager.update(f"u-{worker_id}-{i}", f"ai-{worker_id}-{i}")
+
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            futures = [executor.submit(_worker, w) for w in range(num_workers)]
+            for f in as_completed(futures):
+                f.result()
+
+        expected = num_workers * calls_per_worker * 2
+        actual = manager.get_message_count()
+        assert (
+            actual == expected
+        ), f"Expected {expected} messages, got {actual} — messages were lost"
+
+        manager.save()
+        reloaded = manager.store.load_history(manager.session_id)
+        assert (
+            len(reloaded) == expected
+        ), f"Reloaded count mismatch: expected {expected}, got {len(reloaded)}"
+
+
+def test_reasoning_concurrent_update_does_not_corrupt_goals() -> None:
+    """Concurrent ``update()`` with goal additions must not corrupt the goal list."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_reasoning_manager(tmpdir)
+        num_workers = 10
+        goals_per_worker = 20
+
+        barrier = threading.Barrier(num_workers)
+
+        def _worker(worker_id: int) -> None:
+            barrier.wait()
+            for i in range(goals_per_worker):
+                manager.update(
+                    f"Set goal g-{worker_id}-{i}",
+                    f"Acknowledged goal g-{worker_id}-{i}",
+                )
+                manager.add_goal(f"g-{worker_id}-{i}", f"Goal {worker_id}-{i}")
+
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            futures = [executor.submit(_worker, w) for w in range(num_workers)]
+            for f in as_completed(futures):
+                f.result()
+
+        goals = manager._goals
+        # Every goal should have valid fields
+        for goal in goals:
+            assert isinstance(goal.id, str)
+            assert isinstance(goal.description, str)
+            assert goal.status in ("pending", "in_progress", "completed", "blocked")
+
+        # Verify no None/duplicate corruption
+        ids = [g.id for g in goals]
+        assert None not in ids, "Corrupted goal with None id"
+
+
+def test_reasoning_concurrent_goal_update_and_reasoning_step() -> None:
+    """Concurrent ``add_goal()`` / ``update_goal_status()`` and ``update()`` must not corrupt state."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_reasoning_manager(tmpdir)
+        iterations = 100
+        errors: list[Exception] = []
+
+        def _goal_mutator() -> None:
+            for i in range(iterations):
+                try:
+                    manager.add_goal(f"goal_{i}", f"Description {i}")
+                    manager.update_goal_status(f"goal_{i}", "in_progress")
+                    manager.add_reasoning_step(f"Step {i}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+        def _updater() -> None:
+            for i in range(iterations):
+                try:
+                    manager.update(f"msg {i}", f"resp {i}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+        t1 = threading.Thread(target=_goal_mutator)
+        t2 = threading.Thread(target=_updater)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10.0)
+        t2.join(timeout=10.0)
+
+        assert not errors, f"Errors during concurrent goal+update: {errors}"
+        assert manager.get_message_count() == iterations * 2
+
+        # Goals should not be corrupted
+        for goal in manager._goals:
+            assert isinstance(goal.id, str)
+            assert goal.status in ("pending", "in_progress", "completed", "blocked")
+
+        # Reasoning chain should not be corrupted
+        for step in manager._reasoning_chain:
+            assert isinstance(step, str)
+
+
+def test_reasoning_concurrent_save_and_update_loop_consistency() -> None:
+    """Rapid concurrent ``save()`` + ``update()`` for reasoning mode must not corrupt state."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_reasoning_manager(tmpdir, session_id="reasoning-stress")
+        iterations = 100
+
+        manager.update("initial", "initial-ai")
+
+        for i in range(iterations):
+            start_barrier = threading.Barrier(2, timeout=5.0)
+            errors: list[Exception] = []
+
+            def _save(
+                _barrier: threading.Barrier = start_barrier,
+                _errs: list[Exception] = errors,
+            ) -> None:
+                try:
+                    _barrier.wait()
+                    manager.save()
+                except Exception as exc:  # noqa: BLE001
+                    _errs.append(exc)
+
+            def _upd(
+                _barrier: threading.Barrier = start_barrier,
+                _errs: list[Exception] = errors,
+                _i: int = i,
+            ) -> None:
+                try:
+                    _barrier.wait()
+                    manager.update(f"stress-{_i}", f"stress-ai-{_i}")
+                except Exception as exc:  # noqa: BLE001
+                    _errs.append(exc)
+
+            t1 = threading.Thread(target=_save)
+            t2 = threading.Thread(target=_upd)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+            assert not errors, f"Iteration {i}: {errors}"
+
+        expected = 202
+        actual = manager.get_message_count()
+        assert actual == expected, f"Expected {expected} messages after stress loop, got {actual}"
+
+
+# ── Cross-mode sanity check ──────────────────────────────────────────────────
+
+
+def test_all_modes_support_get_message_count() -> None:
+    """Every memory mode must implement ``get_message_count()`` consistently."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        conv = ConversationMemoryManager(
+            store=JsonFileMemoryStore(base_dir=tmpdir),
+            session_id="conv",
+            config={"summarization": False},
+        )
+        code = CodeDevelopmentMemoryManager(
+            store=JsonFileMemoryStore(base_dir=tmpdir),
+            session_id="code",
+            config={"summarization": False},
+        )
+        reasoning = ReasoningMemoryManager(
+            store=JsonFileMemoryStore(base_dir=tmpdir),
+            session_id="reasoning",
+            config={"summarization": False},
+        )
+
+        for mgr in (conv, code, reasoning):
+            assert mgr.get_message_count() == 0
+            mgr.update("hello", "world")
+            assert mgr.get_message_count() == 2
