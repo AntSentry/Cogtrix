@@ -152,10 +152,12 @@ def _cerebras_available_models() -> list[str]:
             data = r.json()
             ids = [m["id"] for m in data.get("data", []) if isinstance(m, dict)]
             if ids:
-                _log.info("Cerebras available models: %s", ids)
-                # Prefer CEREBRAS_MODEL if it's in the list, else use all
-                preferred = [m for m in ids if _CEREBRAS_MODEL in m or m in _CEREBRAS_MODEL]
-                return (preferred or ids)[:5]  # cap to avoid too many probe attempts
+                # Always use ALL discovered models — the configured model may
+                # not be accessible even if listed, so we need to probe all.
+                # Put _CEREBRAS_MODEL first if present, then try the rest.
+                ordered = sorted(ids, key=lambda m: (0 if m == _CEREBRAS_MODEL else 1))
+                _log.warning("Cerebras available models: %s (will probe each)", ordered[:5])
+                return ordered[:5]
         _log.warning("Cerebras /v1/models returned %d — using static list", r.status_code)
     except Exception as exc:
         _log.warning("Cerebras model discovery failed: %s — using static list", exc)
