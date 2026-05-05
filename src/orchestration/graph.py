@@ -2194,15 +2194,15 @@ def build_agent_graph(
                             except ValueError:
                                 pass  # already removed by a concurrent invocation
                     _tool_version[0] += 1  # force bind_tools refresh
-                return ToolMessage(
-                    content=(
-                        f"Tool '{tool_name}' has been disabled after {_TOOL_BUDGET_HARD} calls "
-                        f"and is no longer available. Please synthesize your findings into a "
-                        f"final response now using the data you already have."
-                    ),
-                    tool_call_id=call["id"],
-                    name=tool_name,
-                )
+                    return ToolMessage(
+                        content=(
+                            f"Tool '{tool_name}' has been disabled after {_TOOL_BUDGET_HARD} calls "
+                            f"and is no longer available. Please synthesize your findings into a "
+                            f"final response now using the data you already have."
+                        ),
+                        tool_call_id=call["id"],
+                        name=tool_name,
+                    )
 
         tool_input = {**call, "type": "tool_call"}
 

@@ -1,6 +1,10 @@
-# Default owner for everything in the repository.
-# Replace with your GitHub username or team once the repo is created.
-# Example: * @your-github-username
-# Example: * @northland-positronics/core
+# Software Developers team owns all source code.
+* @NorthlandPositronics/software-developers
 
-* @OWNER
+# DevOps team owns all CI/CD and GitHub configuration.
+# This overrides the * rule above for .github/.
+.github/ @NorthlandPositronics/devops
+
+# Release-please updates this file automatically — no approval required.
+# This overrides the .github/ rule above for this specific file.
+.github/release/.release-please-manifest.json

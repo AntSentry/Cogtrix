@@ -51,6 +51,8 @@ os.environ["COGTRIX_DB_URL"] = f"sqlite+aiosqlite:///{_db_path}"
 # ---------------------------------------------------------------------------
 
 from fastapi.testclient import TestClient  # noqa: E402
+from starlette.testclient import WebSocketDenialResponse  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 from src.api.auth import create_access_token  # noqa: E402
 
@@ -433,7 +435,7 @@ class TestWebSocketPingPong:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
-            except Exception:
+            except WebSocketDisconnect:
                 pytest.skip("WebSocket not fully connected in test environment")
 
             ws.send_text(json.dumps({"type": "ping", "payload": {}}))
@@ -449,7 +451,7 @@ class TestWebSocketPingPong:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
-            except Exception:
+            except WebSocketDisconnect:
                 pytest.skip("WebSocket not fully connected in test environment")
 
             # Send garbage — server should log and continue, not close.
@@ -475,28 +477,45 @@ class TestWebSocketReconnect:
         session_id, token = _create_session(ws_client)
 
         # First connection: consume the agent_state message (seq 0).
+        # pytest.skip() must be called OUTSIDE the with block: if Skipped propagates
+        # through websocket_connect().__exit__, the teardown send() raises
+        # ClosedResourceError which suppresses the skip and becomes a test failure.
+        first_seq = None
         with ws_client.websocket_connect(f"/ws/v1/sessions/{session_id}?token={token}") as ws:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
                 first_seq = first["seq"]
             except Exception:
-                pytest.skip("WebSocket not fully connected in test environment")
+                pass
+
+        if first_seq is None:
+            pytest.skip("WebSocket not fully connected in test environment")
 
         # Reconnect with last_seq = first_seq - 1 to request replay of the
         # agent_state message.  The server replays messages with seq > last_seq.
+        # Wrap the entire with block: ClosedResourceError can fire in __enter__
+        # (before the body runs) when the anyio portal is exhausted after the
+        # first connection, so the inner try/except alone is not sufficient.
         reconnect_last_seq = max(0, first_seq - 1)
-        with ws_client.websocket_connect(
-            f"/ws/v1/sessions/{session_id}?token={token}&last_seq={reconnect_last_seq}"
-        ) as ws2:
-            # The server replays buffered messages AND sends the current
-            # agent_state immediately after.  Accept any message — the point is
-            # the connection is accepted and at least one message arrives.
-            try:
-                msg = json.loads(ws2.receive_text())
-                assert "type" in msg
-            except Exception:
-                pytest.skip("Reconnect replay not available in test environment")
+        replay_msg = None
+        try:
+            with ws_client.websocket_connect(
+                f"/ws/v1/sessions/{session_id}?token={token}&last_seq={reconnect_last_seq}"
+            ) as ws2:
+                # The server replays buffered messages AND sends the current
+                # agent_state immediately after.  Accept any message — the point is
+                # the connection is accepted and at least one message arrives.
+                try:
+                    replay_msg = json.loads(ws2.receive_text())
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        if replay_msg is None:
+            pytest.skip("Reconnect replay not available in test environment")
+        assert "type" in replay_msg
 
 
 # ===========================================================================
@@ -517,7 +536,7 @@ class TestLogWebSocket:
                 ws.send_text("ping")
                 resp = json.loads(ws.receive_text())
                 assert resp["type"] == "pong"
-        except Exception:
+        except (WebSocketDisconnect, WebSocketDenialResponse):
             pytest.skip("Log WebSocket not available in test environment")
 
     def test_non_admin_closes_4003(self, client: TestClient) -> None:
@@ -557,7 +576,7 @@ class TestLogWebSocket:
                 ws.send_text("ping")
                 resp = json.loads(ws.receive_text())
                 assert resp["type"] == "pong"
-        except Exception:
+        except (WebSocketDisconnect, WebSocketDenialResponse):
             pytest.skip("Log WebSocket with header auth not available in test environment")
 
 

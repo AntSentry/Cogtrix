@@ -37,6 +37,7 @@ if [ "${1}" = "api" ] || [ "${1}" = "--api" ]; then
     # Mark API mode so the HEALTHCHECK can skip the HTTP probe in CLI mode
     # (BUG-236). The sentinel is created before exec so it persists across the
     # process replacement and is visible to subsequent `docker exec` probes.
+    mkdir -p /run/cogtrix
     touch /run/cogtrix/api-mode
 
     exec python -m src.api "$@"

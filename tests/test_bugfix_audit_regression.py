@@ -925,7 +925,7 @@ class TestWarmSessionPopulatesOriginals:
         async def _run() -> None:
             with (
                 patch.object(session_bridge, "_build_memory_manager", return_value=memory_manager),
-                patch.object(session_bridge, "_build_llm", return_value=None),
+                patch.object(session_bridge, "_build_llm", return_value=MagicMock()),
             ):
                 session = await session_bridge.warm_session(record, app_state)
 
