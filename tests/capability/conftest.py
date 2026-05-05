@@ -177,12 +177,28 @@ def openrouter_llm():
     Skipping is not used — a skip hides missing coverage.
     """
     # 1. Cerebras primary — fast, reliable, tool calling
+    # Probe all available models in PARALLEL to avoid burning the first-test
+    # 180s budget with sequential 30s timeouts per model.
     if _CEREBRAS_KEY:
+        import concurrent.futures as _cf
+
         cerebras_models = _cerebras_available_models()
-        for cm in cerebras_models:
+
+        def _probe_cerebras(cm: str) -> tuple[str, Any] | None:
             llm = _make_llm(cm, _CEREBRAS_BASE_URL, _CEREBRAS_KEY)
             if _probe(llm, f"Cerebras/{cm}"):
-                return llm
+                return (cm, llm)
+            return None
+
+        with _cf.ThreadPoolExecutor(max_workers=len(cerebras_models)) as pool:
+            futures = {pool.submit(_probe_cerebras, cm): cm for cm in cerebras_models}
+            for fut in _cf.as_completed(futures, timeout=35):
+                result = fut.result()
+                if result is not None:
+                    # Cancel remaining probes and return the first success
+                    for f in futures:
+                        f.cancel()
+                    return result[1]
 
     # 2. Local cluster override — use directly without probing
     if _MODEL and _BASE_URL != _OPENROUTER_BASE_URL:
