@@ -382,25 +382,28 @@ class TestDelegateParallelEdgeCases:
         def run_parallel_with_tools(tools: list, label: str) -> None:
             try:
                 set_delegate_tools(tools)
-                with patch.object(delegate_mod, "_execute_single_task", return_value=mock_result):
-                    result = delegate_parallel(
-                        tasks=[{"task": f"{label}-1"}, {"task": f"{label}-2"}],
-                        timeout=30,
-                    )
+                result = delegate_parallel(
+                    tasks=[{"task": f"{label}-1"}, {"task": f"{label}-2"}],
+                    timeout=30,
+                )
                 assert label in result
                 assert "Parallel Delegation:** 2 tasks" in result
             except Exception as exc:
                 errors.append(exc)
 
-        # Run two parallel sets with different tools concurrently
-        threads = [
-            threading.Thread(target=run_parallel_with_tools, args=([tool_a], "A")),
-            threading.Thread(target=run_parallel_with_tools, args=([tool_b], "B")),
-        ]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        # Apply the _execute_single_task patch in the MAIN thread before starting
+        # worker threads. Patching inside each thread concurrently causes a race:
+        # both threads save/restore the patched value, leaving a stale mock behind
+        # after they both exit (T1 restores original; T2 restores T1's mock).
+        with patch.object(delegate_mod, "_execute_single_task", return_value=mock_result):
+            threads = [
+                threading.Thread(target=run_parallel_with_tools, args=([tool_a], "A")),
+                threading.Thread(target=run_parallel_with_tools, args=([tool_b], "B")),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
 
         assert errors == [], f"Thread errors: {errors}"
         mock_emit_status.assert_called()

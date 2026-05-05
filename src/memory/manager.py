@@ -282,9 +282,12 @@ class BaseMemoryManager(ABC):
 
     def _save_hybrid_meta(self, *, block: bool = True, timeout: float = 0.0) -> None:
         """Persist summary state and vector store metadata to a file."""
-        summary, summary_idx, summary_updated_at = self._get_hybrid_snapshot(
-            block=block, timeout=timeout
-        )
+        snapshot = self._get_hybrid_snapshot(block=block, timeout=timeout)
+        if snapshot is None:
+            # Lock unavailable in non-blocking mode; skip to avoid persisting
+            # a torn (inconsistent) snapshot. Previous meta file remains valid.
+            return
+        summary, summary_idx, summary_updated_at = snapshot
 
         if summary is None and summary_idx == 0:
             meta_path = self._hybrid_meta_path()
@@ -398,12 +401,13 @@ class BaseMemoryManager(ABC):
 
     def _get_hybrid_snapshot(
         self, *, block: bool = True, timeout: float = 0.0
-    ) -> tuple[str | None, int, datetime | None]:
+    ) -> tuple[str | None, int, datetime | None] | None:
         """Return a snapshot of the summary state.
 
         ``block=False`` is used during shutdown to avoid deadlocking on the
-        background summarizer's lock while still persisting the most recent
-        state we can observe.
+        background summarizer's lock. When the lock cannot be acquired in
+        non-blocking mode, ``None`` is returned so callers can skip the
+        save rather than persist a torn (inconsistent) snapshot.
         """
         if block:
             with self._hybrid_lock:
@@ -415,7 +419,7 @@ class BaseMemoryManager(ABC):
             finally:
                 self._hybrid_lock.release()
 
-        return self._summary, self._summary_msg_idx, self._summary_last_updated_at
+        return None
 
     def _mode_meta_path(self) -> Path:
         """Return the path for mode-specific state."""

@@ -103,6 +103,24 @@ class TestComputeSessionMetrics:
         assert isinstance(result["composite_score"], float)
         assert 0 <= result["composite_score"] <= 100
 
+    def test_wshr_partial_hits(self):
+        """Regression for #1011: WSHR must evaluate each search_web call, not always the first."""
+        log = """\
+2026-05-01 10:00:00.000 [INFO] [a1b2c3d4] TOOL_START: search_web
+2026-05-01 10:00:01.000 [INFO] [a1b2c3d4] TOOL_START: read_text_file
+2026-05-01 10:00:02.000 [INFO] [a1b2c3d4] TOOL_START: list_directory
+2026-05-01 10:00:03.000 [INFO] [a1b2c3d4] TOOL_START: get_file_info
+2026-05-01 10:00:04.000 [INFO] [a1b2c3d4] TOOL_START: read_text_file
+2026-05-01 10:00:05.000 [INFO] [a1b2c3d4] TOOL_START: list_directory
+2026-05-01 10:00:06.000 [INFO] [a1b2c3d4] TOOL_START: search_web
+2026-05-01 10:00:07.000 [INFO] [a1b2c3d4] TOOL_START: write_file
+"""
+        log_path = _make_log_file(log)
+        result = compute_session_metrics(str(log_path))
+        # First search_web followed only by discovery tools → no hit
+        # Second search_web followed by write_file → hit
+        assert result["metrics"]["web_search_hit_rate"]["value"] == 50.0
+
     def test_multiple_sessions_picks_largest(self):
         log = SAMPLE_LOG + "2026-05-01 10:01:00.000 [INFO] [e5f6a7b8] TOOL_START: read_text_file\n"
         log_path = _make_log_file(log)

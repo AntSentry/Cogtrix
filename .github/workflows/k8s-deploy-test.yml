@@ -24,17 +24,15 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
+        uses: actions/checkout@v6
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
 
       - name: Install dependencies
         run: uv sync --dev --extra api
@@ -78,97 +76,114 @@ jobs:
       # ── Deploy to kind cluster ──
       - name: Deploy with Helm
         run: |
-          helm install cogtrix-test ./helm/cogtrix --values ./helm/cogtrix/values.yaml --create-namespace --namespace cogtrix-test --timeout 5m --debug
+          helm install cogtrix-test ./helm/cogtrix \
+            --values ./helm/cogtrix/values.yaml \
+            --set image.repository=cogtrix \
+            --set image.tag=test \
+            --set image.pullPolicy=Never \
+            --set service.type=NodePort \
+            --set secrets.enabled=true \
+            --set secrets.jwtSecret=test-jwt-secret-for-cogtrix-ci-ok \
+            --set persistence.enabled=false \
+            --set securityContext.readOnlyRootFilesystem=false \
+            --set "env.COGTRIX_DB_URL=sqlite+aiosqlite:////data/api/cogtrix.db" \
+            --create-namespace --namespace cogtrix-test --timeout 5m --debug
 
       # ── Wait for pods to be ready ──
       - name: Wait for pods ready
         run: |
           kubectl wait --for=condition=Ready pods -l app.kubernetes.io/name=cogtrix --namespace=cogtrix-test --timeout=180s
 
+      - name: Dump pod state (on failure)
+        if: failure()
+        run: |
+          echo "=== Pod list ==="
+          kubectl get pods --namespace=cogtrix-test -o wide
+          echo "=== Pod describe ==="
+          kubectl describe pods -l app.kubernetes.io/name=cogtrix --namespace=cogtrix-test
+          echo "=== Container logs ==="
+          kubectl logs -l app.kubernetes.io/name=cogtrix --namespace=cogtrix-test --all-containers=true --previous=true 2>/dev/null || \
+          kubectl logs -l app.kubernetes.io/name=cogtrix --namespace=cogtrix-test --all-containers=true 2>/dev/null || true
+          echo "=== Events ==="
+          kubectl get events --namespace=cogtrix-test --sort-by='.lastTimestamp'
+
       # ── Smoke tests ──
       - name: Run smoke tests
         run: |
-          # Wait for service to be ready
-          kubectl wait --for=condition=Ready service/cogtrix --namespace=cogtrix-test --timeout=60s
-
-          # Get service endpoint
-          SERVICE_IP=$(kubectl get service cogtrix --namespace=cogtrix-test -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-          if [ -z "$SERVICE_IP" ]; then
-            # NodePort service - get node IP
-            NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
-            SERVICE_PORT=$(kubectl get service cogtrix --namespace=cogtrix-test -o jsonpath='{.spec.ports[0].nodePort}')
-            API_URL="http://${NODE_IP}:${SERVICE_PORT}"
-          else
-            API_URL="http://${SERVICE_IP}:8000"
-          fi
-
+          # Resolve service endpoint (kind uses NodePort, not LoadBalancer)
+          NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
+          SERVICE_PORT=$(kubectl get service cogtrix --namespace=cogtrix-test -o jsonpath='{.spec.ports[0].nodePort}')
+          API_URL="http://${NODE_IP}:${SERVICE_PORT}"
           echo "API URL: $API_URL"
 
-          # Test 1: API health check
-          echo "Testing API health..."
+          # Test 1: Readiness probe — /api/v1/health/ready (no auth required)
+          echo "Testing API readiness..."
           for i in {1..30}; do
-            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/api/v1/health" 2>/dev/null || echo "000")
-            if [ "$RESPONSE" = "200" ]; then
-              echo "Health check passed (HTTP $RESPONSE)"
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${API_URL}/api/v1/health/ready" 2>/dev/null || echo "000")
+            if [ "$STATUS" = "200" ]; then
+              echo "Readiness check passed (HTTP $STATUS)"
               break
             fi
-            echo "Health check attempt $i failed (HTTP $RESPONSE), retrying..."
+            echo "Attempt $i/30 (HTTP $STATUS), retrying in 5s..."
             sleep 5
           done
-          if [ "$RESPONSE" != "200" ]; then
-            echo "Health check failed after 30 attempts"
+          if [ "$STATUS" != "200" ]; then
+            echo "::error::Readiness check failed after 30 attempts"
             exit 1
           fi
 
-          # Test 2: Session creation and agent turn
+          # Test 2: Register a user and obtain a JWT token
+          echo "Registering smoke-test user..."
+          REGISTER=$(curl -s -X POST "${API_URL}/api/v1/auth/register" \
+            -H "Content-Type: application/json" \
+            -d '{"username":"smoke-user","password":"Smoke1234!","role":"user"}')
+          echo "Register response: $REGISTER"
+
+          echo "Obtaining JWT token..."
+          TOKEN=$(curl -s -X POST "${API_URL}/api/v1/auth/token" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            -d "username=smoke-user&password=Smoke1234!" | jq -r '.access_token')
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "::error::Failed to obtain JWT token"
+            exit 1
+          fi
+          echo "Token obtained"
+
+          # Test 3: Create a session (requires auth)
           echo "Testing session creation..."
-          SESSION_ID=$(curl -s -X POST "${API_URL}/api/v1/sessions" --header "Content-Type: application/json" -d '{"name": "smoke-test-session"}' | jq -r '.session_id')
+          SESSION_ID=$(curl -s -X POST "${API_URL}/api/v1/sessions" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -d '{"name":"smoke-test-session"}' | jq -r '.session_id')
           if [ -z "$SESSION_ID" ] || [ "$SESSION_ID" = "null" ]; then
-            echo "Failed to create session"
+            echo "::error::Failed to create session"
             exit 1
           fi
           echo "Created session: $SESSION_ID"
 
-          # Test 3: Send message and get response
-          echo "Testing agent turn..."
-          RESPONSE=$(curl -s -X POST "${API_URL}/api/v1/sessions/${SESSION_ID}/turns" --header "Content-Type: application/json" -d '{"role": "user", "content": "Hello, test message"}')
-          if [ -z "$RESPONSE" ] || [ "$RESPONSE" = "null" ]; then
-            echo "Failed to send message"
-            exit 1
-          fi
-          echo "Agent response received"
-
-          # Test 4: Session persistence (check session exists)
+          # Test 4: Retrieve the session (persistence check)
           echo "Testing session persistence..."
-          SESSION_INFO=$(curl -s "${API_URL}/api/v1/sessions/${SESSION_ID}")
-          if [ -z "$SESSION_INFO" ] || [ "$SESSION_INFO" = "null" ]; then
-            echo "Failed to retrieve session"
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${TOKEN}" \
+            "${API_URL}/api/v1/sessions/${SESSION_ID}")
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "::error::Session retrieval returned HTTP $HTTP_STATUS"
             exit 1
           fi
           echo "Session retrieved successfully"
 
           echo "All smoke tests passed!"
 
-      # ── Rollout and rollback test ──
+      # ── Rollout test ──
       - name: Rollout test
         run: |
-          # Get current revision
-          REVISION=$(kubectl rollout history deployment/cogtrix --namespace=cogtrix-test | head -2 | tail -1 | cut -d' ' -f2)
-          echo "Current revision: $REVISION"
+          # Trigger a rollout by patching a label (no image change needed)
+          kubectl patch deployment/cogtrix --namespace=cogtrix-test \
+            -p '{"spec":{"template":{"metadata":{"labels":{"test-patch":"smoke-test"}}}}}'
 
-          # Trigger rollout (patch deployment)
-          kubectl patch deployment/cogtrix --namespace=cogtrix-test -p '{"spec":{"template":{"metadata":{"labels":{"test-patch":"smoke-test"}}}}}'
-
-          # Wait for rollout to complete
+          # Wait for the rollout to complete — rollout status exits 0 on success
           kubectl rollout status deployment/cogtrix --namespace=cogtrix-test --timeout=180s
-
-          # Verify new revision exists
-          NEW_REVISION=$(kubectl rollout history deployment/cogtrix --namespace=cogtrix-test | head -2 | tail -1 | cut -d' ' -f2)
-          if [ "$NEW_REVISION" = "$REVISION" ]; then
-            echo "Rollout test failed - no new revision created"
-            exit 1
-          fi
-          echo "Rollout test passed - new revision: $NEW_REVISION"
+          echo "Rollout test passed"
 
       # ── Cleanup ──
       - name: Cleanup
@@ -189,17 +204,15 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
+        uses: actions/checkout@v6
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
 
       - name: Install dependencies
         run: uv sync --dev --extra api

@@ -81,6 +81,9 @@ MagicMock/
 mypy_report/
 settings/
 
+# ── Docker build artifacts ───────────────────────────────────────
+docker-buildx-bake.hcl
+
 # ── AI coding agents ──────────────────────────────────────────────
 # Anthropic Claude Code
 CLAUDE.md
