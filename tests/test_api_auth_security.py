@@ -273,6 +273,40 @@ class TestAuthRateLimits:
         resp = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
         assert resp.status_code == 429, resp.text
 
+    def test_concurrent_refresh_tokens_only_one_succeeds(self, test_app) -> None:
+        """TOCTOU regression test: two concurrent refresh requests should only one succeed."""
+        import asyncio
+
+        factory = test_app.state.test_session_factory
+        _, refresh = _register(TestClient(test_app), "concurrent_refresh", "conr@test.com")
+
+        async def _run():
+            async with factory() as session:
+                # Helper to perform a refresh and return success status
+                async def _refresh_one() -> bool:
+                    from src.api.db.repositories.tokens import RefreshTokenRepository
+
+                    token_repo = RefreshTokenRepository(session)
+                    from hashlib import sha256
+
+                    token_hash = sha256(refresh.encode()).hexdigest()
+                    token = await token_repo.get_by_hash(token_hash)
+                    if token is None or token.revoked:
+                        return False
+                    if not await token_repo.revoke_if_not_revoked(token.id):
+                        return False
+                    # Simulate getting user and creating new token
+                    return True
+
+                # Run two refresh operations concurrently
+                results = await asyncio.gather(_refresh_one(), _refresh_one())
+
+            # Only one should succeed (True), the other should fail (False)
+            assert results.count(True) == 1, f"Expected exactly one success, got {results}"
+            assert results.count(False) == 1, f"Expected exactly one failure, got {results}"
+
+        asyncio.run(_run())
+
 
 # ---------------------------------------------------------------------------
 # 3. TestApiKeyAuth

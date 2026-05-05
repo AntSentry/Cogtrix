@@ -49,6 +49,19 @@ class RefreshTokenRepository:
             update(RefreshToken).where(RefreshToken.id == token_id).values(revoked=True)
         )
 
+    async def revoke_if_not_revoked(self, token_id: str) -> bool:
+        """Atomically revoke a token if it's not already revoked.
+
+        Returns True if the token was revoked, False if it was already revoked.
+        Uses a conditional UPDATE to prevent TOCTOU races in concurrent requests.
+        """
+        result = await self._db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.id == token_id, RefreshToken.revoked.is_(False))
+            .values(revoked=True)
+        )
+        return result.rowcount > 0
+
     async def revoke_all_for_user(self, user_id: str) -> None:
         """Revoke all active refresh tokens belonging to a user."""
         await self._db.execute(

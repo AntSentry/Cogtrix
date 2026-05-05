@@ -194,8 +194,12 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
                                         pass
                         if not in_allowed:
                             return False, "Symlink target escapes allowed directories", None
+            except FileNotFoundError:
+                # Dangling symlink detected - the symlink target doesn't exist
+                return False, "Path contains a broken symlink", None
             except (OSError, PermissionError):
-                # Can't stat the symlink - could be a dangling symlink or permission issue
+                # Can't stat the symlink - could be a permission issue
+                # Continue to allow the check to proceed (symlink can't escape if target doesn't exist)
                 pass
             current = current.parent
 
@@ -483,8 +487,11 @@ def list_directory(
 
     try:
         entries = []
-        for item in sorted(resolved.glob(pattern)):
-            if not item.resolve().is_relative_to(resolved):
+        # recurse_symlinks=False (Python 3.13+) prevents glob from descending into symlinked directories
+        for item in sorted(resolved.glob(pattern, recurse_symlinks=False)):
+            # Check path relative to resolved parent WITHOUT following symlinks
+            # This ensures symlinks pointing within the root don't leak their targets
+            if not item.is_relative_to(resolved):
                 continue
             name = item.name
 

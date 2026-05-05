@@ -110,6 +110,7 @@ async def _create_token_pair(
 async def register(
     body: RegisterRequest,
     db: AsyncSession = Depends(get_db),
+    _rl: None = Depends(per_route_rate_limit(3, 3600)),
 ) -> APIResponse[TokenPair]:
     """Create a new user account and return an access + refresh token pair.
 
@@ -250,7 +251,6 @@ async def refresh(
     now = datetime.now(UTC)
     expires = token_record.expires_at
     if expires.tzinfo is None:
-
         expires = expires.replace(tzinfo=UTC)
     if now > expires:
         raise HTTPException(
@@ -261,8 +261,12 @@ async def refresh(
             },
         )
 
-    # Revoke old token
-    await token_repo.revoke(token_record.id)
+    # Atomically revoke old token to prevent TOCTOU races with concurrent refresh requests
+    if not await token_repo.revoke_if_not_revoked(token_record.id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "UNAUTHORIZED", "message": "Missing or invalid bearer token."},
+        )
 
     # Get user for role
     user_repo = UserRepository(db)
