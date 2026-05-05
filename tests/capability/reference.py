@@ -54,8 +54,24 @@ def eurusd_rate() -> float | None:
 
 
 def natural_gas_usd_per_mmbtu() -> float | None:
-    """Current Henry Hub natural gas price in USD per MMBtu."""
-    return _fetch("NG=F")
+    """Henry Hub natural gas price (USD/MMBtu) — last official daily close.
+
+    Uses history() instead of fast_info to avoid after-hours NYMEX pricing,
+    which can diverge 10-20% from the regular-session close that financial
+    news sites and the agent's web searches will report.
+    """
+    try:
+        import yfinance as yf
+
+        hist = yf.Ticker("NG=F").history(period="5d")
+        if not hist.empty:
+            price = float(hist["Close"].iloc[-1])
+            if 0.5 < price < 30.0:  # sanity: Henry Hub is historically $1-$15
+                return price
+        return None
+    except Exception as exc:
+        log.warning("yfinance NG=F history fetch failed: %s", exc)
+        return None
 
 
 def within_tolerance(agent_value: float, reference: float, tolerance: float = 0.05) -> bool:
