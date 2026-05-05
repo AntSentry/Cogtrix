@@ -32,7 +32,10 @@ import pytest
 _TODAY = datetime.now().strftime("%B %-d, %Y")
 
 _CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
+# Try gpt-oss-120b first (OpenAI open-source program on Cerebras), then
+# llama-3.3-70b as fallback if the primary model is unavailable.
 _CEREBRAS_DEFAULT_MODEL = "gpt-oss-120b"
+_CEREBRAS_FALLBACK_MODELS = ["llama-3.3-70b", "llama3.1-70b"]
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 # OpenRouter fallback chain — three different upstream providers.
@@ -98,8 +101,11 @@ def _probe(llm: Any, label: str) -> bool:
     block the session setup for the full pytest test timeout (180s).
     """
     import concurrent.futures
+    import logging as _logging
 
     from langchain_core.messages import HumanMessage
+
+    _log = _logging.getLogger("cogtrix.capability.probe")
 
     def _call() -> None:
         llm.invoke([HumanMessage(content="hi")])
@@ -108,14 +114,17 @@ def _probe(llm: Any, label: str) -> bool:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(_call)
             future.result(timeout=30)
+        _log.info("Probe succeeded: %s", label)
         return True
     except concurrent.futures.TimeoutError:
+        _log.warning("Probe timed out (30s): %s", label)
         return False
     except Exception as exc:
         exc_str = str(exc)
         if "401" in exc_str or "403" in exc_str or "unauthorized" in exc_str.lower():
             raise RuntimeError(f"Auth failed for {label}: {exc}") from exc
-        # 429, 404, network errors — try next provider
+        _log.warning("Probe failed for %s: %s", label, exc_str[:120])
+        # 429, 404, per-day limit, network errors — try next provider
         return False
 
 
@@ -133,9 +142,13 @@ def openrouter_llm():
     """
     # 1. Cerebras primary — fast, reliable, tool calling
     if _CEREBRAS_KEY:
-        llm = _make_llm(_CEREBRAS_MODEL, _CEREBRAS_BASE_URL, _CEREBRAS_KEY)
-        if _probe(llm, f"Cerebras/{_CEREBRAS_MODEL}"):
-            return llm
+        cerebras_models = [_CEREBRAS_MODEL] + [
+            m for m in _CEREBRAS_FALLBACK_MODELS if m != _CEREBRAS_MODEL
+        ]
+        for cm in cerebras_models:
+            llm = _make_llm(cm, _CEREBRAS_BASE_URL, _CEREBRAS_KEY)
+            if _probe(llm, f"Cerebras/{cm}"):
+                return llm
 
     # 2. Local cluster override — use directly without probing
     if _MODEL and _BASE_URL != _OPENROUTER_BASE_URL:
