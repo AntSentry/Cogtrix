@@ -42,6 +42,36 @@ class TestScrubSecrets:
         raw = "hello world"
         assert _scrub_secrets(raw) == raw
 
+    def test_passthrough_token_in_prose(self) -> None:
+        raw = "Generating auth token for user"
+        assert _scrub_secrets(raw) == raw
+
+    def test_passthrough_password_in_prose(self) -> None:
+        raw = "Password reset email sent"
+        assert _scrub_secrets(raw) == raw
+
+    def test_passthrough_secret_in_prose(self) -> None:
+        raw = "Checking secret store availability"
+        assert _scrub_secrets(raw) == raw
+
+    def test_redacts_key_name_before_equals(self) -> None:
+        raw = "token="
+        result = _scrub_secrets(raw)
+        assert "token=" not in result
+        assert "***REDACTED***=" in result
+
+    def test_redacts_key_name_before_colon(self) -> None:
+        raw = 'Authorization: "abc123"'
+        result = _scrub_secrets(raw)
+        assert "Authorization:" not in result
+        assert "***REDACTED***:" in result
+
+    def test_redacts_key_name_with_space_before_equals(self) -> None:
+        raw = "api_key = value"
+        result = _scrub_secrets(raw)
+        assert "api_key =" not in result
+        assert "***REDACTED*** =" in result
+
 
 @pytest.mark.skipif(
     LLMObservabilityHandler is None,

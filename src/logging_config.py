@@ -68,8 +68,11 @@ _SENSITIVE_RE = _re.compile(
     """,
     _re.IGNORECASE | _re.VERBOSE,
 )
-# Match key names like api_key, secret, password that appear standalone
-_KEY_NAME_RE = _re.compile(r"\b(api[_-]?key|secret|token|password|authorization)\b", _re.IGNORECASE)
+# Match key names like api_key, secret, password only in key-value contexts
+_KEY_NAME_RE = _re.compile(
+    r"\b(api[_-]?key|secret|token|password|authorization)\b(?=\s*[:=])",
+    _re.IGNORECASE,
+)
 _BEARER_RE = _re.compile(r"Bearer\s+[A-Za-z0-9_\-/.]{8,}", _re.IGNORECASE)
 # Match sk-xxx patterns including those with hyphens
 _SK_RE = _re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
