@@ -423,9 +423,10 @@ class TestDeferralManager:
         callback_called = threading.Event()
         received: list[Any] = []
 
-        def _callback(messages, channel, depth):
+        def _callback(messages, channel, depth, session_key):
             received.extend(messages)
             callback_called.set()
+            return True
 
         ch = _make_channel()
         mgr = _make_deferral_mgr(tmp_path, callback=_callback, channels={"telegram": ch})
@@ -440,8 +441,8 @@ class TestDeferralManager:
         assert len(received) == 1
 
     def test_dispatch_removes_record_after_callback(self, tmp_path):
-        def _callback(messages, channel, depth):
-            pass
+        def _callback(messages, channel, depth, session_key):
+            return True
 
         ch = _make_channel()
         mgr = _make_deferral_mgr(tmp_path, callback=_callback, channels={"telegram": ch})
@@ -490,8 +491,9 @@ class TestDeferralManager:
         """The first message should have a [Re-processing ...] prefix prepended."""
         received_text: list[str] = []
 
-        def _callback(messages, channel, depth):
+        def _callback(messages, channel, depth, session_key):
             received_text.append(messages[0].text)
+            return True
 
         ch = _make_channel()
         mgr = _make_deferral_mgr(tmp_path, callback=_callback, channels={"telegram": ch})
@@ -511,8 +513,9 @@ class TestDeferralManager:
         """DeferralManager dispatches regardless of depth; tool omission is the handler's job."""
         callback_called = threading.Event()
 
-        def _callback(messages, channel, depth):
+        def _callback(messages, channel, depth, session_key):
             callback_called.set()
+            return True
 
         ch = _make_channel()
         mgr = _make_deferral_mgr(
@@ -1095,8 +1098,9 @@ class TestBug091DepthPropagation:
         """_fire_record must pass record.deferral_depth to the callback."""
         depths_received: list[int] = []
 
-        def _callback(messages, channel, depth):
+        def _callback(messages, channel, depth, session_key):
             depths_received.append(depth)
+            return True
 
         ch = _make_channel()
         mgr = _make_deferral_mgr(tmp_path, callback=_callback, channels={"telegram": ch})
@@ -1122,8 +1126,9 @@ class TestBug092StaleRecordCancellation:
         """A future-dated record older than stale_threshold must be cancelled without firing."""
         callback_called = threading.Event()
 
-        def _callback(messages, channel, depth):
+        def _callback(messages, channel, depth, session_key):
             callback_called.set()
+            return True
 
         ch = _make_channel()
         mgr = _make_deferral_mgr(
@@ -1852,8 +1857,9 @@ class TestFireRecordAssertGuard:
         channel.send.return_value = SendResult(ok=True, message_id="sent-1")
         channel.is_ready.return_value = True
 
-        def callback(messages: list, ch: object, depth: int) -> None:
-            called_with.append((messages, ch, depth))
+        def callback(messages: list, ch: object, depth: int, session_key: str) -> bool:
+            called_with.append((messages, ch, depth, session_key))
+            return True
 
         mgr = DeferralManager(
             persist_path=tmp_path / "deferrals.json",
@@ -1891,9 +1897,10 @@ class TestFireRecordAssertGuard:
         mgr._fire_record("telegram::42", rec, time.monotonic())
 
         assert len(called_with) == 1, f"Callback was not called exactly once: {called_with}"
-        _messages_arg, channel_arg, depth_arg = called_with[0]
+        _messages_arg, channel_arg, depth_arg, session_key_arg = called_with[0]
         assert channel_arg is channel
         assert depth_arg == 1
+        assert session_key_arg == "telegram::42"
 
     def test_start_raises_when_callback_not_set(self, tmp_path: Path) -> None:
         """start() must raise RuntimeError if set_reprocess_callback was never called."""
