@@ -40,17 +40,15 @@ _STARTUP_DT = datetime.now(UTC)
 
 def _make_system_info(request: Request) -> SystemInfoOut:
     cfg = getattr(request.app.state, "config", None)
-    version = "unknown"
-    try:
-        from src._version import __version__
+    from src._version import get_commit_hash, get_version_string
 
-        version = __version__
-    except Exception:
-        pass
+    version = get_version_string()
+    commit = get_commit_hash()
 
     uptime = time.monotonic() - _STARTUP_TIME
     return SystemInfoOut(
         version=version,
+        commit=commit,
         api_version="v1",
         platform=platform.platform(),
         python_version=sys.version.split()[0],
