@@ -256,7 +256,11 @@ async def get_current_user(
         if validator is None:
             raise
         try:
-            oidc_claims = validator.validate(raw_token)
+            # validator.validate() uses urllib (blocking I/O) — run in a
+            # thread pool to avoid blocking the async event loop.
+            import asyncio as _asyncio
+
+            oidc_claims = await _asyncio.to_thread(validator.validate, raw_token)
         except Exception:
             raise local_exc from None
         oidc_role = validator.map_role(oidc_claims)
