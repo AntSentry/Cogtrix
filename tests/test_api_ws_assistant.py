@@ -51,6 +51,8 @@ os.environ["COGTRIX_DB_URL"] = f"sqlite+aiosqlite:///{_db_path}"
 # ---------------------------------------------------------------------------
 
 from fastapi.testclient import TestClient  # noqa: E402
+from starlette.testclient import WebSocketDenialResponse  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 from src.api.auth import create_access_token  # noqa: E402
 
@@ -433,7 +435,7 @@ class TestWebSocketPingPong:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
-            except Exception:
+            except WebSocketDisconnect:
                 pytest.skip("WebSocket not fully connected in test environment")
 
             ws.send_text(json.dumps({"type": "ping", "payload": {}}))
@@ -449,7 +451,7 @@ class TestWebSocketPingPong:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
-            except Exception:
+            except WebSocketDisconnect:
                 pytest.skip("WebSocket not fully connected in test environment")
 
             # Send garbage — server should log and continue, not close.
@@ -534,7 +536,7 @@ class TestLogWebSocket:
                 ws.send_text("ping")
                 resp = json.loads(ws.receive_text())
                 assert resp["type"] == "pong"
-        except Exception:
+        except (WebSocketDisconnect, WebSocketDenialResponse):
             pytest.skip("Log WebSocket not available in test environment")
 
     def test_non_admin_closes_4003(self, client: TestClient) -> None:
@@ -574,7 +576,7 @@ class TestLogWebSocket:
                 ws.send_text("ping")
                 resp = json.loads(ws.receive_text())
                 assert resp["type"] == "pong"
-        except Exception:
+        except (WebSocketDisconnect, WebSocketDenialResponse):
             pytest.skip("Log WebSocket with header auth not available in test environment")
 
 
