@@ -94,11 +94,13 @@ def _make_llm(model: str, base_url: str, api_key: str | None) -> Any:
     return create_llm_from_provider_config(pc, mc)
 
 
-def _probe(llm: Any, label: str) -> bool:
-    """Return True if the LLM responds within 30 seconds without a rate-limit error.
+def _probe(llm: Any, label: str, timeout: int = 30) -> bool:
+    """Return True if the LLM responds within *timeout* seconds.
 
-    Uses a hard 30-second timeout so a queued/rate-limited request doesn't
-    block the session setup for the full pytest test timeout (180s).
+    Uses a hard timeout so a queued/rate-limited request doesn't block
+    the session setup for the full pytest test timeout (180s).
+    Cerebras probes use 15s (4 models × 15s = 60s budget, leaving 120s
+    for T2_1). OpenRouter probes use the default 30s.
     """
     import concurrent.futures
     import logging as _logging
@@ -113,11 +115,11 @@ def _probe(llm: Any, label: str) -> bool:
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(_call)
-            future.result(timeout=30)
+            future.result(timeout=timeout)
         _log.info("Probe succeeded: %s", label)
         return True
     except concurrent.futures.TimeoutError:
-        _log.warning("Probe timed out (30s): %s", label)
+        _log.warning("Probe timed out (%ds): %s", timeout, label)
         return False
     except Exception as exc:
         exc_str = str(exc)
@@ -177,28 +179,12 @@ def openrouter_llm():
     Skipping is not used — a skip hides missing coverage.
     """
     # 1. Cerebras primary — fast, reliable, tool calling
-    # Probe all available models in PARALLEL to avoid burning the first-test
-    # 180s budget with sequential 30s timeouts per model.
     if _CEREBRAS_KEY:
-        import concurrent.futures as _cf
-
         cerebras_models = _cerebras_available_models()
-
-        def _probe_cerebras(cm: str) -> tuple[str, Any] | None:
+        for cm in cerebras_models:
             llm = _make_llm(cm, _CEREBRAS_BASE_URL, _CEREBRAS_KEY)
-            if _probe(llm, f"Cerebras/{cm}"):
-                return (cm, llm)
-            return None
-
-        with _cf.ThreadPoolExecutor(max_workers=len(cerebras_models)) as pool:
-            futures = {pool.submit(_probe_cerebras, cm): cm for cm in cerebras_models}
-            for fut in _cf.as_completed(futures, timeout=35):
-                result = fut.result()
-                if result is not None:
-                    # Cancel remaining probes and return the first success
-                    for f in futures:
-                        f.cancel()
-                    return result[1]
+            if _probe(llm, f"Cerebras/{cm}", timeout=15):
+                return llm
 
     # 2. Local cluster override — use directly without probing
     if _MODEL and _BASE_URL != _OPENROUTER_BASE_URL:
