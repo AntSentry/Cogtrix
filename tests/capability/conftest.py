@@ -128,6 +128,40 @@ def _probe(llm: Any, label: str) -> bool:
         return False
 
 
+def _cerebras_available_models() -> list[str]:
+    """Return Cerebras model IDs available for the configured API key.
+
+    Queries GET /v1/models to discover what models are actually available
+    rather than guessing names. Falls back to a static list on any error.
+    """
+    import logging as _logging
+
+    _log = _logging.getLogger("cogtrix.capability.probe")
+    static_fallback = [_CEREBRAS_MODEL] + [
+        m for m in _CEREBRAS_FALLBACK_MODELS if m != _CEREBRAS_MODEL
+    ]
+    try:
+        import httpx
+
+        r = httpx.get(
+            f"{_CEREBRAS_BASE_URL}/models",
+            headers={"Authorization": f"Bearer {_CEREBRAS_KEY}"},
+            timeout=10.0,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            ids = [m["id"] for m in data.get("data", []) if isinstance(m, dict)]
+            if ids:
+                _log.info("Cerebras available models: %s", ids)
+                # Prefer CEREBRAS_MODEL if it's in the list, else use all
+                preferred = [m for m in ids if _CEREBRAS_MODEL in m or m in _CEREBRAS_MODEL]
+                return (preferred or ids)[:5]  # cap to avoid too many probe attempts
+        _log.warning("Cerebras /v1/models returned %d — using static list", r.status_code)
+    except Exception as exc:
+        _log.warning("Cerebras model discovery failed: %s — using static list", exc)
+    return static_fallback
+
+
 @pytest.fixture(scope="session")
 def openrouter_llm():
     """Return the first available LLM using probe-based provider selection.
@@ -142,9 +176,7 @@ def openrouter_llm():
     """
     # 1. Cerebras primary — fast, reliable, tool calling
     if _CEREBRAS_KEY:
-        cerebras_models = [_CEREBRAS_MODEL] + [
-            m for m in _CEREBRAS_FALLBACK_MODELS if m != _CEREBRAS_MODEL
-        ]
+        cerebras_models = _cerebras_available_models()
         for cm in cerebras_models:
             llm = _make_llm(cm, _CEREBRAS_BASE_URL, _CEREBRAS_KEY)
             if _probe(llm, f"Cerebras/{cm}"):
