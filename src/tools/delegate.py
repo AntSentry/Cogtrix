@@ -81,6 +81,11 @@ _DELEGATE_EXCLUDED_TOOLS = frozenset(
         "telegram_send_photo",
         # Self-modification
         "self_improve",
+        # Git mutation (confirmation bypass risk)
+        "git_add",
+        "git_commit",
+        "git_create_branch",
+        "git_checkout",
     }
 )
 

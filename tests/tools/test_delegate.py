@@ -1028,6 +1028,49 @@ class TestSetDelegateTools:
             "get_current_datetime",
         }
 
+    def test_git_mutation_tools_excluded_from_delegate(self):
+        """Git mutation tools are excluded to prevent confirmation bypass."""
+        tools = []
+        for name in (
+            "git_add",
+            "git_commit",
+            "git_create_branch",
+            "git_checkout",
+        ):
+            tool = MagicMock()
+            tool.name = name
+            tools.append(tool)
+
+        set_delegate_tools(tools)
+
+        import src.tools.delegate as mod
+
+        names = {t.name for t in mod._delegate_tools}
+        # All git mutation tools should be excluded
+        assert "git_add" not in names
+        assert "git_commit" not in names
+        assert "git_create_branch" not in names
+        assert "git_checkout" not in names
+
+    def test_git_read_tools_remain_available_to_delegates(self):
+        """Git read tools (status, diff) remain available to delegates."""
+        safe_tools = []
+        for name in (
+            "git_status",
+            "git_diff",
+        ):
+            tool = MagicMock()
+            tool.name = name
+            safe_tools.append(tool)
+
+        set_delegate_tools(safe_tools)
+
+        import src.tools.delegate as mod
+
+        names = {t.name for t in mod._delegate_tools}
+        assert "git_status" in names
+        assert "git_diff" in names
+
 
 class TestExtractContent:
     """Tests for _extract_content — text extraction from LLM responses."""
