@@ -19,6 +19,7 @@ import importlib
 import threading
 import time
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qsl, urlparse
 
 from src.providers.defaults import (
     BASE_URLS,
@@ -29,6 +30,60 @@ from src.providers.defaults import (
 
 if TYPE_CHECKING:
     from src.config import ModelConfig, ProviderConfig
+
+
+def _redact_url(url: str | None) -> str:
+    """Strip sensitive information from a URL for safe logging.
+
+    Removes userinfo (username:password) and strips common sensitive query
+    parameters like api_key, password, and token. Returns the original URL
+    if parsing fails, but logs a warning.
+
+    Args:
+        url: The URL to redact (``None`` → returns a placeholder).
+
+    Returns:
+        A safe string for logging, with credentials and sensitive query
+        params replaced by ``[redacted]``.
+    """
+    if not url:
+        return "<unparseable URL>"
+
+    try:
+        parsed = urlparse(url)
+    except Exception as exc:
+        return f"<unparseable URL> ({exc})"
+
+    # Rebuild netloc without userinfo
+    hostname = parsed.hostname
+    if hostname is None:
+        return "<unparseable URL>"
+
+    netloc = hostname
+    if parsed.port:
+        netloc = f"{netloc}:{parsed.port}"
+
+    # Rebuild path
+    path = parsed.path or "/"
+
+    # Strip sensitive query params
+    sensitive_keys = {"api_key", "apikey", "password", "token", "auth_token"}
+    if parsed.query:
+        try:
+            params = parse_qsl(parsed.query, keep_blank_values=True)
+            safe_params = [
+                (k, "[redacted]" if k.lower() in sensitive_keys else v) for k, v in params
+            ]
+            query = "&".join(f"{k}={v}" for k, v in safe_params)
+        except (ValueError, TypeError):
+            query = parsed.query
+    else:
+        query = ""
+
+    # Rebuild URL
+    scheme = parsed.scheme or "http"
+    return f"{scheme}://{netloc}{path}?{query}" if query else f"{scheme}://{netloc}{path}"
+
 
 # ── Exception types for provider errors ──────────────────────────────
 

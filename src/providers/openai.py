@@ -6,6 +6,7 @@ import logging
 from typing import Any
 from urllib.parse import urlparse
 
+from src.providers import _redact_url
 from src.providers.defaults import CHAT_MODELS, EMBEDDING_MODELS
 
 _log = logging.getLogger("cogtrix.providers.openai")
@@ -258,6 +259,7 @@ def create_chat_model(
     }
     if base_url:
         llm_kwargs["base_url"] = base_url
+        _log.info("OpenAI-compatible endpoint configured: %s", _redact_url(base_url))
         # OpenAI-compatible endpoints (vLLM, LM Studio, etc.) often require no
         # authentication, but the SDK unconditionally rejects a missing api_key.
         # Use the caller-supplied key when present; fall back to a placeholder so
