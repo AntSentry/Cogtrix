@@ -115,10 +115,7 @@ class TestWebSocketCallbackHandler:
 
         handler.on_llm_new_token("hello")
 
-        # Give run_coroutine_threadsafe a moment to complete.
-        await asyncio.sleep(0.05)
-        assert not queue.empty()
-        item = await queue.get()
+        item = await asyncio.wait_for(queue.get(), timeout=2.0)
         assert item["type"] == "token"
         assert item["payload"]["text"] == "hello"
 
@@ -132,8 +129,7 @@ class TestWebSocketCallbackHandler:
         run_id = uuid.uuid4()
         handler.on_tool_start({"name": "web_search"}, {"query": "test"}, run_id=run_id)
 
-        await asyncio.sleep(0.05)
-        item = await queue.get()
+        item = await asyncio.wait_for(queue.get(), timeout=2.0)
         assert item["type"] == "tool_start"
         assert item["payload"]["tool_name"] == "web_search"
         assert item["payload"]["tool_call_id"] == str(run_id)
@@ -147,13 +143,10 @@ class TestWebSocketCallbackHandler:
 
         run_id = uuid.uuid4()
         handler.on_tool_start({"name": "web_search"}, {}, run_id=run_id)
-        await asyncio.sleep(0.01)
-        await queue.get()  # consume tool_start
+        await asyncio.wait_for(queue.get(), timeout=2.0)  # consume tool_start
 
         handler.on_tool_end("result", run_id=run_id, name="web_search")
-        await asyncio.sleep(0.05)
-
-        item = await queue.get()
+        item = await asyncio.wait_for(queue.get(), timeout=2.0)
         assert item["type"] == "tool_end"
         assert item["payload"]["error"] is None
         assert item["payload"]["tool_name"] == "web_search"
@@ -167,9 +160,7 @@ class TestWebSocketCallbackHandler:
 
         run_id = uuid.uuid4()
         handler.on_tool_error(Exception("boom"), run_id=run_id, name="bad_tool")
-        await asyncio.sleep(0.05)
-
-        item = await queue.get()
+        item = await asyncio.wait_for(queue.get(), timeout=2.0)
         assert item["type"] == "tool_end"
         assert "boom" in item["payload"]["error"]
 
@@ -181,9 +172,7 @@ class TestWebSocketCallbackHandler:
         handler = WebSocketCallbackHandler(ws_queue=queue, loop=loop)
 
         handler.on_llm_error("LLM failed")
-        await asyncio.sleep(0.05)
-
-        item = await queue.get()
+        item = await asyncio.wait_for(queue.get(), timeout=2.0)
         assert item["type"] == "error"
         assert item["payload"]["code"] == "AGENT_ERROR"
 
@@ -204,10 +193,9 @@ class TestApiConfirmationUI:
         ui = ApiConfirmationUI(ws_queue=queue, loop=loop)
 
         ui.render_prompt("write_file", {"path": "/tmp/x"}, frozenset(), 300)
-        await asyncio.sleep(0.05)  # let enqueue complete
 
         # Grab the enqueued confirmation_id.
-        item = await queue.get()
+        item = await asyncio.wait_for(queue.get(), timeout=2.0)
         assert item["type"] == "tool_confirm_request"
         conf_id = item["payload"]["confirmation_id"]
 
@@ -220,8 +208,6 @@ class TestApiConfirmationUI:
 
         t = threading.Thread(target=_resolve, daemon=True)
         t.start()
-
-        await asyncio.sleep(0.01)
         proceed.set()
 
         choice = await asyncio.to_thread(ui.read_choice)
@@ -236,8 +222,7 @@ class TestApiConfirmationUI:
         ui = ApiConfirmationUI(ws_queue=queue, loop=loop)
 
         ui.render_prompt("shell", {}, frozenset(), 300)
-        await asyncio.sleep(0.05)
-        item = await queue.get()
+        item = await asyncio.wait_for(queue.get(), timeout=2.0)
         conf_id = item["payload"]["confirmation_id"]
 
         proceed = threading.Event()
@@ -248,8 +233,6 @@ class TestApiConfirmationUI:
 
         t = threading.Thread(target=_resolve, daemon=True)
         t.start()
-
-        await asyncio.sleep(0.01)
         proceed.set()
 
         choice = await asyncio.to_thread(ui.read_choice)
@@ -264,8 +247,7 @@ class TestApiConfirmationUI:
         ui = ApiConfirmationUI(ws_queue=queue, loop=loop)
 
         ui.render_prompt("shell", {}, frozenset(), 300)
-        await asyncio.sleep(0.05)
-        await queue.get()  # consume the enqueued request
+        await asyncio.wait_for(queue.get(), timeout=2.0)  # consume the enqueued request
 
         result = ui.resolve("wrong-id", "allow")
         assert result is False
@@ -287,8 +269,7 @@ class TestApiConfirmationUI:
         for ws_action, expected_cli in mappings:
             _ui = ApiConfirmationUI(ws_queue=queue, loop=loop)
             _ui.render_prompt("tool", {}, frozenset(), 300)
-            await asyncio.sleep(0.05)
-            item = await queue.get()
+            item = await asyncio.wait_for(queue.get(), timeout=2.0)
             conf_id = item["payload"]["confirmation_id"]
 
             started = threading.Event()
