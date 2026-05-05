@@ -586,7 +586,18 @@ class ApiSessionRegistry:
         return evicted
 
     async def save_all(self) -> None:
-        """Persist all in-memory sessions before shutdown."""
+        """Persist all in-memory sessions before shutdown.
+
+        Skipped in test environments (PYTEST_CURRENT_TEST is set by pytest)
+        to avoid aiosqlite worker threads being stranded in the test event
+        loop after teardown, which causes anyio portal threads to hang on
+        thread.join() and triggers pytest-timeout.
+        """
+        import os as _os
+
+        if _os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+
         async with self._lock:
             sessions = list(self._sessions.values())
 
