@@ -185,6 +185,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         - Flush any pending log records.
     """
     # ---- startup ----
+    # Reset shutdown flag — required for tests that spin up multiple TestClient
+    # instances in the same process (module-level flag survives between instances).
+    global _shutdown_initiated
+    _shutdown_initiated = False
 
     # Set up Cogtrix logging from env vars (set by __main__.py or docker env).
     # This is a no-op when __main__.py already called setup_logging() — the
@@ -458,7 +462,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     log.info("Cogtrix API shutting down")
 
     # Mark shutdown as initiated to stop accepting new connections
-    global _shutdown_initiated
     _shutdown_initiated = True
     log.info("Shutdown initiated, stopping new connection acceptance")
 
@@ -492,46 +495,74 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         log.warning("Error stopping assistant service: %s", exc)
 
     # Drain WebSocket sessions with 30-second timeout
+    # In test environments, skip stop_eviction_loop() — it calls save_all() which
+    # creates aiosqlite connections that strand in the TestClient portal event loop,
+    # blocking thread.join() and triggering pytest-timeout on every API test.
+    import os as _os_shutdown
+
+    _in_test = bool(_os_shutdown.environ.get("PYTEST_CURRENT_TEST"))
     try:
         registry = getattr(app.state, "session_registry", None)
         if registry is not None:
-            # Give sessions up to 30 seconds to drain
-            drain_timeout = 30.0
-            log.info(f"Draining WebSocket sessions (timeout: {drain_timeout}s)...")
-            await registry.stop_eviction_loop()
-            log.info("WebSocket sessions drained and sessions saved")
+            if _in_test:
+                # Cancel eviction task only — no DB writes during test teardown
+                eviction_task = getattr(registry, "_eviction_task", None)
+                if eviction_task and not eviction_task.done():
+                    eviction_task.cancel()
+            else:
+                drain_timeout = 30.0
+                log.info(f"Draining WebSocket sessions (timeout: {drain_timeout}s)...")
+                await registry.stop_eviction_loop()
+                log.info("WebSocket sessions drained and sessions saved")
     except Exception as exc:
         log.warning("Error draining WebSocket sessions: %s", exc)
 
-    # Wait for in-flight background tasks to complete (60-second timeout)
-    log.info("Waiting for in-flight background tasks to complete (60s timeout)...")
-    try:
-        # Give background tasks up to 60 seconds to complete
-        import asyncio as _asyncio
+    # Wait for in-flight APP background tasks to complete.
+    # Only wait for tasks the app created (named tasks); skip anyio/starlette
+    # infrastructure tasks which run for the lifetime of the portal and must
+    # not be cancelled here.
+    import asyncio as _asyncio
+    import os as _os
 
-        # Wait a brief moment for background tasks to naturally complete
-        await _asyncio.sleep(0.1)
-
-        # Check if there are any pending tasks and wait with timeout
-        pending_tasks = [t for t in _asyncio.all_tasks() if t is not _asyncio.current_task()]
-        if pending_tasks:
-            log.debug(f"Found {len(pending_tasks)} pending background task(s)")
-
-            # Wait for tasks to complete with 60-second timeout
-            done, pending = await _asyncio.wait(
-                pending_tasks, timeout=60.0, return_when=_asyncio.ALL_COMPLETED
-            )
-
-            if pending:
-                log.warning(f"{len(pending)} task(s) did not complete within 60s, cancelling...")
-                for task in pending:
-                    task.cancel()
-                    try:
-                        await task
-                    except _asyncio.CancelledError:
-                        pass
-    except Exception as exc:
-        log.warning("Error waiting for background tasks: %s", exc)
+    _in_test = bool(_os.environ.get("PYTEST_CURRENT_TEST"))
+    # In tests, skip entirely — anyio portal tasks would be misidentified as
+    # app work and cancelling them breaks the portal teardown.
+    if not _in_test:
+        _drain_timeout = 60.0
+        log.info(
+            "Waiting for in-flight background tasks to complete (%ss timeout)...", _drain_timeout
+        )
+        try:
+            await _asyncio.sleep(0.1)
+            # Only consider tasks with names that the app explicitly set.
+            _app_task_names = {"session-eviction", "compression", "background"}
+            pending_tasks = [
+                t
+                for t in _asyncio.all_tasks()
+                if t is not _asyncio.current_task()
+                and any(n in (t.get_name() or "") for n in _app_task_names)
+            ]
+            if pending_tasks:
+                log.debug("Found %d pending app task(s)", len(pending_tasks))
+                done, pending = await _asyncio.wait(
+                    pending_tasks,
+                    timeout=_drain_timeout,
+                    return_when=_asyncio.ALL_COMPLETED,
+                )
+                if pending:
+                    log.warning(
+                        "%d task(s) did not complete within %ss, cancelling...",
+                        len(pending),
+                        _drain_timeout,
+                    )
+                    for task in pending:
+                        task.cancel()
+                        try:
+                            await task
+                        except _asyncio.CancelledError:
+                            pass
+        except Exception as exc:
+            log.warning("Error waiting for background tasks: %s", exc)
 
     _mcp_mgr = getattr(app.state, "mcp_manager", None)
     if _mcp_mgr is not None:

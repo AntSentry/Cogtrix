@@ -160,17 +160,22 @@ def seeded_client(engine):
 
     app.dependency_overrides[get_db] = _override_get_db
     try:
-        with TestClient(app, raise_server_exceptions=False) as client:
-            yield (
-                client,
-                org_a_id,
-                org_b_id,
-                user_a_id,
-                user_b_id,
-                session_a_id,
-                session_b_id,
-                admin_a_id,
-            )
+        # Patch _build_llm so session warm succeeds in CI (no LLM configured)
+        from unittest.mock import MagicMock
+        from unittest.mock import patch as _patch
+
+        with _patch("src.api.session_bridge._build_llm", return_value=MagicMock()):
+            with TestClient(app, raise_server_exceptions=False) as client:
+                yield (
+                    client,
+                    org_a_id,
+                    org_b_id,
+                    user_a_id,
+                    user_b_id,
+                    session_a_id,
+                    session_b_id,
+                    admin_a_id,
+                )
     finally:
         app.dependency_overrides.clear()
 

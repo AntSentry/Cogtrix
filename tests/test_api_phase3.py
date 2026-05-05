@@ -540,10 +540,6 @@ class TestWebSocketLifecycle:
         except Exception:
             pass  # Connection closure is expected.
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="teardown aiosqlite collision when run alongside test_api_ws_assistant",
-    )
     @pytest.mark.timeout(10)
     def test_ws_ping_pong(self, client: TestClient) -> None:
         """A connected client that sends ping should receive pong."""

@@ -1152,9 +1152,9 @@ class TestHealth:
             assert tools_components[0]["ok"] is True
 
     def test_readiness_503_when_tool_registry_absent(self) -> None:
-        """When tool_registry is None, the tools component is not ok."""
+        """When tool_registry is None, the full readiness check reports not-ok."""
         with _api_client(extra_state={"tool_registry": None}) as (client, _, __):
-            resp = client.get("/api/v1/health/ready")
+            resp = client.get("/api/v1/health/ready-full")
         assert resp.status_code == 503, resp.text
         data = resp.json()["data"]
         assert data["ready"] is False
