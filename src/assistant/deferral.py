@@ -295,9 +295,37 @@ class DeferralManager:
     # Public API
     # ------------------------------------------------------------------
 
-    def set_reprocess_callback(self, callback: Callable[..., None]) -> None:
-        """Set (or replace) the reprocess callback after construction."""
+    def set_reprocess_callback(self, callback: Callable[..., bool]) -> None:
+        """Set (or replace) the reprocess callback after construction.
+
+        The callback must return True to indicate the work was submitted.
+        The deferral record is only removed when the future completes successfully.
+        """
         self._reprocess_callback = callback
+
+    def _on_reprocess_success(self, session_key: str) -> None:
+        """Called by the done callback when reprocessing completes successfully."""
+        with self._lock:
+            current = self._records.get(session_key)
+            if current is not None and current.status == "firing":
+                current.status = "completed"
+                self._records.pop(session_key, None)
+        self.save()
+        log.info("DeferralManager: reprocessing completed for %s", session_key)
+
+    def _on_reprocess_failure(self, session_key: str) -> None:
+        """Called by the done callback when reprocessing fails."""
+        with self._lock:
+            current = self._records.get(session_key)
+            if current is not None and current.status == "firing":
+                current.status = "pending"
+                current.fire_at = time.time() + _BACKOFF_SECONDS
+        self.save()
+        log.warning(
+            "DeferralManager: reprocessing failed for %s, retrying in %.0fs",
+            session_key,
+            _BACKOFF_SECONDS,
+        )
 
     def defer(
         self,
@@ -629,13 +657,13 @@ class DeferralManager:
                     "DeferralManager._fire_record called with no reprocess callback set; "
                     "ensure set_reprocess_callback() is called before start()."
                 )
-            self._reprocess_callback(messages, channel, depth)
-            # Success: remove the record.
-            with self._lock:
-                self._records.pop(session_key, None)
-            self.save()
+            # Callback now returns True if submission succeeded, but the record is only
+            # removed when the future completes successfully (handled by done callback).
+            self._reprocess_callback(messages, channel, depth, session_key)
+            # Don't remove the record here - it will be removed by the done callback
+            # when the future completes successfully, or we'll retry on failure.
             log.info(
-                "DeferralManager: fired reprocess callback for %s (%d message(s))",
+                "DeferralManager: submitted reprocess for %s (%d message(s))",
                 session_key,
                 n,
             )
