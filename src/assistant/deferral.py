@@ -310,7 +310,8 @@ class DeferralManager:
             if current is not None and current.status == "firing":
                 current.status = "completed"
                 self._records.pop(session_key, None)
-        self.save()
+            # Call save inside the lock to avoid TOCTOU between status change and persistence
+            self._save_locked()
         log.info("DeferralManager: reprocessing completed for %s", session_key)
 
     def _on_reprocess_failure(self, session_key: str) -> None:
@@ -320,7 +321,8 @@ class DeferralManager:
             if current is not None and current.status == "firing":
                 current.status = "pending"
                 current.fire_at = time.time() + _BACKOFF_SECONDS
-        self.save()
+            # Call save inside the lock to avoid TOCTOU between status change and persistence
+            self._save_locked()
         log.warning(
             "DeferralManager: reprocessing failed for %s, retrying in %.0fs",
             session_key,
@@ -461,6 +463,18 @@ class DeferralManager:
             return
         with self._lock:
             snapshot = {key: rec.to_dict() for key, rec in self._records.items()}
+        self._atomic_write(snapshot)
+
+    def _save_locked(self) -> None:
+        """Persist all records to disk while already holding the lock.
+
+        This avoids a TOCTOU window where status changes are made outside the lock
+        and then save() is called, which would acquire the lock again and potentially
+        overwrite those changes made by another thread in between.
+        """
+        if self._persist_path is None:
+            return
+        snapshot = {key: rec.to_dict() for key, rec in self._records.items()}
         self._atomic_write(snapshot)
 
     # ------------------------------------------------------------------
