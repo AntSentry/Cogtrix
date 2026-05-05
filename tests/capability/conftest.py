@@ -110,7 +110,18 @@ def _probe(llm: Any, label: str, timeout: int = 30) -> bool:
     _log = _logging.getLogger("cogtrix.capability.probe")
 
     def _call() -> None:
-        llm.invoke([HumanMessage(content="hi")])
+        # Use a realistic message size (~100 tokens) to detect queue overload
+        # on providers where a tiny "hi" passes but full test context is queued.
+        llm.invoke(
+            [
+                HumanMessage(
+                    content=(
+                        "What is the current price of crude oil per barrel? "
+                        "Reply with a single number only."
+                    )
+                )
+            ]
+        )
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
