@@ -5,6 +5,17 @@ on:
     branches: [main, release/*]
   pull_request:
     types: [opened, synchronize, reopened]
+    paths-ignore:
+      - '.github/**'
+      - 'docs/**'
+      - 'man/**'
+      - 'deploy/**'
+      - 'helm/**'
+      - '*.md'
+      - '*.ini'
+      - '*.hcl'
+      - '.gitignore'
+      - '.dockerignore'
   workflow_dispatch:
 
 permissions:
@@ -34,50 +45,22 @@ jobs:
         run: uv python install 3.13
 
       - name: Install dependencies
-        id: install
         run: uv sync --dev --extra api
 
       - name: Syntax check
-        id: syntax
-        if: always() && steps.install.outcome == 'success'
         run: uv run python -m compileall -q src/ tests/ cogtrix.py
 
       - name: Black (formatting)
-        id: black
-        if: always() && steps.install.outcome == 'success'
         run: uv run black --check src/ cogtrix.py tests/
 
       - name: Ruff lint
-        id: ruff
-        if: always() && steps.install.outcome == 'success'
         run: uv run ruff check src/ cogtrix.py tests/
 
       - name: Pyright (type check)
-        id: pyright
-        if: always() && steps.install.outcome == 'success'
         run: uv run pyright src/
 
       - name: Bandit (security)
-        id: bandit
-        if: always() && steps.install.outcome == 'success'
         run: uv run bandit -r src/ cogtrix.py -c pyproject.toml -ll
-
-      - name: Gate
-        if: always()
-        run: |
-          results=(
-            "${{ steps.syntax.outcome }}"
-            "${{ steps.black.outcome }}"
-            "${{ steps.ruff.outcome }}"
-            "${{ steps.pyright.outcome }}"
-            "${{ steps.bandit.outcome }}"
-          )
-          for r in "${results[@]}"; do
-            if [ "$r" = "failure" ]; then
-              echo "::error::One or more quality checks failed"
-              exit 1
-            fi
-          done
 
   # ─────────────────────────────────────────────────────────────
   # 2. Tests — plain pytest, no coverage instrumentation overhead.
@@ -85,6 +68,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   test:
     name: Test (Python 3.13)
+    needs: [quality, security, gate1]
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60

@@ -2,7 +2,7 @@ name: API Breaking Change Check
 
 on:
   pull_request:
-    branches: [main, master, next]
+    branches: [main, next]
 
 jobs:
   check-breaking-changes:
@@ -15,16 +15,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
       - name: Install uv
-        run: pip install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.13
 
       - name: Install dependencies
-        run: uv sync --extra api --extra dev
+        run: uv sync --dev --extra api
 
       - name: Generate current OpenAPI spec
         run: |
@@ -65,14 +65,18 @@ jobs:
           if git show "${LAST_TAG}:openapi.json" > /tmp/openapi-baseline.json 2>/dev/null; then
             echo "Loaded baseline from committed openapi.json at ${LAST_TAG}"
           else
-            # Attempt 2: check out the tag and generate the spec.
-            # Old tags may not have fastapi in core deps — use --extra api.
-            # uv.lock conflicts are expected across versions — reset it.
+            # Attempt 2: check out the tag in a separate directory and generate
+            # the spec from there. Avoids fragile git stash/checkout - on a CI
+            # runner the working tree is always clean after a fresh checkout.
             echo "No committed spec at ${LAST_TAG} — generating from source"
-            git stash --include-untracked || true
-            git checkout "${LAST_TAG}" -- . 2>/dev/null || git checkout "${LAST_TAG}"
-            git checkout HEAD -- uv.lock 2>/dev/null || true
-            uv sync --extra api --quiet 2>/dev/null || uv sync --quiet 2>/dev/null || true
+            git worktree add /tmp/baseline-wt "${LAST_TAG}" 2>/dev/null || {
+              echo "::warning::Could not check out tag ${LAST_TAG} — skipping baseline"
+              echo '{}' > /tmp/openapi-baseline.json
+              exit 0
+            }
+            cd /tmp/baseline-wt
+            # uv.lock may differ across versions — regenerate from pyproject.toml
+            uv sync --dev --extra api --quiet 2>/dev/null || uv sync --extra api --quiet 2>/dev/null || true
             uv run python -c "
           import json, os
           os.environ.setdefault('COGTRIX_JWT_SECRET', 'ci-placeholder-secret-32-characters-x')
@@ -84,10 +88,8 @@ jobs:
               json.dump(spec, f, indent=2)
           print(f'Baseline spec: {len(spec.get(\"paths\", {}))} paths')
             " || echo '{}' > /tmp/openapi-baseline.json
-            # Restore PR branch
-            git checkout - 2>/dev/null || true
-            git stash pop 2>/dev/null || git checkout -- . 2>/dev/null || true
-            uv sync --extra api --extra dev --quiet
+            cd -
+            git worktree remove /tmp/baseline-wt --force
           fi
 
       - name: Diff OpenAPI specs
