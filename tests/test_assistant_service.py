@@ -327,84 +327,68 @@ class TestShutdownResilience:
             yield svc
             svc._executor.shutdown(wait=False)
 
-    def test_poler_stop_failure_prevents_shutdown_completion(self, service: AssistantService):
-        """BUG #904: poller.stop() failure aborts shutdown and leaves stop_event unset."""
+    def test_poller_stop_failure_still_sets_stop_event(self, service: AssistantService):
+        """FIX #904: poller.stop() failure propagates but finally ensures stop_event is set."""
         service._poller.stop.side_effect = RuntimeError("poller boom")  # type: ignore[attr-defined]
         with pytest.raises(RuntimeError, match="poller boom"):
             service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        assert service._stop_event.is_set()  # finally clause always fires
 
-    def test_scheduler_stop_failure_prevents_shutdown_completion(self, service: AssistantService):
-        """BUG #904: scheduler.stop() failure aborts shutdown and leaves stop_event unset."""
+    def test_scheduler_stop_failure_does_not_block_shutdown(self, service: AssistantService):
+        """FIX #904: scheduler.stop() failure is caught; shutdown completes."""
         service._scheduler.stop.side_effect = RuntimeError("scheduler boom")  # type: ignore[attr-defined]
-        with pytest.raises(RuntimeError, match="scheduler boom"):
-            service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        service._handle_shutdown(signal.SIGINT, None)
+        assert service._stop_event.is_set()
 
-    def test_scheduler_save_failure_prevents_shutdown_completion(self, service: AssistantService):
-        """BUG #904: scheduler.save() failure aborts shutdown and leaves stop_event unset."""
+    def test_scheduler_save_failure_does_not_block_shutdown(self, service: AssistantService):
+        """FIX #904: scheduler.save() failure is caught; shutdown completes."""
         service._scheduler.save.side_effect = RuntimeError("save boom")  # type: ignore[attr-defined]
-        with pytest.raises(RuntimeError, match="save boom"):
-            service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        service._handle_shutdown(signal.SIGINT, None)
+        assert service._stop_event.is_set()
 
-    def test_session_mgr_save_all_failure_prevents_shutdown_completion(
-        self, service: AssistantService
-    ):
-        """BUG #904: session_mgr.save_all() failure aborts shutdown and leaves stop_event unset."""
+    def test_session_mgr_save_all_failure_does_not_block_shutdown(self, service: AssistantService):
+        """FIX #904: session_mgr.save_all() failure is caught; shutdown completes."""
         service._session_mgr.save_all.side_effect = RuntimeError("session boom")  # type: ignore[attr-defined]
-        with pytest.raises(RuntimeError, match="session boom"):
-            service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        service._handle_shutdown(signal.SIGINT, None)
+        assert service._stop_event.is_set()
 
-    def test_deferral_mgr_stop_failure_prevents_shutdown_completion(
-        self, service: AssistantService
-    ):
-        """BUG #904: deferral_mgr.stop() failure aborts shutdown and leaves stop_event unset."""
+    def test_deferral_mgr_stop_failure_does_not_block_shutdown(self, service: AssistantService):
+        """FIX #904: deferral_mgr.stop() failure is caught; shutdown completes."""
         service._deferral_mgr = MagicMock()
         service._deferral_mgr.stop.side_effect = RuntimeError("deferral stop boom")
-        with pytest.raises(RuntimeError, match="deferral stop boom"):
-            service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        service._handle_shutdown(signal.SIGINT, None)
+        assert service._stop_event.is_set()
 
-    def test_campaign_mgr_stop_failure_prevents_shutdown_completion(
-        self, service: AssistantService
-    ):
-        """BUG #904: campaign_mgr.stop() failure aborts shutdown and leaves stop_event unset."""
+    def test_campaign_mgr_stop_failure_does_not_block_shutdown(self, service: AssistantService):
+        """FIX #904: campaign_mgr.stop() failure is caught; shutdown completes."""
         service._campaign_mgr = MagicMock()
         service._campaign_mgr.stop.side_effect = RuntimeError("campaign stop boom")
-        with pytest.raises(RuntimeError, match="campaign stop boom"):
-            service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        service._handle_shutdown(signal.SIGINT, None)
+        assert service._stop_event.is_set()
 
-    def test_knowledge_store_save_failure_prevents_shutdown_completion(
-        self, service: AssistantService
-    ):
-        """BUG #904: knowledge_store.save() failure aborts shutdown and leaves stop_event unset."""
+    def test_knowledge_store_save_failure_does_not_block_shutdown(self, service: AssistantService):
+        """FIX #904: knowledge_store.save() failure is caught; shutdown completes."""
         service._knowledge_store = MagicMock()
         service._knowledge_store.save.side_effect = RuntimeError("ks save boom")
-        with pytest.raises(RuntimeError, match="ks save boom"):
-            service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        service._handle_shutdown(signal.SIGINT, None)
+        assert service._stop_event.is_set()
 
-    def test_knowledge_store_flush_failure_prevents_shutdown_completion(
-        self, service: AssistantService
-    ):
-        """BUG #904: knowledge_store.flush() failure aborts shutdown and leaves stop_event unset."""
+    def test_knowledge_store_flush_failure_does_not_block_shutdown(self, service: AssistantService):
+        """FIX #904: knowledge_store.flush() failure is caught; shutdown completes."""
         service._knowledge_store = MagicMock()
         service._knowledge_store.flush.side_effect = RuntimeError("ks flush boom")
-        with pytest.raises(RuntimeError, match="ks flush boom"):
-            service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        service._handle_shutdown(signal.SIGINT, None)
+        assert service._stop_event.is_set()
 
-    def test_multiple_subsystem_failures_abort_shutdown(self, service: AssistantService):
-        """BUG #904: first subsystem failure aborts shutdown."""
+    def test_multiple_subsystem_failures_still_complete_shutdown(self, service: AssistantService):
+        """FIX #904: multiple subsystem failures are caught; stop_event is always set."""
         service._poller.stop.side_effect = RuntimeError("poller")  # type: ignore[attr-defined]
         service._scheduler.stop.side_effect = RuntimeError("scheduler")  # type: ignore[attr-defined]
         service._session_mgr.save_all.side_effect = RuntimeError("session")  # type: ignore[attr-defined]
+        # Poller error still propagates; others are caught. stop_event always set via finally.
         with pytest.raises(RuntimeError, match="poller"):
             service._handle_shutdown(signal.SIGINT, None)
-        assert not service._stop_event.is_set()
+        assert service._stop_event.is_set()
 
 
 # ── TestInitFailureCleanup (#908) ────────────────────────────────────────────
