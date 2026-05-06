@@ -665,3 +665,120 @@ def test_all_modes_support_get_message_count() -> None:
             assert mgr.get_message_count() == 0
             mgr.update("hello", "world")
             assert mgr.get_message_count() == 2
+
+
+# ── Background summarization concurrency tests ────────────────────────────────
+
+
+def _make_manager_with_summarization(
+    tmpdir: str,
+    session_id: str = "test-session",
+    working_memory_size: int = 5,
+) -> ConversationMemoryManager:
+    store = JsonFileMemoryStore(base_dir=tmpdir)
+    return ConversationMemoryManager(
+        store=store,
+        session_id=session_id,
+        config={
+            "summarization": True,
+            "working_memory_size": working_memory_size,
+            "summary_threshold": working_memory_size + 1,
+        },
+    )
+
+
+class _FakeLLM:
+    def invoke(self, messages: list[object]) -> object:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(content="Fake summary for testing.")
+
+
+class _SlowPathPausableMemoryManager(ConversationMemoryManager):
+    def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        super().__init__(*args, **kwargs)
+        self._slow_path_started: threading.Event = threading.Event()
+        self._slow_path_paused: threading.Event = threading.Event()
+        self._slow_path_resume: threading.Event = threading.Event()
+
+    def _run_slow_path(self, batch: list[object], unsummarized_end: int) -> None:
+        self._slow_path_started.set()
+        self._slow_path_paused.set()
+        self._slow_path_resume.wait()
+        super()._run_slow_path(batch, unsummarized_end)
+
+
+def test_concurrent_update_and_background_summarize_no_message_loss() -> None:
+    """Rapid update() calls while background summarizer runs must not drop turns."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        manager = _make_manager_with_summarization(tmpdir, working_memory_size=5)
+        manager.set_llm(_FakeLLM())
+        num_workers, calls_per_worker = 8, 20
+        barrier = threading.Barrier(num_workers)
+
+        def _worker(worker_id: int) -> None:
+            barrier.wait()
+            for i in range(calls_per_worker):
+                manager.update(
+                    f"user-{worker_id}-{i} " + "x" * 300, f"ai-{worker_id}-{i} " + "y" * 300
+                )
+
+        with ThreadPoolExecutor(max_workers=num_workers) as executor:
+            for f in as_completed([executor.submit(_worker, w) for w in range(num_workers)]):
+                f.result()
+
+        manager.join_background(timeout=30.0)
+        expected = num_workers * calls_per_worker * 2
+        assert (
+            manager.get_message_count() == expected
+        ), f"Expected {expected}, got {manager.get_message_count()}"
+        manager.save()
+        assert len(manager.store.load_history(manager.session_id)) == expected
+        assert manager._summary is not None
+
+
+def test_save_during_background_summarize_no_deadlock() -> None:
+    """save() called while background summarizer is mid-flight must not deadlock."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = JsonFileMemoryStore(base_dir=tmpdir)
+        manager = _SlowPathPausableMemoryManager(
+            store=store,
+            session_id="test-save-during-bg",
+            config={"summarization": True, "working_memory_size": 5, "summary_threshold": 6},
+        )
+        manager.set_llm(_FakeLLM())
+        for i in range(15):
+            manager.update(f"pre-{i} " + "a" * 400, f"pre-ai-{i} " + "b" * 400)
+        assert manager._slow_path_started.wait(timeout=10.0)
+        assert manager._slow_path_paused.wait(timeout=10.0)
+        manager.save()
+        manager._slow_path_resume.set()
+        manager.join_background(timeout=10.0)
+        saved = store.load_history("test-save-during-bg")
+        assert saved is not None and len(saved) == 30
+
+
+def test_shutdown_during_background_summarize_completes_cleanly() -> None:
+    """shutdown() while background summarizer is mid-flight must not deadlock."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = JsonFileMemoryStore(base_dir=tmpdir)
+        manager = _SlowPathPausableMemoryManager(
+            store=store,
+            session_id="test-shutdown-during-bg",
+            config={"summarization": True, "working_memory_size": 5, "summary_threshold": 6},
+        )
+        manager.set_llm(_FakeLLM())
+        for i in range(15):
+            manager.update(f"pre-{i} " + "a" * 400, f"pre-ai-{i} " + "b" * 400)
+        assert manager._slow_path_started.wait(timeout=10.0)
+        assert manager._slow_path_paused.wait(timeout=10.0)
+        bg_fut = manager._bg_future
+        manager.shutdown()
+        manager._slow_path_resume.set()
+        if bg_fut is not None:
+            try:
+                bg_fut.result(timeout=10.0)
+            except Exception:
+                pass
+        messages = JsonFileMemoryStore(base_dir=tmpdir).load_history("test-shutdown-during-bg")
+        assert len(messages) == 30
