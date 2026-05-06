@@ -33,9 +33,10 @@ log = logging.getLogger("cogtrix.api.metrics")
 router = APIRouter(prefix="/metrics", tags=["Metrics"])
 
 
-# Legacy compatibility: Export LLM_TOKENS_TOTAL for orchestration code
-# This is now handled through the new metrics endpoint format.
+# Legacy compatibility: Export metric stubs for orchestration code.
+# Both are None when Prometheus is not configured; callers must guard before use.
 LLM_TOKENS_TOTAL: Any = None
+TOOL_CALLS_TOTAL: Any = None
 
 
 def _collect_metrics(request: Request) -> dict[str, Any]:
