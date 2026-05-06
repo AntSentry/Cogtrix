@@ -219,7 +219,7 @@ async def log_stream_websocket(
         await websocket.close(code=4001)
         return
 
-    if claims.get("role") != "admin":
+    if claims.get("role") not in ("admin", "superadmin"):
         await websocket.close(code=4003)
         return
 
