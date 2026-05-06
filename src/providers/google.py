@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.logging_config import get_logger
+from src.providers import _redact_url
 from src.providers.defaults import CHAT_MODELS, EMBEDDING_MODELS
 
 log = get_logger()
@@ -61,7 +62,7 @@ def create_chat_model(
             "Google provider does not support custom base_url and will ignore '%s'. "
             "If you need a proxy or Vertex AI endpoint, configure GOOGLE_API_KEY to "
             "point to your instance or use the 'google' provider's transport= kwarg.",
-            base_url,
+            _redact_url(base_url),
         )
 
     llm_kwargs: dict[str, Any] = {
@@ -104,7 +105,7 @@ def create_embeddings(
             "Google provider does not support custom base_url and will ignore '%s'. "
             "If you need a proxy or Vertex AI endpoint, configure GOOGLE_API_KEY to "
             "point to your instance or use the 'google' provider's transport= kwarg.",
-            base_url,
+            _redact_url(base_url),
         )
 
     resolved_model = model or EMBEDDING_MODELS["google"]
