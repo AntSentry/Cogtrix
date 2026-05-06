@@ -10,6 +10,7 @@ This is the default memory mode, providing:
 """
 
 import logging
+import threading
 from typing import Any
 
 from src.logging_config import log_memory_context
@@ -86,6 +87,9 @@ class ConversationMemoryManager(BaseMemoryManager):
         # Topics discussed (future feature)
         self._topics: list[str] = []
 
+        # Lock protecting mode-specific mutable state (_messages, _entities, _topics)
+        self._mode_lock = threading.Lock()
+
     @property
     def mode_name(self) -> str:
         """Return mode identifier."""
@@ -105,8 +109,9 @@ class ConversationMemoryManager(BaseMemoryManager):
 
     def _restore_mode_state(self, data: dict) -> None:
         """Restore conversation-specific state from mode_state.json."""
-        self._entities = data.get("entities", {})
-        self._topics = data.get("topics", [])
+        with self._mode_lock:
+            self._entities = data.get("entities", {})
+            self._topics = data.get("topics", [])
 
     def save(self) -> None:
         """Save conversation history to storage."""
@@ -175,9 +180,11 @@ class ConversationMemoryManager(BaseMemoryManager):
         if hybrid:
             prefix_parts.append(hybrid)
 
-        if self._entities:
-            entity_str = ", ".join(f"{k}: {v}" for k, v in self._entities.items())
-            prefix_parts.append(f"Known facts: {entity_str}")
+        # Acquire mode lock for safe reads of mode-specific state
+        with self._mode_lock:
+            if self._entities:
+                entity_str = ", ".join(f"{k}: {v}" for k, v in self._entities.items())
+                prefix_parts.append(f"Known facts: {entity_str}")
 
         context_prefix = "\n\n".join(prefix_parts) if prefix_parts else None
 
@@ -348,14 +355,16 @@ class ConversationMemoryManager(BaseMemoryManager):
 
     def clear(self) -> None:
         """Clear all conversation memory."""
-        super().clear()
-        self._messages = []
-        self._entities = {}
-        self._topics = []
+        with self._mode_lock:
+            super().clear()
+            self._messages = []
+            self._entities = {}
+            self._topics = []
 
     def get_message_count(self) -> int:
         """Return total number of messages stored."""
-        return len(self._messages)
+        with self._mode_lock:
+            return len(self._messages)
 
     def pop_last_turn(self) -> int:
         """Remove the last user+assistant exchange from memory.
@@ -385,18 +394,19 @@ class ConversationMemoryManager(BaseMemoryManager):
 
     def get_stats(self) -> dict[str, Any]:
         """Return conversation memory statistics."""
-        base_stats = super().get_stats()
-        vs = self._vector_store
-        return {
-            **base_stats,
-            "total_messages": len(self._messages),
-            "working_memory_size": self._mode_config["working_memory_size"],
-            "has_summary": self._summary is not None,
-            "summary_coverage": self._summary_msg_idx,
-            "vector_recall_ready": vs is not None and vs.ready,
-            "entity_count": len(self._entities),
-            "topic_count": len(self._topics),
-        }
+        with self._mode_lock:
+            base_stats = super().get_stats()
+            vs = self._vector_store
+            return {
+                **base_stats,
+                "total_messages": len(self._messages),
+                "working_memory_size": self._mode_config["working_memory_size"],
+                "has_summary": self._summary is not None,
+                "summary_coverage": self._summary_msg_idx,
+                "vector_recall_ready": vs is not None and vs.ready,
+                "entity_count": len(self._entities),
+                "topic_count": len(self._topics),
+            }
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize conversation state."""
