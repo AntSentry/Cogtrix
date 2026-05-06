@@ -231,7 +231,7 @@ class TestBug231NoKeyPlaceholder:
     """The api_key fallback must be "not-required", not the confusing "no-key"."""
 
     def test_placeholder_literal_value(self):
-        """The exact string used as fallback must be 'not-required'."""
+        """The exact string used as fallback must be 'not-required' when no env var is set."""
         from src.providers import create_chat_model
 
         captured = {}
@@ -243,6 +243,7 @@ class TestBug231NoKeyPlaceholder:
         with (
             patch("src.providers.openai.ChatOpenAI", _FakeChatOpenAI),
             patch("src.providers.openai.OpenAIEmbeddings", MagicMock()),
+            patch.dict(os.environ, {}, clear=True),
         ):
             create_chat_model(
                 provider_type="openai",
@@ -254,6 +255,33 @@ class TestBug231NoKeyPlaceholder:
         assert (
             captured.get("api_key") == "not-required"
         ), f"Expected 'not-required', got {captured.get('api_key')!r}"
+
+    def test_env_var_fallback_used(self):
+        """OPENAI_API_KEY env var must be used when api_key is None and base_url is set."""
+        from src.providers import create_chat_model
+
+        captured = {}
+
+        class _FakeChatOpenAI:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+        with (
+            patch("src.providers.openai.ChatOpenAI", _FakeChatOpenAI),
+            patch("src.providers.openai.OpenAIEmbeddings", MagicMock()),
+            patch.dict(os.environ, {"OPENAI_API_KEY": "sk-env-key"}),
+        ):
+            create_chat_model(
+                provider_type="openai",
+                model="gpt-4o",
+                base_url="http://custom.example.com/v1",
+                api_key=None,
+            )
+
+        assert "api_key" not in captured, (
+            f"Expected api_key to be omitted so SDK can use env var, "
+            f"but got {captured.get('api_key')!r}"
+        )
 
 
 # ---------------------------------------------------------------------------

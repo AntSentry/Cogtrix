@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 from urllib.parse import urlparse
 
@@ -260,11 +261,14 @@ def create_chat_model(
         llm_kwargs["base_url"] = base_url
         # OpenAI-compatible endpoints (vLLM, LM Studio, etc.) often require no
         # authentication, but the SDK unconditionally rejects a missing api_key.
-        # Use the caller-supplied key when present; fall back to a placeholder so
-        # the SDK's client-option check passes without forcing users to invent a
-        # key.  "not-required" is deliberately descriptive so it never appears as
-        # a confusing literal in SDK error messages (BUG-231).
-        llm_kwargs["api_key"] = api_key or "not-required"
+        # Use the caller-supplied key when present; otherwise let the SDK fall
+        # back to the OPENAI_API_KEY environment variable.  Only use the
+        # "not-required" placeholder when no credential is available at all
+        # (BUG-231, BUG-991).
+        if api_key:
+            llm_kwargs["api_key"] = api_key
+        elif not os.environ.get("OPENAI_API_KEY"):
+            llm_kwargs["api_key"] = "not-required"
     elif api_key:
         llm_kwargs["api_key"] = api_key
     llm_kwargs.update(kwargs)
