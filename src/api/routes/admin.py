@@ -505,9 +505,9 @@ async def _refresh_system_stats_cache(request: Request, db: AsyncSession) -> Non
     # Version info
     version = "unknown"
     try:
-        from src._version import __version__
+        from src._version import get_version_string
 
-        version = __version__
+        version = get_version_string()
     except Exception as exc:
         log.warning("Failed to get version: %s", exc)
 

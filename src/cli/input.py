@@ -219,8 +219,10 @@ def run_inline_shell(command: str) -> None:
             print("Usage: !<command>  (e.g. !ls -la)")
         return
 
-    _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?", "{", "}"}
-    needs_shell = any(ch in command for ch in _shell_meta)
+    _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?"}
+    needs_shell = any(ch in command for ch in _shell_meta) or bool(
+        re.search(r"\{[^}]*,[^}]*\}", command)
+    )
 
     try:
         if needs_shell:

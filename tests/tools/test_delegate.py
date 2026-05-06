@@ -1,6 +1,7 @@
 """Tests for the delegate tool."""
 
 import threading
+from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -263,7 +264,8 @@ class TestDelegateTaskWithMock:
     """Tests for delegate_task with mocked LLM."""
 
     def setup_method(self):
-        """Reset config before each test."""
+        """Reset config, circuit breakers, and delegate tools before each test."""
+        reset_model_status()
         configure_delegate(
             {
                 "enabled": True,
@@ -271,6 +273,15 @@ class TestDelegateTaskWithMock:
                 "allowed_providers": ["openai", "ollama"],
             }
         )
+        # Clear thread-local delegate tools so prior tests don't bleed through
+        set_delegate_tools([], {})
+        # Also patch get_delegate_tools at the module level: if tools somehow
+        # leak via thread-local from prior tests, the agent path is bypassed.
+        self._tools_patcher = mock.patch("src.tools.delegate.get_delegate_tools", return_value=[])
+        self._tools_patcher.start()
+
+    def teardown_method(self, _method=None):
+        self._tools_patcher.stop()
 
     @patch("src.tools.delegate.create_delegate_llm")
     def test_delegate_task_success(self, mock_create_llm):
@@ -288,6 +299,7 @@ class TestDelegateTaskWithMock:
             context="Long text here",
             provider="ollama",
             timeout=30,
+            use_tools=False,
         )
 
         assert "Delegated to:" in result
@@ -305,8 +317,10 @@ class TestDelegateTaskWithMock:
 
         result = delegate_task(
             task="Extract data",
+            context="Source data to extract from",
             response_format="json",
             provider="ollama",
+            use_tools=False,
         )
 
         assert "JSON Valid:** ✓" in result
@@ -322,8 +336,10 @@ class TestDelegateTaskWithMock:
 
         result = delegate_task(
             task="Extract data",
+            context="Source data to extract from",
             response_format="json",
             provider="ollama",
+            use_tools=False,
         )
 
         assert "JSON Valid:** ✗" in result
@@ -496,7 +512,7 @@ class TestCircuitBreaker:
     """Tests for the circuit breaker functionality."""
 
     def setup_method(self):
-        """Reset circuit breakers and config before each test."""
+        """Reset circuit breakers, config, and delegate tools before each test."""
         reset_model_status()
         configure_delegate(
             {
@@ -510,6 +526,12 @@ class TestCircuitBreaker:
                 "circuit_breaker_cooldown": 300,
             }
         )
+        set_delegate_tools([], {})
+        self._tools_patcher = mock.patch("src.tools.delegate.get_delegate_tools", return_value=[])
+        self._tools_patcher.start()
+
+    def teardown_method(self, _method=None):
+        self._tools_patcher.stop()
 
     def test_circuit_breaker_initial_state(self):
         """Test that circuit breaker starts in available state."""

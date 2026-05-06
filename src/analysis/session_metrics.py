@@ -228,12 +228,15 @@ def _compute_wshr(data: _SessionData) -> float | None:
         return None
 
     searches_with_hits = 0
+    start = 0
     for _search_line in data.searches:
         # Find the index of this search in tool_calls
         try:
-            idx = data.tool_calls.index("search_web", 0)
+            idx = data.tool_calls.index("search_web", start)
         except ValueError:
             continue
+
+        start = idx + 1  # Next search starts after this one
 
         # Look at next 5 tool calls
         subsequent = data.tool_calls[idx + 1 : idx + 6]
@@ -278,7 +281,7 @@ def _compute_tce_proxy(data: _SessionData) -> dict[str, Any]:
     return {
         "value": proxy,
         "note": (
-            f"Proxy TCE={proxy}% (non-discovery / total). " "Manual review required for true TCE."
+            f"Proxy TCE={proxy}% (non-discovery / total). Manual review required for true TCE."
         ),
     }
 

@@ -53,7 +53,7 @@ def save_faiss_store(store: FAISS, persist_dir: Path) -> None:
 
 
 def load_faiss_store(persist_dir: Path, embeddings: Any) -> FAISS | None:
-    """Load a raw FAISS store from disk.
+    """Load a raw FAISS store from disk (safe: faiss.read_index + JSON metadata).
 
     Returns None when the raw index or metadata sidecar is missing or invalid.
     """
@@ -89,4 +89,38 @@ def load_faiss_store(persist_dir: Path, embeddings: Any) -> FAISS | None:
         return FAISS(embeddings, index, InMemoryDocstore(docstore), index_to_docstore_id)
     except Exception as exc:  # noqa: BLE001
         log.warning("Failed to load raw FAISS store from %s: %s", persist_dir, exc)
+        return None
+
+
+def load_faiss_store_safe(persist_dir: Path, embeddings: Any) -> FAISS | None:
+    """Load a FAISS store, migrating legacy pickle-format stores on read.
+
+    Tries the safe raw-FAISS path first.  When *persist_dir* contains a
+    legacy ``index.pkl`` (from ``FAISS.load_local / save_local``) but no
+    ``metadata.json`` sidecar, the store is loaded via pickle *one last
+    time* and immediately migrated to the safe raw format.
+
+    Returns None when no usable index is found or the load fails.
+    """
+    # 1) Try the safe (raw FAISS + JSON) path first.
+    store = load_faiss_store(persist_dir, embeddings)
+    if store is not None:
+        return store
+
+    # 2) Legacy pickle-format store: migrate it to the safe format.
+    pkl_path = persist_dir / _LEGACY_PICKLE_FILENAME
+    if not pkl_path.exists():
+        return None
+
+    try:
+        store = FAISS.load_local(
+            str(persist_dir),
+            embeddings,
+            allow_dangerous_deserialization=True,
+        )
+        save_faiss_store(store, persist_dir)
+        log.info("Migrated FAISS index from pickle to safe format: %s", persist_dir)
+        return store
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Failed to migrate legacy FAISS store from %s: %s", persist_dir, exc)
         return None

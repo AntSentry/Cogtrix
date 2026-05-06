@@ -310,6 +310,69 @@ class TestBaseMemoryManagerHelpers:
         mgr._reset_summary_state()
         assert mgr._tokens_since_summary == 0
 
+    def test_get_hybrid_snapshot_blocking_returns_tuple(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._summary = "test summary"
+        mgr._summary_msg_idx = 5
+        result = mgr._get_hybrid_snapshot(block=True)
+        assert result == ("test summary", 5, None)
+
+    def test_get_hybrid_snapshot_nonblocking_when_lock_held_returns_none(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._summary = "test summary"
+        mgr._summary_msg_idx = 5
+        # Hold the lock from another thread so non-blocking acquire fails
+        mgr._hybrid_lock.acquire()
+        try:
+            result = mgr._get_hybrid_snapshot(block=False, timeout=0.0)
+            assert result is None
+        finally:
+            mgr._hybrid_lock.release()
+
+    def test_save_hybrid_meta_skips_when_snapshot_none(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._summary = "test summary"
+        mgr._summary_msg_idx = 5
+        # Pre-create a meta file
+        mgr._save_hybrid_meta()
+        assert mgr._hybrid_meta_path().exists()
+        mtime_before = mgr._hybrid_meta_path().stat().st_mtime
+
+        # Hold the lock so non-blocking snapshot returns None
+        mgr._hybrid_lock.acquire()
+        try:
+            mgr._save_hybrid_meta(block=False, timeout=0.0)
+        finally:
+            mgr._hybrid_lock.release()
+
+        # File should still exist and be unchanged (not deleted or overwritten)
+        assert mgr._hybrid_meta_path().exists()
+        mtime_after = mgr._hybrid_meta_path().stat().st_mtime
+        assert mtime_after == mtime_before
+
+    def test_save_hybrid_meta_preserves_existing_file_when_lock_held(self, tmp_path):
+        mgr = _make_manager(tmp_path)
+        mgr._summary = "original summary"
+        mgr._summary_msg_idx = 3
+        mgr._save_hybrid_meta()
+        original_mtime = mgr._hybrid_meta_path().stat().st_mtime
+
+        # Change state but hold lock so shutdown-style save can't snapshot
+        mgr._summary = "new summary"
+        mgr._summary_msg_idx = 10
+        mgr._hybrid_lock.acquire()
+        try:
+            mgr._save_hybrid_meta(block=False, timeout=0.0)
+        finally:
+            mgr._hybrid_lock.release()
+
+        # Reload and verify original state was preserved on disk
+        mgr2 = _make_manager(tmp_path)
+        mgr2._load_hybrid_meta()
+        assert mgr2._summary == "original summary"
+        assert mgr2._summary_msg_idx == 3
+        assert mgr2._hybrid_meta_path().stat().st_mtime == original_mtime
+
 
 # ---------------------------------------------------------------------------
 # _msg_tokens

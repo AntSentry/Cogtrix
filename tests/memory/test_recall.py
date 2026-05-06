@@ -193,9 +193,7 @@ class TestSessionVectorStoreLoadOrReset:
         self.store._index_dir.mkdir(parents=True, exist_ok=True)
         (self.store._index_dir / "index.faiss").write_bytes(b"index")
         mock_store = MagicMock()
-        with patch(
-            "langchain_community.vectorstores.FAISS.load_local", return_value=mock_store
-        ) as mock_load:
+        with patch("src.memory.recall.load_faiss_store_safe", return_value=mock_store) as mock_load:
             self.store._load_or_reset()
         mock_load.assert_called_once()
         assert self.store._vectorstore is mock_store

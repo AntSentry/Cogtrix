@@ -734,8 +734,6 @@ def run_delegate_agent(
         return ""  # empty signals caller to fall back
 
     prompt = _DELEGATE_AGENT_SYSTEM_PROMPT
-    if context:
-        prompt += f"\n## Provided Context\n\n{context}\n"
 
     try:
         agent = create_react_agent(
@@ -748,10 +746,20 @@ def run_delegate_agent(
         return f"Error: delegate agent failed ({type(exc).__name__}: {exc})"
 
     try:
-        if LANGCHAIN_MESSAGES_AVAILABLE:
-            input_msg = HumanMessage(content=task)
+        # Build user message: context comes from the user (or upstream
+        # LLM output) and MUST NOT be appended to the system prompt.
+        # Passing it as user-role content prevents prompt injection
+        # where an attacker embeds system-level override instructions
+        # in the context field (issue #1004).
+        if context:
+            user_content = f"**Context:**\n\n{context}\n\n---\n\n**Task:** {task}"
         else:
-            input_msg = {"role": "user", "content": task}
+            user_content = task
+
+        if LANGCHAIN_MESSAGES_AVAILABLE:
+            input_msg = HumanMessage(content=user_content)
+        else:
+            input_msg = {"role": "user", "content": user_content}
 
         result = agent.invoke(
             {"messages": [input_msg]},

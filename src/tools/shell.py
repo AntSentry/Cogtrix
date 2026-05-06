@@ -4,6 +4,7 @@ Enhanced with working directory and configurable timeout options.
 """
 
 import os
+import re
 import shlex
 import signal
 import subprocess  # nosec B404
@@ -64,8 +65,10 @@ def execute_shell_command(
     try:
         # Detect shell metacharacters that require a real shell to interpret
         # (pipes, redirects, chaining, subshells, globs, env vars, etc.)
-        _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?", "{", "}"}
-        needs_shell = any(ch in command for ch in _shell_meta)
+        _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?"}
+        needs_shell = any(ch in command for ch in _shell_meta) or bool(
+            re.search(r"\{[^}]*,[^}]*\}", command)
+        )
 
         if needs_shell:
             # Use shell=True so pipes, redirects, etc. work correctly.

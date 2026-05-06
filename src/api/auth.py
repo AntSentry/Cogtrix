@@ -136,8 +136,8 @@ class TokenData:
 
     @property
     def is_admin(self) -> bool:
-        """True when the user holds the 'admin' role."""
-        return self.role == "admin"
+        """True when the user holds the 'admin' or 'superadmin' role."""
+        return self.role in ("admin", "superadmin")
 
     @property
     def is_superadmin(self) -> bool:

@@ -56,8 +56,8 @@ class OrgContext:
 
     @property
     def is_admin(self) -> bool:
-        """True when the user holds the ``admin`` role."""
-        return self.role == "admin"
+        """True when the user holds the ``admin`` or ``superadmin`` role."""
+        return self.role in ("admin", "superadmin")
 
 
 async def get_org_context(

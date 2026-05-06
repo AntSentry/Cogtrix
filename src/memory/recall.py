@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from src.api.rag_index import load_faiss_store_safe, save_faiss_store
 from src.memory.manager import _sanitize_session_id
 from src.utils.atomic_write import atomic_write_json
 
@@ -152,7 +153,7 @@ class SessionVectorStore:
 
             try:
                 self._index_dir.mkdir(parents=True, exist_ok=True)
-                self._vectorstore.save_local(str(self._index_dir))
+                save_faiss_store(self._vectorstore, self._index_dir)
 
                 meta = {"embedding_model": self._embedding_model}
                 meta_path = self._index_dir / "meta.json"
@@ -188,15 +189,9 @@ class SessionVectorStore:
             self._ready = True
             return
 
-        # Compatible — try to load
+        # Compatible — try to load safely
         try:
-            from langchain_community.vectorstores import FAISS
-
-            self._vectorstore = FAISS.load_local(
-                str(self._index_dir),
-                self._embedding_fn,
-                allow_dangerous_deserialization=True,
-            )
+            self._vectorstore = load_faiss_store_safe(self._index_dir, self._embedding_fn)
             self._ready = True
         except Exception as exc:
             log.warning("Vector recall: failed to load index: %s", exc)
@@ -206,13 +201,7 @@ class SessionVectorStore:
     def _load_index_without_meta(self) -> None:
         """Attempt to load a persisted index even if meta.json is missing."""
         try:
-            from langchain_community.vectorstores import FAISS
-
-            self._vectorstore = FAISS.load_local(
-                str(self._index_dir),
-                self._embedding_fn,
-                allow_dangerous_deserialization=True,
-            )
+            self._vectorstore = load_faiss_store_safe(self._index_dir, self._embedding_fn)
             self._ready = True
         except Exception as exc:
             log.warning("Vector recall: failed to load index without meta: %s", exc)

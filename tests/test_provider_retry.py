@@ -330,3 +330,20 @@ class TestExtractRetryAfter:
 
         result = _extract_retry_after(response)
         assert result is None
+
+    def test_extract_logs_debug_on_exception(self, caplog):
+        """Logs debug message when response parsing raises an exception."""
+        from src.providers import _extract_retry_after
+
+        class BadResponse:
+            headers = {}
+            text = property(lambda self: (_ for _ in ()).throw(RuntimeError("boom")))
+
+        response = BadResponse()
+
+        with caplog.at_level("DEBUG", logger="cogtrix.providers"):
+            result = _extract_retry_after(response)
+
+        assert result is None
+        assert "_extract_retry_after: failed to parse response" in caplog.text
+        assert "boom" in caplog.text

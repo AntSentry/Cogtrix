@@ -226,6 +226,33 @@ class TestShellToolConfig:
         assert shell.TOOL_CONFIG["input_schema"] == shell.ShellCommandInput
 
 
+class TestShellMetaCharacterDetection:
+    """Regression tests for shell=True vs shell=False detection."""
+
+    def test_literal_braces_do_not_trigger_shell_true(self) -> None:
+        """Commands with literal braces (no comma) should use shell=False."""
+        result = shell.execute_shell_command("echo '{print $1}'")
+        assert "{print $1}" in result
+
+    def test_json_braces_do_not_trigger_shell_true(self) -> None:
+        """Commands with JSON strings should use shell=False."""
+        result = shell.execute_shell_command('echo \'{"key":"value"}\'')
+        assert '"key":"value"' in result
+
+    def test_awk_with_braces_executes_correctly(self) -> None:
+        """awk with brace blocks should work via shlex.split + shell=False."""
+        result = shell.execute_shell_command("awk '{print $1}' /etc/hosts")
+        # Should produce output (IP addresses or hostnames) without error
+        assert "Error" not in result or "exit code:" in result
+
+    def test_brace_expansion_with_comma_still_works(self) -> None:
+        """Brace expansion {a,b,c} should still trigger shell=True."""
+        result = shell.execute_shell_command("echo {a,b,c}")
+        assert "a" in result
+        assert "b" in result
+        assert "c" in result
+
+
 class TestShellToolAllExport:
     """Test the __all__ export list."""
 

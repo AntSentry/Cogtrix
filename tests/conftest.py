@@ -71,7 +71,15 @@ def _make_engine():
 
 @pytest.fixture()
 def engine():
-    """Yield a fresh in-memory SQLite engine with tables created."""
+    """Yield a fresh in-memory SQLite engine with tables created.
+
+    Uses sync_engine.dispose() for teardown to ensure the underlying
+    aiosqlite worker threads receive the close signal regardless of which
+    asyncio event loop owns the connections.  The async dispose path
+    (asyncio.run(eng.dispose())) creates a *new* event loop and cannot
+    signal threads that were started in the TestClient's anyio portal,
+    causing those threads to hang in tx.get() during teardown.
+    """
     from src.api.db.engine import Base
 
     eng = _make_engine()

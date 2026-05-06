@@ -12,6 +12,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from src.api.rag_index import load_faiss_store_safe, save_faiss_store
+
 # Try to import required modules
 try:
     from langchain_community.vectorstores import FAISS
@@ -174,16 +176,17 @@ def save_to_knowledge_base(
         notes_dir.mkdir(parents=True, exist_ok=True)
 
         if _has_faiss_index(notes_dir):
-            store = FAISS.load_local(
-                str(notes_dir),
-                embeddings,
-                allow_dangerous_deserialization=True,
-            )
+            store = load_faiss_store_safe(notes_dir, embeddings)
+            if store is None:
+                return (
+                    "Error: failed to load existing knowledge base index. "
+                    "Try rebuilding it with `python cogtrix.py --ingest`."
+                )
             store.add_documents([doc])
         else:
             store = FAISS.from_documents([doc], embeddings)
 
-        store.save_local(str(notes_dir))
+        save_faiss_store(store, notes_dir)
         log.debug("Agent note saved to FAISS index: %s", notes_dir)
         return "Saved to knowledge base."
 
@@ -291,11 +294,10 @@ def query_knowledge_base(
         errors: list[str] = []
         for vector_dir in faiss_dirs:
             try:
-                store = FAISS.load_local(
-                    str(vector_dir),
-                    embeddings,
-                    allow_dangerous_deserialization=True,
-                )
+                store = load_faiss_store_safe(vector_dir, embeddings)
+                if store is None:
+                    errors.append(f"{vector_dir}: index not loadable")
+                    continue
                 pairs = store.similarity_search_with_score(question, k=k)
                 scored_docs.extend(pairs)
             except Exception as exc:

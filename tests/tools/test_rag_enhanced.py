@@ -336,10 +336,9 @@ class TestScoreThreshold:
 
         with (
             patch("src.tools.rag.FAISS_AVAILABLE", True),
-            patch("src.tools.rag.FAISS") as mock_faiss,
+            patch("src.tools.rag.load_faiss_store_safe", return_value=mock_store),
             patch("src.tools.rag._get_embeddings", return_value=MagicMock()),
         ):
-            mock_faiss.load_local.return_value = mock_store
             # threshold 0.8 → only similarity >= 0.8 passes (distance <= 0.25)
             result = query_knowledge_base("test", k=5, score_threshold=0.8)
 
@@ -364,10 +363,9 @@ class TestScoreThreshold:
 
         with (
             patch("src.tools.rag.FAISS_AVAILABLE", True),
-            patch("src.tools.rag.FAISS") as mock_faiss,
+            patch("src.tools.rag.load_faiss_store_safe", return_value=mock_store),
             patch("src.tools.rag._get_embeddings", return_value=MagicMock()),
         ):
-            mock_faiss.load_local.return_value = mock_store
             result = query_knowledge_base("test", k=5, score_threshold=0.9)
 
         assert "threshold" in result.lower()
@@ -391,10 +389,9 @@ class TestScoreThreshold:
 
         with (
             patch("src.tools.rag.FAISS_AVAILABLE", True),
-            patch("src.tools.rag.FAISS") as mock_faiss,
+            patch("src.tools.rag.load_faiss_store_safe", return_value=mock_store),
             patch("src.tools.rag._get_embeddings", return_value=MagicMock()),
         ):
-            mock_faiss.load_local.return_value = mock_store
             result = query_knowledge_base("test", k=5, score_threshold=0.0)
 
         assert "any result" in result

@@ -249,7 +249,16 @@ class TestTTYDetection:
 
     def test_tty_enabled_when_stdout_is_tty(self) -> None:
         """_tty_output_enabled() returns True when stdout.isatty() is True."""
-        with mock.patch("sys.stdout.isatty", return_value=True):
+        # Remove NO_COLOR so it doesn't short-circuit (CI runners often set it)
+        env = {
+            k: v
+            for k, v in __import__("os").environ.items()
+            if k not in ("NO_COLOR", "FORCE_COLOR")
+        }
+        with (
+            mock.patch.dict("os.environ", env, clear=True),
+            mock.patch("sys.stdout.isatty", return_value=True),
+        ):
             assert ActivityIndicator._tty_output_enabled() is True
 
     def test_tty_disabled_when_stdout_not_tty(self) -> None:
@@ -267,8 +276,11 @@ class TestTTYDetection:
 
     def test_tty_enabled_with_force_color_env(self) -> None:
         """_tty_output_enabled() returns True when FORCE_COLOR is set."""
+        # Remove NO_COLOR so it doesn't short-circuit before FORCE_COLOR is checked
+        env = {k: v for k, v in __import__("os").environ.items() if k != "NO_COLOR"}
+        env["FORCE_COLOR"] = "1"
         with (
-            mock.patch.dict("os.environ", {"FORCE_COLOR": "1"}, clear=False),
+            mock.patch.dict("os.environ", env, clear=True),
             mock.patch("sys.stdout.isatty", return_value=False),
         ):
             assert ActivityIndicator._tty_output_enabled() is True
