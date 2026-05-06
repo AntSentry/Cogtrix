@@ -445,16 +445,32 @@ def build_call_model_node(
             msgs.append(
                 SystemMessage(
                     content=(
-                        f"You have called '{_stuck_tool}' {_MAX_CONSECUTIVE_SAME_TOOL} times "
-                        f"in a row. This is a polling loop — you cannot wait by repeatedly "
-                        f"checking. If you need to act at a future time, use cron_add to "
-                        f"schedule the action, then stop. Do NOT call '{_stuck_tool}' again "
-                        f"this turn. Tell the user your plan and wait for their input."
+                        f"You have called '{_stuck_tool}' {_MAX_CONSECUTIVE_SAME_TOOL} "
+                        f"times in a row without making progress. Stop calling "
+                        f"'{_stuck_tool}'. Choose ONE of:\n"
+                        f"  (a) Produce a final text response now, summarising what you "
+                        f"have already accomplished. Do not call any tools.\n"
+                        f"  (b) Call a categorically different tool that advances the "
+                        f"task — not the same tool with different arguments.\n"
+                        f"  (c) If you genuinely need to wait for a future event, call "
+                        f"cron_add to schedule it, then produce a final text response.\n"
+                        f"Do NOT call '{_stuck_tool}' again."
                     )
                 )
             )
+            # Escalate: arm a thinking break for the next round. If the model
+            # heeds the advisory above and produces text, the graph terminates
+            # before the flag is checked. If it ignores the advisory and calls
+            # any tool again, _force_thinking_break fires on the next call_model
+            # invocation, stripping tools and forcing a text-only response.
+            # Without this escalation, the duplicate-call cache returns
+            # success-shaped ToolMessages, _consecutive_errors never advances,
+            # and the loop runs to recursion_limit. Observed for Llama 3.3 70B
+            # on the Gate 2 finance_invoice_approval_workflow scenario.
+            _force_thinking_break[0] = True
             _graph_log.warning(
-                "Temporal polling loop detected — '%s' called %d+ consecutive times; injecting break",
+                "Temporal polling loop detected — '%s' called %d+ consecutive times; "
+                "injecting advisory + arming thinking break for next round",
                 _stuck_tool,
                 _MAX_CONSECUTIVE_SAME_TOOL,
             )

@@ -27,12 +27,13 @@ def _model() -> ModelConfig:
         display_name="Mock",
         tier="smoke",
         smoke=True,
-        env_key="MOCK_API_KEY",
+        env_key="ANTHROPIC_API_KEY",
         model_id="mock-model",
+        openrouter_model_id="anthropic/mock-model",
     )
 
 
-def _result(passed: bool = True) -> EvalResult:
+def _result(passed: bool = True, error: str | None = None) -> EvalResult:
     return EvalResult(
         scenario_id="procurement_po_approval_basic",
         model_id="mock",
@@ -43,6 +44,7 @@ def _result(passed: bool = True) -> EvalResult:
         turns_used=2,
         elapsed_seconds=0.1,
         final_response="PO created.",
+        error=error,
     )
 
 
@@ -63,11 +65,17 @@ def test_score_result_uses_dict_payload(monkeypatch) -> None:
 
 
 def test_run_gate2_smoke_logs_scores_and_failure(monkeypatch) -> None:
-    monkeypatch.setenv("MOCK_API_KEY", "value")
+    # Isolate from real environment keys — only set the one we want.
+    from tests.evaluation.runner import _KEY_PRIORITY
+
+    for key in _KEY_PRIORITY:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-value")
 
     logs: list[str] = []
     monkeypatch.setattr(
-        "tests.evaluation.ci_gate2.run_scenario", lambda scenario, model: _result(False)
+        "tests.evaluation.ci_gate2.run_scenario",
+        lambda scenario, model, active_key=None: _result(False),
     )
     monkeypatch.setattr(
         "tests.evaluation.ci_gate2.score_result",
@@ -81,6 +89,100 @@ def test_run_gate2_smoke_logs_scores_and_failure(monkeypatch) -> None:
     )
 
     assert exit_code == 1
-    assert logs
-    assert "score=0.25" in logs[0]
-    assert "passed=False" in logs[0]
+    score_lines = [line for line in logs if "score=" in line]
+    assert score_lines, f"No score line in logs{logs}"
+    assert "score=0.25" in score_lines[0]
+    assert "passed=False" in score_lines[0]
+
+
+def test_run_gate2_smoke_uses_judge_score_for_pass_fail(monkeypatch) -> None:
+    """Heuristic ``EvalResult.passed`` is too brittle (e.g. "VP" vs "Vice
+    President"). When the judge gives a passing score (>= 0.5), the run is a
+    pass even if the runner's substring check disagreed."""
+    from tests.evaluation.runner import _KEY_PRIORITY
+
+    for key in _KEY_PRIORITY:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-value")
+
+    logs: list[str] = []
+    monkeypatch.setattr(
+        "tests.evaluation.ci_gate2.run_scenario",
+        lambda scenario, model, active_key=None: _result(passed=False),
+    )
+    monkeypatch.setattr(
+        "tests.evaluation.ci_gate2.score_result",
+        lambda scenario, result, judge_model="claude-sonnet-4-6": 1.0,
+    )
+
+    exit_code = run_gate2_smoke(
+        scenarios=[_scenario()],
+        models=[_model()],
+        emit=logs.append,
+    )
+
+    assert exit_code == 0, f"Judge score 1.0 should pass; logs={logs}"
+    score_lines = [line for line in logs if "score=" in line]
+    assert score_lines and "passed=True" in score_lines[0]
+
+
+def test_run_gate2_smoke_falls_back_on_captured_auth_error(monkeypatch) -> None:
+    """When ``run_scenario`` catches a 402/credits error and stuffs it into
+    ``EvalResult.error``, ``_try_run_with_key`` must still recognize it and
+    fall back to the next priority key — otherwise the entire scenario fails
+    on the first key when a later key would have worked."""
+    from tests.evaluation.runner import _KEY_PRIORITY
+
+    for key in _KEY_PRIORITY:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-broke-value")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-good-value")
+
+    # First call (OpenRouter) returns a 402-credits error in EvalResult.error.
+    # Second call (the next eligible key, OpenAI) returns a clean pass.
+    call_count = {"n": 0}
+
+    def fake_run_scenario(scenario, model, active_key=None):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return _result(
+                passed=False,
+                error=(
+                    "Error code: 402 - {'error': {'message': "
+                    "'This request requires more credits...'}}"
+                ),
+            )
+        return _result(passed=True)
+
+    logs: list[str] = []
+    monkeypatch.setattr("tests.evaluation.ci_gate2.run_scenario", fake_run_scenario)
+    monkeypatch.setattr(
+        "tests.evaluation.ci_gate2.score_result",
+        lambda scenario, result, judge_model="claude-sonnet-4-6": 1.0,
+    )
+
+    # Use an OpenAI-keyed model so OPENAI_API_KEY is eligible as the second key.
+    openai_model = ModelConfig(
+        id="gpt-4o",
+        provider="openai",
+        display_name="GPT-4o",
+        tier="A",
+        smoke=True,
+        env_key="OPENAI_API_KEY",
+        model_id="gpt-4o",
+        openrouter_model_id="openai/gpt-4o",
+    )
+
+    exit_code = run_gate2_smoke(
+        scenarios=[_scenario()],
+        models=[openai_model],
+        emit=logs.append,
+    )
+
+    assert call_count["n"] == 2, (
+        f"Expected fallback to second key (n=2 calls), got n={call_count['n']}. " f"Logs: {logs}"
+    )
+    assert exit_code == 0, f"Fallback path should succeed; logs={logs}"
+    assert any(
+        "KEY_FAIL" in line and "OPENROUTER_API_KEY" in line for line in logs
+    ), f"Expected KEY_FAIL log for OpenRouter; logs={logs}"

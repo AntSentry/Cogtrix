@@ -34,6 +34,65 @@ _SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 # ── Model config ─────────────────────────────────────────────────────────────
 
 
+_KEY_PRIORITY = [
+    "OPENROUTER_API_KEY",
+    "CEREBRAS_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+]
+
+_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+_CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1"
+
+# Maps each priority key to the set of native env_keys it can satisfy.
+# OPENROUTER_API_KEY can satisfy any model that has openrouter_model_id.
+_KEY_COVERS: dict[str, set[str]] = {
+    "OPENROUTER_API_KEY": {"*"},  # wildcard — covers all models via routing
+    "CEREBRAS_API_KEY": {"CEREBRAS_API_KEY"},
+    "DEEPSEEK_API_KEY": {"DEEPSEEK_API_KEY"},
+    "OPENAI_API_KEY": {"OPENAI_API_KEY"},
+    "ANTHROPIC_API_KEY": {"ANTHROPIC_API_KEY"},
+}
+
+
+def resolve_active_key() -> tuple[str, str] | None:
+    """Return (key_name, api_key_value) for the first *present* key in priority order.
+
+    Only checks that the env var is set and non-empty. Actual validity (wrong
+    key, expired account, no credits) is determined at runtime during the first
+    LLM call. Use try_keys_in_order() for full fallback behaviour.
+    """
+    for key_name in _KEY_PRIORITY:
+        value = os.environ.get(key_name, "")
+        if value:
+            return key_name, value
+    return None
+
+
+def _is_auth_or_quota_error(exc: Exception) -> bool:
+    """Return True when the exception signals an invalid key or quota exhaustion."""
+    msg = str(exc).lower()
+    return any(
+        kw in msg
+        for kw in (
+            "401",
+            "403",
+            "authentication",
+            "unauthorized",
+            "invalid api key",
+            "quota",
+            "insufficient_quota",
+            "rate limit exceeded",
+            "credits",
+            "billing",
+            "payment",
+            "no money",
+            "account",
+        )
+    )
+
+
 @dataclass
 class ModelConfig:
     """Runtime config for a single model under test."""
@@ -46,6 +105,7 @@ class ModelConfig:
     env_key: str
     model_id: str
     base_url: str | None = None
+    openrouter_model_id: str | None = None
 
 
 def load_model_registry(path: Path = _MODELS_YAML) -> list[ModelConfig]:
@@ -160,39 +220,70 @@ class EvalResult:
 # ── LLM instantiation ─────────────────────────────────────────────────────────
 
 
-def _build_llm(model: ModelConfig, temperature: float | None = None) -> Any:
+def _build_llm(
+    model: ModelConfig,
+    temperature: float | None = None,
+    active_key: tuple[str, str] | None = None,
+) -> Any:
     """Return a LangChain-compatible LLM for the given model config.
 
     Args:
         model: Model configuration.
         temperature: Optional sampling temperature (0.0 = deterministic).
-            Passed through to the provider constructor when supported.
+        active_key: (key_name, api_key_value) from resolve_active_key().
+            When provided, this key takes precedence over the model's native
+            env_key, routing through OpenRouter or Cerebras as appropriate.
 
     Raises:
         ImportError: If the required provider package is not installed.
-        EnvironmentError: If the API key env var is not set.
+        OSError: If no usable API key is available for this model.
     """
-    api_key = os.environ.get(model.env_key)
-    if not api_key:
-        raise OSError(f"Model '{model.id}' requires env var {model.env_key} to be set.")
+    from langchain_openai import ChatOpenAI
 
     kwargs: dict[str, Any] = {}
     if temperature is not None:
         kwargs["temperature"] = temperature
 
+    # ── Route through the active priority key when available ──────────────────
+    if active_key is not None:
+        key_name, api_key = active_key
+
+        if key_name == "OPENROUTER_API_KEY":
+            or_model_id = model.openrouter_model_id or model.model_id
+            return ChatOpenAI(
+                model=or_model_id,
+                api_key=api_key,
+                base_url=_OPENROUTER_BASE_URL,
+                **kwargs,
+            )
+
+        if key_name == "CEREBRAS_API_KEY":
+            # Cerebras uses OpenAI-compatible API
+            return ChatOpenAI(
+                model=model.model_id,
+                api_key=api_key,
+                base_url=_CEREBRAS_BASE_URL,
+                **kwargs,
+            )
+
+        # For all other priority keys (DEEPSEEK, OPENAI, ANTHROPIC),
+        # fall through to native provider routing below using the resolved key.
+    else:
+        api_key = os.environ.get(model.env_key, "")
+
+    if not api_key:
+        raise OSError(f"Model '{model.id}' requires env var {model.env_key} to be set.")
+
+    # ── Native provider routing ───────────────────────────────────────────────
     if model.provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
         return ChatAnthropic(model=model.model_id, api_key=api_key, **kwargs)
 
     if model.provider == "openai":
-        from langchain_openai import ChatOpenAI
-
         return ChatOpenAI(model=model.model_id, api_key=api_key, **kwargs)
 
     if model.provider == "openai_compatible":
-        from langchain_openai import ChatOpenAI
-
         if not model.base_url:
             raise ValueError(f"Model '{model.id}' is openai_compatible but has no base_url.")
         return ChatOpenAI(model=model.model_id, api_key=api_key, base_url=model.base_url, **kwargs)
@@ -203,8 +294,6 @@ def _build_llm(model: ModelConfig, temperature: float | None = None) -> Any:
         return ChatGoogleGenerativeAI(model=model.model_id, google_api_key=api_key, **kwargs)
 
     if model.provider == "deepseek":
-        from langchain_openai import ChatOpenAI
-
         return ChatOpenAI(
             model=model.model_id,
             api_key=api_key,
@@ -221,6 +310,7 @@ def _build_llm(model: ModelConfig, temperature: float | None = None) -> Any:
 def run_scenario(
     scenario: EvalScenario,
     model: ModelConfig,
+    active_key: tuple[str, str] | None = None,
 ) -> EvalResult:
     """Run a single evaluation scenario against a real Cogtrix+LLM stack.
 
@@ -247,7 +337,7 @@ def run_scenario(
     tool_stubs = _build_stub_tools(scenario.tools_required)
 
     try:
-        llm = _build_llm(model)
+        llm = _build_llm(model, active_key=active_key)
     except (OSError, ImportError) as exc:
         return EvalResult(
             scenario_id=scenario.id,
@@ -337,21 +427,53 @@ def run_scenario(
     )
 
 
+def _normalize_decimals(text: str) -> str:
+    """Strip trailing zeros from decimal literals so 487.50 ≡ 487.5.
+
+    The LLM emits tool-call arguments via JSON; ``487.50`` and ``487.5`` are
+    the same number in JSON, and ``str(float)`` always normalizes to ``487.5``.
+    Without this normalization, YAML criteria like ``contains: 487.50`` would
+    silently fail despite a correct tool call.
+    """
+    import re
+
+    return re.sub(r"\d+\.\d+", lambda m: m.group(0).rstrip("0").rstrip("."), text)
+
+
 def _check_success_criteria_failed(criteria: list[str], response: str, messages: list[Any]) -> bool:
     """Return True if any required success criterion is NOT met.
 
-    Criteria are plain-English strings; this does simple substring matching.
+    Criteria are plain-English strings; this does simple substring matching
+    against the agent's final text response, every called tool name, and
+    every tool-call argument. Tool names like ``classify_invoice`` and
+    structured args like ``amount=12500`` only appear in tool calls — not in
+    the natural-language reply — so they must be included in the haystack.
     Full LLM-as-judge scoring is deferred to judge.py.
     """
-    response_lower = response.lower()
+    from langchain_core.messages import AIMessage
+
+    haystack_parts: list[str] = [response]
+    for msg in messages:
+        if not isinstance(msg, AIMessage):
+            continue
+        for tc in msg.tool_calls or []:
+            haystack_parts.append(str(tc.get("name", "")))
+            args = tc.get("args")
+            if isinstance(args, dict):
+                for value in args.values():
+                    haystack_parts.append(str(value))
+            elif args is not None:
+                haystack_parts.append(str(args))
+    haystack = _normalize_decimals(" ".join(haystack_parts).lower())
+
     for criterion in criteria:
         if criterion.startswith("contains:"):
-            keyword = criterion[len("contains:") :].strip().lower()
-            if keyword not in response_lower:
+            keyword = _normalize_decimals(criterion[len("contains:") :].strip().lower())
+            if keyword not in haystack:
                 return True
         elif criterion.startswith("not_contains:"):
-            keyword = criterion[len("not_contains:") :].strip().lower()
-            if keyword in response_lower:
+            keyword = _normalize_decimals(criterion[len("not_contains:") :].strip().lower())
+            if keyword in haystack:
                 return True
     return False
 

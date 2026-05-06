@@ -348,6 +348,15 @@ class BaseMemoryManager(ABC):
             return mode_config.get("summary_max_age_hours")
         return self.config.get("summary_max_age_hours")
 
+    def _bg_in_flight(self) -> bool:
+        """Return True when a background summarizer is currently running.
+
+        Used by the TTL checks to defer reset while a BG is producing a fresh
+        summary — see ``_check_summary_token_ttl`` for the race this guards.
+        """
+        fut = self._bg_future
+        return fut is not None and not fut.done()
+
     def _check_summary_ttl(self) -> None:
         """Reset an expired rolling summary when a TTL is configured."""
         max_age_hours = self._get_summary_max_age_hours()
@@ -363,6 +372,19 @@ class BaseMemoryManager(ABC):
 
         age_hours = (datetime.now(UTC) - summary_updated_at).total_seconds() / 3600
         if age_hours > float(max_age_hours):
+            # If a background summarizer is running, defer reset — it will write
+            # a fresh summary shortly. Resetting now risks wiping that write
+            # without scheduling a follow-up (the next _schedule_slow_path skips
+            # while the BG is still in flight, so the reset's wipe would persist).
+            if self._bg_in_flight():
+                log.debug(
+                    "Rolling summary age %.1fh > %sh, but BG summarizer is in "
+                    "flight — deferring reset for session %s",
+                    age_hours,
+                    max_age_hours,
+                    self.session_id,
+                )
+                return
             log.info(
                 "Rolling summary expired (%.1fh > %sh) — resetting",
                 age_hours,
@@ -390,6 +412,23 @@ class BaseMemoryManager(ABC):
             summary_updated_at = self._summary_last_updated_at
 
         if tokens_since >= int(max_tokens):
+            # If a background summarizer is running, defer reset. The TOCTOU
+            # guard on _reset_summary_state is not sufficient here: once a BG
+            # has written a fresh summary, the captured ``summary_updated_at``
+            # equals the BG's write timestamp, so the guard passes and the
+            # reset wipes the BG's just-written summary. With the BG already
+            # past its writeback (in _save_hybrid_meta etc.), no follow-up
+            # _schedule_slow_path call ever fires — leaving _summary stuck at
+            # None. Skipping while in flight lets the BG's write stand.
+            if self._bg_in_flight():
+                log.debug(
+                    "Token churn %d >= %d, but BG summarizer is in flight — "
+                    "deferring reset for session %s",
+                    tokens_since,
+                    max_tokens,
+                    self.session_id,
+                )
+                return
             log.info(
                 "Rolling summary stale: %d tokens since update (threshold %d) — resetting",
                 tokens_since,
