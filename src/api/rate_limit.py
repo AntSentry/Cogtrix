@@ -23,6 +23,10 @@ _trusted_proxy_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ..
 # Key: (client_ip, route_path) → list of hit timestamps.
 _hit_counters: dict[tuple[str, str], list[datetime]] = defaultdict(list)
 _counters_lock = threading.Lock()
+# Periodic eviction of stale counter keys to bound memory in long-running processes.
+_last_counters_cleanup: datetime | None = None
+_COUNTERS_CLEANUP_INTERVAL_SEC = 300  # 5 minutes
+_COUNTERS_MAX_AGE_SEC = 3600  # evict keys idle for >1 hour
 
 
 def _parse_trusted_proxy_cidrs(
@@ -92,9 +96,23 @@ limiter = Limiter(key_func=rate_limit_key, default_limits=["120/minute"])
 
 def reset_rate_limits() -> None:
     """Clear all per-route sliding-window counters.  Called at app startup."""
+    global _last_counters_cleanup
     with _counters_lock:
         _hit_counters.clear()
+        _last_counters_cleanup = None
     limiter.reset()
+
+
+def _evict_stale_counters(now: datetime) -> int:
+    """Remove counter keys whose most recent hit is older than _COUNTERS_MAX_AGE_SEC.
+
+    Must be called while holding _counters_lock.  Returns the number of keys removed.
+    """
+    cutoff = now - timedelta(seconds=_COUNTERS_MAX_AGE_SEC)
+    stale = [k for k, v in _hit_counters.items() if not any(t > cutoff for t in v)]
+    for k in stale:
+        del _hit_counters[k]
+    return len(stale)
 
 
 def per_route_rate_limit(max_calls: int, window_seconds: int = 60):
@@ -111,6 +129,17 @@ def per_route_rate_limit(max_calls: int, window_seconds: int = 60):
         now = datetime.now(UTC)
         cutoff = now - timedelta(seconds=window_seconds)
         with _counters_lock:
+            # Periodic eviction of keys with no recent hits to bound memory.
+            global _last_counters_cleanup
+            if (
+                _last_counters_cleanup is None
+                or (now - _last_counters_cleanup).total_seconds() >= _COUNTERS_CLEANUP_INTERVAL_SEC
+            ):
+                removed = _evict_stale_counters(now)
+                _last_counters_cleanup = now
+                if removed:
+                    log.debug("Evicted %d stale rate-limit counter keys", removed)
+
             hits = [t for t in _hit_counters[key] if t > cutoff]
             if len(hits) >= max_calls:
                 raise HTTPException(
