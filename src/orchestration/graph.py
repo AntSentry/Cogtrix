@@ -2246,7 +2246,8 @@ def build_agent_graph(
                     name=tool_name,
                 )
         try:
-            tool = _tool_lookup.get(tool_name)
+            with _tool_budget_lock:
+                tool = _tool_lookup.get(tool_name)
             if tool is None:
                 return ToolMessage(
                     content=f"Tool '{tool_name}' is no longer active.",
