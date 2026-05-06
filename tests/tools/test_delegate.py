@@ -1028,6 +1028,37 @@ class TestSetDelegateTools:
             "get_current_datetime",
         }
 
+    def test_delegate_excludes_all_sandboxed_tools(self):
+        """All 16 security-sensitive tools from #1072 are excluded."""
+        import src.tools.delegate as mod
+
+        excluded = mod._DELEGATE_EXCLUDED_TOOLS
+        # Git operations (state mutation)
+        assert "git_add" in excluded
+        assert "git_commit" in excluded
+        assert "git_create_branch" in excluded
+        assert "git_checkout" in excluded
+        # Cron operations (persistent state mutation)
+        assert "cron_add" in excluded
+        assert "cron_remove" in excluded
+        # Code generation
+        assert "generate_tests" in excluded
+        # GitHub operations (external state mutation)
+        assert "gh_create_issue" in excluded
+        assert "gh_comment_issue" in excluded
+        # RAG / knowledge base (persistent state mutation)
+        assert "save_to_knowledge_base" in excluded
+        assert "rag_ingest" in excluded
+        # Calendar (external state mutation)
+        assert "calendar_create_event" in excluded
+        # Email (private data access + outbound)
+        assert "read_email" in excluded
+        assert "search_email" in excluded
+        # WhatsApp (private data access + outbound)
+        assert "whatsapp_check" in excluded
+        # Telegram (private data access + outbound)
+        assert "telegram_check" in excluded
+
 
 class TestExtractContent:
     """Tests for _extract_content — text extraction from LLM responses."""
