@@ -110,6 +110,19 @@ def execute_shell_command(
     if not command or not command.strip():
         return "Error: No command provided."
 
+    # Block command-substitution syntax that can embed arbitrary code execution
+    # (issue #1104). Variable expansion ($VAR) is still allowed.
+    if "$(" in command:
+        return (
+            "Error: Command substitution via $() is blocked for security. "
+            "Use a safe alternative or split the command into separate steps."
+        )
+    if "`" in command:
+        return (
+            "Error: Command substitution via backticks is blocked for security. "
+            "Use a safe alternative or split the command into separate steps."
+        )
+
     # Validate and clamp timeout
     timeout = min(max(1, timeout), 300)
 
