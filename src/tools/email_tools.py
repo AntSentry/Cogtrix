@@ -232,6 +232,7 @@ def read_email(limit: int = 10, folder: str = "INBOX") -> str:
         Formatted string listing each message, or an error string.
     """
     limit = max(1, min(limit, 50))
+    folder = _sanitize_imap_value(folder)
 
     try:
         conn = _get_imap_connection()
@@ -396,6 +397,7 @@ def search_email(
         Formatted list of matching messages, or an error message.
     """
     limit = max(1, min(limit, 50))
+    folder = _sanitize_imap_value(folder)
 
     try:
         conn = _get_imap_connection()
@@ -422,6 +424,11 @@ def search_email(
             criteria_parts.append(f'FROM "{escaped}"')
         clean_since = _sanitize_imap_value(since).strip()
         if clean_since:
+            if not re.match(r"^\d{2}-[A-Za-z]{3}-\d{4}$", clean_since):
+                return (
+                    f"Error: 'since' must be in DD-Mon-YYYY format "
+                    f"(e.g. '01-Jan-2024'), got {clean_since!r}"
+                )
             criteria_parts.append(f"SINCE {clean_since}")
 
         criteria = " ".join(criteria_parts) if criteria_parts else "ALL"
