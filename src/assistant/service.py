@@ -261,7 +261,7 @@ class AssistantService:
             _exec = self._executor
             _handler = self._handler
 
-            def _reprocess_callback(msgs: Any, ch: Any, depth: int) -> None:
+            def _reprocess_callback(msgs: Any, ch: Any, depth: int, session_key: str) -> None:
                 fut = _exec.submit(
                     _handler.handle_batch,
                     msgs,
@@ -270,7 +270,7 @@ class AssistantService:
                     deferral_depth=depth + 1,
                 )
 
-                def _log_future_exc(f: Any) -> None:
+                def _handle_future_completion(f: Any) -> None:
                     exc = f.exception()
                     if exc is not None:
                         log.error(
@@ -278,8 +278,15 @@ class AssistantService:
                             exc,
                             exc_info=exc,
                         )
+                        # Signal failure to deferral manager for retry
+                        if self._deferral_mgr is not None:
+                            self._deferral_mgr._on_reprocess_failure(session_key)
+                    else:
+                        # Signal success - record can be removed
+                        if self._deferral_mgr is not None:
+                            self._deferral_mgr._on_reprocess_success(session_key)
 
-                fut.add_done_callback(_log_future_exc)
+                fut.add_done_callback(_handle_future_completion)
                 # Use a near-zero timeout to catch immediate executor rejection or
                 # a synchronous coding error raised before any I/O (BUG-109).
                 try:

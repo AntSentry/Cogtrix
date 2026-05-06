@@ -522,7 +522,7 @@ class TestDeferralWiring:
         # Extract the callback that was wired
         callback = svc._deferral_mgr.set_reprocess_callback.call_args[0][0]
         # The callback should submit handle_batch to the executor
-        callback(["msg"], _make_channel(), 0)
+        callback(["msg"], _make_channel(), 0, "test::key")
         # Give the executor a moment to process
         time.sleep(0.1)
         handler_instance.handle_batch.assert_called_once()
@@ -531,13 +531,13 @@ class TestDeferralWiring:
         """BUG #907: callback currently returns None (PR #974 changes to bool)."""
         svc, _handler = service
         callback = svc._deferral_mgr.set_reprocess_callback.call_args[0][0]
-        result = callback(["msg"], _make_channel(), 0)
+        result = callback(["msg"], _make_channel(), 0, "test::key")
         assert result is None
 
     def test_reprocess_callback_passes_is_reprocessing_flag(self, service):
         svc, handler_instance = service
         callback = svc._deferral_mgr.set_reprocess_callback.call_args[0][0]
-        callback(["msg"], _make_channel(), 1)
+        callback(["msg"], _make_channel(), 1, "test::key")
         time.sleep(0.1)
         _, kwargs = handler_instance.handle_batch.call_args
         assert kwargs.get("is_reprocessing") is True
