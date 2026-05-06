@@ -826,3 +826,117 @@ class TestGetCurrentUserOIDCFallback:
             assert resp.json()["error"]["code"] == "UNAUTHORIZED"
         finally:
             _oidc_mod._validator = None
+
+
+# ===========================================================================
+# #1084 — OIDC event loop safety (asyncio.to_thread wrapper)
+# ===========================================================================
+
+
+class TestBug1084EventLoopSafety:
+    """#1084: validate() must be offloaded via asyncio.to_thread in messages.py.
+
+    The OIDCValidator.validate() method uses urllib.request.urlopen for JWKS
+    fetch and discovery. This is blocking I/O that must not run on the
+    event loop, as it would block all other async tasks.
+
+    Fix (PR #1084): In src/api/routes/messages.py, wrap the validator.validate()
+    call with await asyncio.to_thread(validator.validate, raw_token).
+
+    This regression test verifies:
+    1. The module-level import of OIDCValidator (not inside try block)
+    2. The asyncio.to_thread wrapper at the call site
+    3. No duplicate import statements
+    """
+
+    def test_oidc_get_validator_imported_at_module_level(self) -> None:
+        """get_validator must be imported at module level in messages.py.
+
+        The fix moves the import from inside the try/except block to module
+        level. This ensures consistent import discipline and avoids repeated
+        from-imports.
+
+        Note: The PR #1084 fix only imports `get_validator`, not `OIDCValidator`.
+        The test name was misleading; it was checking for OIDCValidator but the
+        actual fix only imports get_validator.
+        """
+        import inspect
+
+        from src.api.routes import messages
+
+        source = inspect.getsource(messages)
+
+        # Verify get_validator is imported at module level (not inside try/except)
+        # Pattern: "from src.api.oidc import get_validator" without indentation
+        lines = source.split("\n")
+        module_level_get_validator = False
+        in_try_block = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("try:"):
+                in_try_block = True
+            elif stripped.startswith("except"):
+                in_try_block = True
+            elif stripped.startswith("finally:"):
+                in_try_block = True
+            elif stripped.startswith("from src.api.oidc import") and "get_validator" in stripped:
+                if not in_try_block and line[0] != " ":
+                    module_level_get_validator = True
+
+        assert module_level_get_validator, (
+            "get_validator must be imported at module level in messages.py, "
+            "not inside try/except blocks"
+        )
+
+    def test_validate_offloaded_to_thread(self) -> None:
+        """validator.validate() must be wrapped in asyncio.to_thread().
+
+        The fix wraps the validate() call with await asyncio.to_thread()
+        to run the blocking I/O on a worker thread instead of the event loop.
+        """
+        import inspect
+
+        from src.api.routes import messages
+
+        source = inspect.getsource(messages)
+
+        # The fix wraps the validate() call with await asyncio.to_thread()
+        has_to_thread = "asyncio.to_thread(validator.validate" in source
+        # Verify the call signature (validator.validate, raw_token)
+        has_to_thread_signature = "validator.validate, raw_token" in source
+
+        assert has_to_thread, (
+            "validator.validate(raw_token) must be wrapped in "
+            "await asyncio.to_thread(validator.validate, raw_token) to avoid "
+            "blocking the event loop on blocking I/O (JWKS fetch)"
+        )
+        assert has_to_thread_signature, (
+            "validator.validate must be called with raw_token argument "
+            "via asyncio.to_thread(validator.validate, raw_token)"
+        )
+
+    def test_no_duplicate_oidc_imports(self) -> None:
+        """messages.py must not have duplicate from src.api.oidc import statements.
+
+        The fix consolidates the import to module level. Having duplicate
+        imports (one at module level, one inside try block) is redundant
+        and suggests incomplete refactoring.
+        """
+        import inspect
+
+        from src.api.routes import messages
+
+        source = inspect.getsource(messages)
+
+        # Count module-level imports of get_validator from src.api.oidc
+        lines = source.split("\n")
+        import_count = 0
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("from src.api.oidc import") and "get_validator" in stripped:
+                import_count += 1
+
+        assert import_count == 1, (
+            f"Expected exactly 1 import of get_validator from src.api.oidc at module level, "
+            f"found {import_count}. The fix consolidates imports to module level."
+        )
