@@ -3,11 +3,13 @@ Shell execution tool - executes shell commands with safety confirmation.
 Enhanced with working directory and configurable timeout options.
 """
 
+import errno
 import os
 import re
 import shlex
 import signal
 import subprocess  # nosec B404
+import sys
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -103,7 +105,20 @@ def execute_shell_command(
             # Kill the entire process group so grandchild processes are cleaned up
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
+            except OSError as e:
+                # ESRCH means the process group doesn't exist anymore
+                if e.errno == errno.ESRCH:
+                    print(
+                        f"Warning: Process group {proc.pid} no longer exists (ESRCH). "
+                        "Grandchild processes may still be running.",
+                        file=sys.stderr,
+                    )
+                else:
+                    print(
+                        f"Warning: os.killpg failed for process group {proc.pid}: {e}",
+                        file=sys.stderr,
+                    )
+                # Fall back to killing just the main process
                 proc.kill()
             proc.wait()
             return f"Error: Command execution timed out after {timeout} seconds"

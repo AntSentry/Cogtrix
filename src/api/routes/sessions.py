@@ -28,6 +28,7 @@ from src.api.auth import TokenData, get_current_user
 from src.api.db.engine import get_db
 from src.api.db.models import ApiSessionRecord
 from src.api.db.repositories.sessions import SessionRepository
+from src.api.plan_enforcement import maybe_require_api_call_capacity
 from src.api.schemas.common import APIResponse, CursorPage
 from src.api.schemas.session import (
     SessionConfig,
@@ -194,6 +195,7 @@ async def create_session(
     body: SessionCreateRequest,
     current_user: TokenData = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    _plan: None = Depends(maybe_require_api_call_capacity),
 ) -> APIResponse[SessionOut]:
     """Create a new agent session owned by the current user.
 

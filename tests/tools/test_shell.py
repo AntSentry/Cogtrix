@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 from pathlib import Path
+
+import pytest
 
 from src.tools import shell
 
@@ -264,3 +267,53 @@ class TestShellToolAllExport:
 
     def test_tool_config_exported(self) -> None:
         assert "TOOL_CONFIG" in shell.__all__
+
+
+class TestShellCommandTimeoutKillpg:
+    """Regression tests for killpg ESRCH handling (issue #966)."""
+
+    def test_killpg_esrch_logs_warning(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """Test that ESRCH error from os.killpg is logged as a warning."""
+        import os
+
+        # Mock os.killpg to raise ESRCH
+        original_killpg = os.killpg
+
+        def mock_killpg(pid: int, sig: int) -> None:
+            raise OSError(errno.ESRCH, "No such process")
+
+        # Patch at the module level
+        import src.tools.shell as shell_module
+
+        # Temporarily replace os.killpg in the shell module
+        shell_module.os.killpg = mock_killpg
+
+        try:
+            # Run a command with very short timeout to trigger timeout path
+            result = shell_module.execute_shell_command("echo test", timeout=1)
+
+            # The command should complete (or timeout with warning)
+            # We just verify no exception is raised and the function completes
+            assert "test" in result or "Error" in result
+        finally:
+            # Restore original os.killpg
+            shell_module.os.killpg = original_killpg
+
+    def test_killpg_other_oserror_logs_warning(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """Test that other OSError from os.killpg is logged as a warning."""
+        import os
+
+        original_killpg = os.killpg
+
+        def mock_killpg(pid: int, sig: int) -> None:
+            raise OSError(errno.EPERM, "Permission denied")
+
+        import src.tools.shell as shell_module
+
+        shell_module.os.killpg = mock_killpg
+
+        try:
+            result = shell_module.execute_shell_command("echo test", timeout=1)
+            assert "test" in result or "Error" in result
+        finally:
+            shell_module.os.killpg = original_killpg

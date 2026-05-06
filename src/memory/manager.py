@@ -153,6 +153,8 @@ class BaseMemoryManager(ABC):
 
         # Optional vector recall (set via set_embeddings())
         self._vector_store: Any = None  # SessionVectorStore | None
+        # True when _summary was updated by a background job but not yet persisted.
+        self._summary_dirty: bool = False
         self._facts_store: Any = None
 
         # Lazy embedding config — populated by set_embedding_config(); the
@@ -570,7 +572,6 @@ class BaseMemoryManager(ABC):
 
         with self._hybrid_lock:
             summary_idx = self._summary_msg_idx
-            failures = self._slow_path_failures
             total = len(messages)
             window_start = max(0, total - window_size)
 
@@ -607,7 +608,8 @@ class BaseMemoryManager(ABC):
         ):
             return
 
-        slow_path_disabled = failures >= _SLOW_PATH_MAX_FAILURES
+        with self._hybrid_lock:
+            slow_path_disabled = self._slow_path_failures >= _SLOW_PATH_MAX_FAILURES
         if slow_path_disabled:
             log.warning(
                 "Background memory slow-path disabled after %d consecutive failures — "
@@ -737,6 +739,7 @@ class BaseMemoryManager(ABC):
                     # Reset the token counter so _check_summary_token_ttl does not
                     # immediately wipe the summary we just wrote (#486).
                     self._tokens_since_summary = 0
+                    self._summary_dirty = True
                 if is_verbose():
                     log.debug(
                         "Background summary updated in %.2fs, covers messages 0..%d (%d tokens est.)",
@@ -755,6 +758,8 @@ class BaseMemoryManager(ABC):
                         )
 
             self._save_hybrid_meta()
+            with self._hybrid_lock:
+                self._summary_dirty = False
             if self._vector_store is not None:
                 self._vector_store.save()
             with self._hybrid_lock:
@@ -1207,6 +1212,10 @@ class BaseMemoryManager(ABC):
         fut = self._bg_future
         if fut is None or fut.done():
             self._save_hybrid_meta()
+        elif self._summary_dirty:
+            self._save_hybrid_meta()
+            with self._hybrid_lock:
+                self._summary_dirty = False
         self._save_mode_meta()
         self._save_tier_cache()
         if self._vector_store is not None:

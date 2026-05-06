@@ -20,7 +20,7 @@ from src.api.db.engine import get_db
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.plans import PlanRepository
 from src.api.db.repositories.usage import UsageRepository
-from src.api.org_context import OrgContext, require_org_context
+from src.api.org_context import OrgContext, get_org_context, require_org_context
 
 log = logging.getLogger("cogtrix.api.enforcement")
 
@@ -200,3 +200,22 @@ async def require_api_call_capacity(
             "api_calls_per_month", snap.current_api_calls, snap.max_api_calls_per_month
         )
     return snap
+
+
+async def maybe_require_api_call_capacity(
+    ctx: OrgContext = Depends(get_org_context),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Enforce plan API call quota when the user belongs to an org.
+
+    No-op for free-tier users without an org.  Use this on public-facing
+    endpoints (session creation, message sending) where org membership is
+    optional but plan quotas should still apply for org users.
+    """
+    if not ctx.has_org:
+        return
+    snap = await get_plan_limit_snapshot(ctx.org_id, db)  # type: ignore[arg-type]
+    if not snap.can_make_api_call:
+        raise _quota_exceeded(
+            "api_calls_per_month", snap.current_api_calls, snap.max_api_calls_per_month
+        )

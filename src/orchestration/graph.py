@@ -2246,7 +2246,8 @@ def build_agent_graph(
                     name=tool_name,
                 )
         try:
-            tool = _tool_lookup.get(tool_name)
+            with _tool_budget_lock:
+                tool = _tool_lookup.get(tool_name)
             if tool is None:
                 return ToolMessage(
                     content=f"Tool '{tool_name}' is no longer active.",
@@ -2273,7 +2274,8 @@ def build_agent_graph(
                     raise
 
                 # Soft budget nudge: after N calls to the same tool, hint to synthesize.
-                _cnt = _tool_call_counts.get(tool_name, 0)
+                with _tool_budget_lock:
+                    _cnt = _tool_call_counts.get(tool_name, 0)
                 _nudge = ""
                 if _cnt >= _TOOL_BUDGET_SOFT and tool_name not in _TOOL_BUDGET_SOFT_EXEMPT:
                     _nudge = (

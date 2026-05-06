@@ -167,7 +167,11 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
             try:
                 if current.is_symlink():
                     # Symlink detected - check if it points within allowed directories
-                    link_target = current.resolve()
+                    try:
+                        link_target = current.resolve()
+                    except (OSError, PermissionError):
+                        # Dangling symlink or unreadable link target - cannot verify
+                        return False, "Dangling symlink not allowed", None
                     try:
                         link_target.relative_to(cwd)
                     except ValueError:
@@ -195,7 +199,7 @@ def _validate_path(path: str, is_write: bool = False) -> tuple[bool, str, Path |
                         if not in_allowed:
                             return False, "Symlink target escapes allowed directories", None
             except (OSError, PermissionError):
-                # Can't stat the symlink - could be a dangling symlink or permission issue
+                # Can't stat the path component
                 pass
             current = current.parent
 

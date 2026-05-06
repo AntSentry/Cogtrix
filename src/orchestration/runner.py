@@ -1212,12 +1212,13 @@ def run_agent(
                 # Merge local snapshots back into the per-session caches.
                 if config.bound_cache is None or config.compression_cache is None:
                     raise RuntimeError("run_agent: per-session caches became None during execution")
-                for key, value in local_bound_cache.items():
-                    config.bound_cache[key] = value
-                    config.bound_cache.move_to_end(key)
-                while len(config.bound_cache) > _MAX_BOUND_CACHE_SIZE:
-                    config.bound_cache.popitem(last=False)
-                _merge_compression_cache(config.compression_cache, local_compression_cache)
+                with config.cache_lock:
+                    for key, value in local_bound_cache.items():
+                        config.bound_cache[key] = value
+                        config.bound_cache.move_to_end(key)
+                    while len(config.bound_cache) > _MAX_BOUND_CACHE_SIZE:
+                        config.bound_cache.popitem(last=False)
+                    _merge_compression_cache(config.compression_cache, local_compression_cache)
             else:
                 with _cache_lock:
                     if _cached_llm_id == current_llm_id:
