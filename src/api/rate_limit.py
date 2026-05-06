@@ -23,6 +23,9 @@ _trusted_proxy_networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ..
 # Key: (client_ip, route_path) → list of hit timestamps.
 _hit_counters: dict[tuple[str, str], list[datetime]] = defaultdict(list)
 _counters_lock = threading.Lock()
+# Set to True in test fixtures to bypass per-route limits without affecting
+# global SlowAPI middleware. Never set this in production code.
+_per_route_disabled: bool = False
 # Periodic eviction of stale counter keys to bound memory in long-running processes.
 _last_counters_cleanup: datetime | None = None
 _COUNTERS_CLEANUP_INTERVAL_SEC = 300  # 5 minutes
@@ -124,6 +127,8 @@ def per_route_rate_limit(max_calls: int, window_seconds: int = 60):
     """
 
     def _dep(request: Request) -> None:
+        if _per_route_disabled:
+            return
         client_key = _client_key(request)
         key = (client_key, request.url.path)
         now = datetime.now(UTC)
