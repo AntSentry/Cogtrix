@@ -16,6 +16,7 @@ Usage::
 from __future__ import annotations
 
 import importlib
+import logging
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,8 @@ from src.providers.defaults import (
 
 if TYPE_CHECKING:
     from src.config import ModelConfig, ProviderConfig
+
+_log = logging.getLogger("cogtrix.providers")
 
 # ── Exception types for provider errors ──────────────────────────────
 
@@ -110,8 +113,8 @@ def _extract_retry_after(response: Any) -> float | None:
                     return float(data["Retry-After"])
             except (ValueError, TypeError):
                 pass
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug("_extract_retry_after: failed to parse response: %s", exc)
 
     return None
 
