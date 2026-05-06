@@ -271,9 +271,8 @@ class TestSymlinkAttackWritePaths:
 class TestSymlinkListDirectory:
     """Verify list_directory handles symlinks safely."""
 
-    def test_symlink_in_directory_listing_shown(self, tmp_cwd: Path) -> None:
-        """list_directory should show symlinks but not follow them for type detection."""
-        # Create a real file and a symlink
+    def test_symlink_in_directory_listing_hidden(self, tmp_cwd: Path) -> None:
+        """list_directory should filter out symlinks entirely."""
         real_file = tmp_cwd / "real.txt"
         real_file.write_text("content")
 
@@ -285,16 +284,11 @@ class TestSymlinkListDirectory:
 
         result = list_directory(".")
 
-        # Both should appear in listing
         assert "real.txt" in result
-        assert "symlink" in result
+        assert "symlink" not in result
 
-        # Symlink should be marked as a file, not followed
-        assert "[FILE]" in result or "[DIR]" in result
-
-    def test_symlink_to_directory_in_listing(self, tmp_cwd: Path) -> None:
-        """list_directory should handle symlinks pointing to directories."""
-        # Create a directory and a symlink to it
+    def test_symlink_to_directory_in_listing_hidden(self, tmp_cwd: Path) -> None:
+        """list_directory should hide symlinks pointing to directories."""
         real_dir = tmp_cwd / "realdir"
         real_dir.mkdir()
         (real_dir / "file.txt").write_text("content")
@@ -307,9 +301,41 @@ class TestSymlinkListDirectory:
 
         result = list_directory(".")
 
-        # Both should appear
         assert "realdir" in result
-        assert "symlink_to_dir" in result
+        assert "symlink_to_dir" not in result
+
+    def test_internal_symlink_does_not_leak_children(self, tmp_cwd: Path) -> None:
+        """Symlink within allowed root must not leak children into listing."""
+        real_dir = tmp_cwd / "subdir"
+        real_dir.mkdir()
+        (real_dir / "secret.txt").write_text("secret")
+
+        symlink = tmp_cwd / "link_to_subdir"
+        try:
+            symlink.symlink_to(real_dir)
+        except PermissionError:
+            pytest.skip("Cannot create symlinks without permission")
+
+        result = list_directory(".")
+
+        # real_dir itself should appear
+        assert "subdir" in result
+        # symlink itself should not appear
+        assert "link_to_subdir" not in result
+        # symlink children must not leak
+        assert "secret.txt" not in result
+
+    def test_symlink_loop_does_not_crash(self, tmp_cwd: Path) -> None:
+        """Symlink loop within allowed root must not cause unhandled exception."""
+        loop = tmp_cwd / "loop"
+        try:
+            loop.symlink_to(tmp_cwd)
+        except PermissionError:
+            pytest.skip("Cannot create symlinks without permission")
+
+        # Should return normally, not crash with RuntimeError
+        result = list_directory(".")
+        assert "Contents of" in result or "empty or no files match" in result
 
 
 class TestSymlinkNullByteInjection:

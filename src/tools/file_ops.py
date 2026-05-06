@@ -483,7 +483,9 @@ def list_directory(
 
     try:
         entries = []
-        for item in sorted(resolved.glob(pattern)):
+        for item in sorted(resolved.glob(pattern, recurse_symlinks=False)):
+            if item.is_symlink():
+                continue
             if not item.resolve().is_relative_to(resolved):
                 continue
             name = item.name
