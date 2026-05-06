@@ -5,17 +5,12 @@ on:
     branches: [main, release/*]
   pull_request:
     types: [opened, synchronize, reopened]
-    paths-ignore:
-      - '.github/**'
-      - 'docs/**'
-      - 'man/**'
-      - 'deploy/**'
-      - 'helm/**'
-      - '*.md'
-      - '*.ini'
-      - '*.hcl'
-      - '.gitignore'
-      - '.dockerignore'
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'cogtrix.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
   workflow_dispatch:
 
 permissions:
@@ -136,12 +131,25 @@ jobs:
         run: uv run pytest tests/quality/ -m "critical" -q
 
   # ─────────────────────────────────────────────────────────────
-  # 5. Gate 2 — Real LLM smoke evaluation (release branches only)
+  # 5. Gate 2 — Real LLM smoke evaluation
+  #    Runs on PRs to next, main, and release/* so regressions are caught
+  #    at merge time, not at release cut.
   # ─────────────────────────────────────────────────────────────
   gate2:
     name: Gate 2 — LLM smoke eval
     needs: [gate1]
-    if: (github.event_name == 'push' || github.event_name == 'pull_request') && (startsWith(github.ref, 'refs/heads/release/') || (github.event_name == 'pull_request' && startsWith(github.event.pull_request.base.ref, 'release/')))
+    if: >
+      (github.event_name == 'push' || github.event_name == 'pull_request') &&
+      (
+        startsWith(github.ref, 'refs/heads/release/') ||
+        github.ref == 'refs/heads/main' ||
+        github.ref == 'refs/heads/next' ||
+        (github.event_name == 'pull_request' && (
+          startsWith(github.event.pull_request.base.ref, 'release/') ||
+          github.event.pull_request.base.ref == 'main' ||
+          github.event.pull_request.base.ref == 'next'
+        ))
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -368,7 +376,7 @@ jobs:
           echo "| Code quality (Black, Ruff, Pyright, Bandit) | ${{ needs.quality.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Tests (Python 3.13) | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Gate 1 — Quality harness | ${{ needs.gate1.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Gate 2 — LLM smoke eval (release branches) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Gate 2 — LLM smoke eval (next / main / release) | ${{ needs.gate2.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Live LLM tests (Gemma, release branches only) | ${{ needs.test-live.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Dependency security (OSV-scanner) | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker build | ${{ needs.docker.result }} |" >> $GITHUB_STEP_SUMMARY
