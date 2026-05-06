@@ -500,11 +500,16 @@ class MessageHandler:
             response = self._prepare_outbound_text(response)
             if len(response) > self._max_response_length:
                 response = response[: self._max_response_length - 3] + "..."
-            result = channel.send(msg.chat_id, response)
+            try:
+                result = channel.send(msg.chat_id, response)
+            except Exception as exc:
+                log.warning("Failed to send reply to %s via %s: %s", msg.chat_id, channel.name, exc)
+                return None  # Don't record undelivered text in memory
             if result.ok and result.message_id:
                 session.last_sent_message_id = result.message_id
             elif not result.ok:
                 log.warning("Failed to send reply to %s via %s", msg.chat_id, channel.name)
+                return None  # Don't record undelivered text in memory
             return response
 
         # Edit was attempted.  If it succeeded, return the edited text for memory.
@@ -518,7 +523,13 @@ class MessageHandler:
         fallback_text = self._prepare_outbound_text(edit_state.new_text)
         if len(fallback_text) > self._max_response_length:
             fallback_text = fallback_text[: self._max_response_length - 3] + "..."
-        result = channel.send(msg.chat_id, fallback_text)
+        try:
+            result = channel.send(msg.chat_id, fallback_text)
+        except Exception as exc:
+            log.warning(
+                "Failed to send fallback reply to %s via %s: %s", msg.chat_id, channel.name, exc
+            )
+            return None  # Don't record undelivered text in memory
         if result.ok and result.message_id:
             session.last_sent_message_id = result.message_id
         elif not result.ok:

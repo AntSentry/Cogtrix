@@ -44,6 +44,7 @@ class ProcessToolsContext:
     approvals: set[str]
     confirmation_ui: Any
     git_native: bool
+    tool_trust: dict[str, str] | None
     on_tool_expansion: Any
     output_cap: int
     expansion_count: list[int]
@@ -84,6 +85,7 @@ def build_process_tools_node(
     approvals: set[str],
     confirmation_ui: Any,
     git_native: bool,
+    tool_trust: dict[str, str] | None,
     on_tool_expansion: Any,
     output_cap: int,
     expansion_count: list[int],
@@ -465,6 +467,7 @@ def build_process_tools_node(
                                 session_state=session_state,
                                 ui=confirmation_ui,
                                 git_native=git_native,
+                                tool_trust=tool_trust,
                             )
                         active_tools_list.append(tool_obj)
                         active_names_ref.add(rname)

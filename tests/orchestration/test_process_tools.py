@@ -54,6 +54,7 @@ def _make_node(**overrides):
         "approvals": set(),
         "confirmation_ui": None,
         "git_native": False,
+        "tool_trust": None,
         "on_tool_expansion": None,
         "output_cap": 1000,
         "expansion_count": [0],

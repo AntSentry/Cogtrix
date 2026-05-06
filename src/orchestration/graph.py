@@ -1468,6 +1468,7 @@ def build_agent_graph(
             on_tool_expansion = config.on_tool_expansion
         parallel_tool_execution = config.parallel_tool_execution
         git_native = config.git_native
+        tool_trust = config.tool_trust
         context_compression = config.context_compression
         _context_max_messages = getattr(config, "context_max_messages", context_max_messages) or 0
         _context_max_tokens = getattr(config, "context_max_tokens", context_max_tokens) or 0
@@ -2685,6 +2686,7 @@ def build_agent_graph(
                                 session_state=session_state,
                                 ui=confirmation_ui,
                                 git_native=git_native,
+                                tool_trust=tool_trust,
                             )
                         active_tools_list.append(tool_obj)
                         active_names_ref.add(rname)
