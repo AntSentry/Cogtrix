@@ -986,8 +986,10 @@ class TestInvokeWithTimeout:
 
         # Mock time.sleep to avoid real delays during retry loop
         with patch("src.orchestration.graph.time.sleep"):
-            # Patch concurrent.futures.ThreadPoolExecutor - must be done at import site
-            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+            with patch(
+                "src.orchestration.graph._get_llm_executor",
+                return_value=FakeExecutor(),
+            ):
                 with pytest.raises(RuntimeError):
                     graph.invoke({"messages": [HumanMessage(content="test")]})
 
@@ -1060,7 +1062,10 @@ class TestInvokeWithTimeout:
         tracker = SleepTracker()
 
         with patch("src.orchestration.graph.time.sleep", tracker.sleep):
-            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+            with patch(
+                "src.orchestration.graph._get_llm_executor",
+                return_value=FakeExecutor(),
+            ):
                 with pytest.raises(RuntimeError):
                     graph.invoke({"messages": [HumanMessage(content="test")]})
 
@@ -1137,7 +1142,10 @@ class TestInvokeWithTimeout:
         tracker = SleepTracker()
 
         with patch("src.orchestration.graph.time.sleep", tracker.sleep):
-            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+            with patch(
+                "src.orchestration.graph._get_llm_executor",
+                return_value=FakeExecutor(),
+            ):
                 with pytest.raises(RuntimeError):
                     graph.invoke({"messages": [HumanMessage(content="test")]})
 
@@ -1207,7 +1215,10 @@ class TestInvokeWithTimeout:
         tracker = SleepTracker()
 
         with patch("src.orchestration.graph.time.sleep", tracker.sleep):
-            with patch("concurrent.futures.ThreadPoolExecutor", FakeExecutor):
+            with patch(
+                "src.orchestration.graph._get_llm_executor",
+                return_value=FakeExecutor(),
+            ):
                 with pytest.raises(ValueError) as exc_info:
                     graph.invoke({"messages": [HumanMessage(content="test")]})
 
