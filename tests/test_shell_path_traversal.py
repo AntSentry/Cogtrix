@@ -19,6 +19,7 @@ Related:
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import time
@@ -46,7 +47,7 @@ class TestShellPathTraversal:
 
     def test_legitimate_command_with_specified_working_dir(self) -> None:
         """A command with a valid working_directory works correctly."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "file.txt").write_text("legitimate content")
             result = execute_shell_command("cat file.txt", working_directory=str(root))
@@ -65,7 +66,7 @@ class TestShellPathTraversal:
         This documents the path traversal gap: the shell tool does not
         validate paths embedded in the *command* string itself.
         """
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "secret.txt").write_text("TOP SECRET")
             sub = root / "sub"
@@ -78,7 +79,7 @@ class TestShellPathTraversal:
 
     def test_multiple_parent_dir_traversal_in_command(self) -> None:
         """``../../`` traverses multiple directory levels."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "nested_secret.txt").write_text("NESTED SECRET")
             deep_nested = root / "a" / "b"
@@ -97,7 +98,7 @@ class TestShellPathTraversal:
         The shell tool has no check that the command's target falls
         within an allowed directory root.
         """
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "data.txt").write_text("absolute-target")
             result = execute_shell_command(f"cat {root}/data.txt")
@@ -124,7 +125,7 @@ class TestShellPathTraversal:
         working_directory itself cannot be a traversal vector.  Only
         paths embedded in the *command* string can escape.
         """
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "data.txt").write_text("resolved-file")
             sub = root / "sub"
@@ -141,7 +142,8 @@ class TestShellPathTraversal:
     def test_nonexistent_working_directory_rejected(self) -> None:
         """A nonexistent working_directory is rejected with a clear error."""
         result = execute_shell_command("ls", working_directory="/nonexistent/path/xyz")
-        assert "Error: Working directory does not exist" in result
+        assert "Error:" in result
+        assert "outside allowed directories" in result or "does not exist" in result
 
     # ── Edge cases ────────────────────────────────────────────────────────
 
@@ -178,7 +180,7 @@ class TestShellInjectionVectors:
 
     def test_semicolon_chaining_executes_second_command(self) -> None:
         """``cmd1; cmd2`` runs both commands regardless of exit code."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "secret.txt").write_text("CHAINED SECRET")
             sub = root / "sub"
@@ -192,7 +194,7 @@ class TestShellInjectionVectors:
 
     def test_double_ampersand_chaining_executes_second_command(self) -> None:
         """``cmd1 && cmd2`` runs cmd2 when cmd1 succeeds."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "secret.txt").write_text("AND SECRET")
             sub = root / "sub"
@@ -206,7 +208,7 @@ class TestShellInjectionVectors:
 
     def test_double_pipe_chaining_executes_second_command(self) -> None:
         """``cmd1 || cmd2`` runs cmd2 when cmd1 fails."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "secret.txt").write_text("OR SECRET")
             sub = root / "sub"
@@ -220,7 +222,7 @@ class TestShellInjectionVectors:
 
     def test_pipe_to_second_command_reads_outside_working_dir(self) -> None:
         """A pipe can transport data from a traversal source."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "secret.txt").write_text("PIPE SECRET")
             sub = root / "sub"
@@ -234,7 +236,7 @@ class TestShellInjectionVectors:
 
     def test_input_redirect_reads_arbitrary_file(self) -> None:
         """``< /path`` redirects an arbitrary file into stdin."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
             root = Path(tmpdir)
             (root / "secret.txt").write_text("REDIRECT SECRET")
             sub = root / "sub"
