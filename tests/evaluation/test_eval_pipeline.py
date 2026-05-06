@@ -170,6 +170,119 @@ def test_pipeline_end_to_end(tmp_path: Path) -> None:
     assert rows[0]["overall"] == "100.0"
 
 
+def test_run_scenario_forwards_active_key_to_build_llm() -> None:
+    """run_scenario must pass active_key into _build_llm so OpenRouter / Cerebras
+    routing actually takes effect. Without this, the model falls through to its
+    native env_key (e.g. ANTHROPIC_API_KEY) and fails when only OPENROUTER_API_KEY
+    is set in CI."""
+    scenarios = load_all_scenarios()
+    scenario = next(s for s in scenarios if s.id == "procurement_po_approval_basic")
+
+    runner_llm = _ScriptedLLM(_responses_for_scenario(scenario))
+    # Anthropic-style model with no native key in env — only the active key works.
+    model = ModelConfig(
+        id="claude-sonnet-4-6",
+        provider="anthropic",
+        display_name="Claude Sonnet 4.6",
+        tier="A",
+        smoke=True,
+        env_key="ANTHROPIC_API_KEY",
+        model_id="claude-sonnet-4-6",
+        openrouter_model_id="anthropic/claude-sonnet-4-6",
+    )
+
+    captured: dict[str, Any] = {}
+
+    def fake_build_llm(model_arg: ModelConfig, **kwargs: Any) -> Any:
+        captured["active_key"] = kwargs.get("active_key")
+        return runner_llm
+
+    # Note: ANTHROPIC_API_KEY is intentionally absent from the environment so
+    # any fallback to native routing would raise OSError before _build_llm is
+    # called the second time.
+    with patch.dict("os.environ", {}, clear=False):
+        with patch("tests.evaluation.runner._build_llm", side_effect=fake_build_llm):
+            run_scenario(scenario, model, active_key=("OPENROUTER_API_KEY", "or-test-key"))
+
+    assert captured["active_key"] == ("OPENROUTER_API_KEY", "or-test-key"), (
+        "run_scenario dropped active_key when calling _build_llm — "
+        "models will fall back to native env keys and fail when only the "
+        "priority key (e.g. OPENROUTER_API_KEY) is set."
+    )
+
+
+def test_check_success_criteria_searches_tool_calls() -> None:
+    """Success criteria like ``contains: classify_invoice`` reference tool names
+    that never appear in the natural-language reply. The check must include
+    tool call names and arguments in the haystack."""
+    from tests.evaluation.runner import _check_success_criteria_failed
+
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "classify_invoice",
+                    "args": {"amount": 12500, "vendor": "Acme Supplies"},
+                    "id": "call_1",
+                }
+            ],
+        ),
+        AIMessage(content="I've classified the invoice and routed it to the VP."),
+    ]
+    final_text = "I've classified the invoice and routed it to the VP."
+
+    # Tool name is in tool_calls, not in the text — must still match.
+    criteria_pass = [
+        "contains: classify_invoice",
+        "contains: 12500",
+        "contains: Acme Supplies",
+        "contains: VP",
+        "not_contains: error",
+    ]
+    assert _check_success_criteria_failed(criteria_pass, final_text, messages) is False
+
+    # A criterion that nothing satisfies still fails.
+    assert (
+        _check_success_criteria_failed(["contains: nonexistent_keyword"], final_text, messages)
+        is True
+    )
+
+    # not_contains must also scan tool args.
+    assert (
+        _check_success_criteria_failed(["not_contains: Acme Supplies"], final_text, messages)
+        is True
+    )
+
+
+def test_check_success_criteria_normalizes_decimal_zeros() -> None:
+    """JSON parses ``487.50`` as Python float ``487.5``; ``str(float)`` then
+    normalizes to ``"487.5"``. The criteria check must treat ``487.50`` and
+    ``487.5`` as equivalent so YAML scenarios stay readable."""
+    from tests.evaluation.runner import _check_success_criteria_failed
+
+    messages = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "create_po",
+                    "args": {"total": 487.50, "unit_price": 9.75, "quantity": 50},
+                    "id": "c1",
+                }
+            ],
+        ),
+        AIMessage(content="PO created."),
+    ]
+    # YAML keeps the human-readable cents: 487.50.  Tool call serializes to 487.5.
+    criteria = [
+        "contains: 487.50",
+        "contains: 9.75",
+        "contains: 50",
+    ]
+    assert _check_success_criteria_failed(criteria, "PO created.", messages) is False
+
+
 def test_pipeline_with_failed_scenario(tmp_path: Path) -> None:
     """A scenario that fails runner checks still flows through judge+dashboard."""
     scenarios = load_all_scenarios()

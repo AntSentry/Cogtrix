@@ -487,55 +487,72 @@ class TestCallModelStuckDetection:
         assert any("THINKING BREAK" in m.content for m in captured_msgs)
 
     def test_polling_loop_detected_for_repeated_tool_calls(self):
-        """Repeated tool calls in a row should trigger polling loop warning."""
+        """Repeated tool calls in a row should trigger an advisory + arm
+        the thinking break for the next round.
+
+        Without arming the break, models that ignore the advisory (observed
+        with Llama 3.3 70B on the Gate 2 finance scenario) loop until the
+        graph hits its recursion_limit, because the duplicate-call cache
+        returns success-shaped ToolMessages so ``_consecutive_errors`` never
+        advances and no other escalation fires.
+        """
         captured_msgs: list = []
 
         def capture_invoke(llm_obj, msgs, config, timeout):
             captured_msgs.extend(msgs)
-            # Simulate a response with repeated tool calls
             return AIMessage(
                 content="response",
                 tool_calls=[
                     {"name": "repeated_tool", "args": {}, "id": "tc1"},
-                    {"name": "repeated_tool", "args": {}, "id": "tc2"},
-                    {"name": "repeated_tool", "args": {}, "id": "tc3"},
                 ],
             )
 
         llm = MagicMock()
         llm.bind_tools.return_value = llm
+
+        # Pass the force_thinking_break list by reference so we can read it
+        # back after the node runs.
+        force_thinking_break: list[bool] = [False]
         node = _make_node(
             llm=llm,
             active_tools_list=[],
+            force_thinking_break=force_thinking_break,
             maybe_compress=lambda msgs: msgs,
             invoke_with_timeout=capture_invoke,
         )
-        # Create state with 3+ consecutive tool calls to trigger polling loop detection
+        # 3 consecutive ToolMessages with the same name triggers detection.
         state = _make_state(
             [
                 HumanMessage(content="hello"),
                 AIMessage(
-                    content="response",
-                    tool_calls=[{"name": "repeated_tool", "args": {}, "id": "tc1"}],
+                    content="r1", tool_calls=[{"name": "repeated_tool", "args": {}, "id": "tc1"}]
                 ),
-                ToolMessage(content="result1", tool_call_id="tc1"),
+                ToolMessage(content="result1", tool_call_id="tc1", name="repeated_tool"),
                 AIMessage(
-                    content="response",
-                    tool_calls=[{"name": "repeated_tool", "args": {}, "id": "tc2"}],
+                    content="r2", tool_calls=[{"name": "repeated_tool", "args": {}, "id": "tc2"}]
                 ),
-                ToolMessage(content="result2", tool_call_id="tc2"),
+                ToolMessage(content="result2", tool_call_id="tc2", name="repeated_tool"),
                 AIMessage(
-                    content="response",
-                    tool_calls=[{"name": "repeated_tool", "args": {}, "id": "tc3"}],
+                    content="r3", tool_calls=[{"name": "repeated_tool", "args": {}, "id": "tc3"}]
                 ),
-                ToolMessage(content="result3", tool_call_id="tc3"),
+                ToolMessage(content="result3", tool_call_id="tc3", name="repeated_tool"),
             ]
         )
 
         node(state, {})
 
-        # Check that polling loop detection message was added to LLM input
-        assert any("polling loop" in m.content.lower() for m in captured_msgs)
+        # An advisory was injected naming the stuck tool.
+        assert any(
+            "in a row" in m.content.lower() and "repeated_tool" in m.content for m in captured_msgs
+        ), f"Expected polling-loop advisory naming 'repeated_tool'; got {[m.content for m in captured_msgs]}"
+
+        # The thinking-break flag was armed for the next call_model round so
+        # the loop can definitively be broken even if the model ignores the
+        # advisory and calls the same tool again.
+        assert force_thinking_break[0] is True, (
+            "Polling-loop detection must arm _force_thinking_break so the "
+            "next call_model round forces a tool-less, text-only response."
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────────

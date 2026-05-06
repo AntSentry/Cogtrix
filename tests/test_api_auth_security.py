@@ -752,8 +752,10 @@ class TestOwnershipEnforcement:
             f"/api/v1/sessions/{session_id}",
             headers={"Authorization": f"Bearer {admin_access}"},
         )
-        # Admin should get 200 (or 404 if session registry is not initialized, not 403)
-        assert resp.status_code != 403
+        # Admin should get 200 with the session data
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["id"] == session_id
 
 
 # ---------------------------------------------------------------------------
@@ -787,8 +789,10 @@ class TestAdminOnlyEndpoints:
             json={"debug": False},
             headers={"Authorization": f"Bearer {admin_access}"},
         )
-        # Admin may get 200 or 500 (config not available in test), never 403
-        assert resp.status_code != 403
+        # Admin should get 200 with the updated config snapshot
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert "debug" in data
 
     def test_reload_config_non_admin_returns_403(self, client: TestClient) -> None:
         _, user_access = self._admin_and_user_tokens(client, "rc")
@@ -805,7 +809,10 @@ class TestAdminOnlyEndpoints:
             "/api/v1/config/reload",
             headers={"Authorization": f"Bearer {admin_access}"},
         )
-        assert resp.status_code != 403
+        # Admin should get 200 with reload confirmation
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["reloaded"] is True
 
     def test_system_debug_non_admin_returns_403(self, client: TestClient) -> None:
         _, user_access = self._admin_and_user_tokens(client, "sd")
