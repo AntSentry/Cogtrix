@@ -597,7 +597,10 @@ class ReasoningMemoryManager(BaseMemoryManager):
             "Think step-by-step, document reasoning and decisions. "
             "When given a multi-step task: break it down, execute each part, "
             "then synthesize results into a complete deliverable. "
-            "Flag assumptions but keep working toward the goal."
+            "Flag assumptions but keep working toward the goal. "
+            "When asked to check, look up, find, search for, or verify anything, "
+            "start doing it immediately using available tools — never ask whether "
+            "the user wants you to search versus explaining how to search."
         )
 
     def clear(self) -> None:
