@@ -21,6 +21,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from src.api.rag_index import load_faiss_store_safe, save_faiss_store
+
 log = logging.getLogger("cogtrix")
 
 _EXTRACTION_MAX_WORKERS = 2
@@ -254,11 +256,11 @@ class SharedKnowledgeStore:
             self._schedule_faiss_save()
 
     def _write_faiss_index(self) -> None:
-        """Write the FAISS index and metadata to disk."""
+        """Write the FAISS index and metadata to disk (safe raw FAISS format)."""
         try:
             idx_dir = Path(self._faiss_index_dir)
             idx_dir.mkdir(parents=True, exist_ok=True)
-            self._vectorstore.save_local(str(idx_dir))
+            save_faiss_store(self._vectorstore, idx_dir)
             meta = {"embedding_model": self._embedding_tag}
             (idx_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
             self._faiss_last_save = time.monotonic()
@@ -489,15 +491,11 @@ class SharedKnowledgeStore:
 
             if meta.get("embedding_model") == self._embedding_tag:
                 try:
-                    from langchain_community.vectorstores import FAISS
-
-                    self._vectorstore = FAISS.load_local(
-                        str(idx_dir),
-                        self._embedding_fn,
-                        allow_dangerous_deserialization=True,
-                    )
-                    log.debug("Knowledge store: loaded FAISS index from %s", idx_dir)
-                    return
+                    self._vectorstore = load_faiss_store_safe(idx_dir, self._embedding_fn)
+                    if self._vectorstore is not None:
+                        log.debug("Knowledge store: loaded FAISS index from %s", idx_dir)
+                        return
+                    log.debug("Knowledge store: index not loadable from %s", idx_dir)
                 except Exception as exc:
                     log.debug("Knowledge store: failed to load FAISS index: %s", exc)
             else:

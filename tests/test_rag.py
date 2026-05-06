@@ -147,6 +147,7 @@ class TestSaveToKnowledgeBaseFaiss:
             patch("src.tools.rag.FAISS_AVAILABLE", True),
             patch("src.tools.rag._get_embeddings", return_value=mock_embeddings),
             patch("src.tools.rag.FAISS") as mock_faiss_cls,
+            patch("src.tools.rag.save_faiss_store") as mock_save,
         ):
             mock_faiss_cls.from_documents.return_value = mock_store
 
@@ -154,7 +155,7 @@ class TestSaveToKnowledgeBaseFaiss:
 
         assert result == "Saved to knowledge base."
         mock_faiss_cls.from_documents.assert_called_once()
-        mock_store.save_local.assert_called_once()
+        mock_save.assert_called_once()
 
     @pytest.mark.usefixtures("_restore_rag_config")
     def test_appends_to_existing_index(self, tmp_path: Path) -> None:
@@ -173,16 +174,15 @@ class TestSaveToKnowledgeBaseFaiss:
         with (
             patch("src.tools.rag.FAISS_AVAILABLE", True),
             patch("src.tools.rag._get_embeddings", return_value=mock_embeddings),
-            patch("src.tools.rag.FAISS") as mock_faiss_cls,
+            patch("src.tools.rag.load_faiss_store_safe", return_value=mock_store) as mock_load,
+            patch("src.tools.rag.save_faiss_store") as mock_save,
         ):
-            mock_faiss_cls.load_local.return_value = mock_store
-
             result = save_to_knowledge_base("Appended fact.")
 
         assert result == "Saved to knowledge base."
-        mock_faiss_cls.load_local.assert_called_once()
+        mock_load.assert_called_once()
         mock_store.add_documents.assert_called_once()
-        mock_store.save_local.assert_called_once()
+        mock_save.assert_called_once()
 
     @pytest.mark.usefixtures("_restore_rag_config")
     def test_exception_returns_error_string(self, tmp_path: Path) -> None:
