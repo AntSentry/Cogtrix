@@ -485,8 +485,8 @@ class TestConfirmationLockScope:
         reg.requires_confirmation.return_value = confirms
         return reg
 
-    def test_per_thread_locks_are_distinct(self):
-        """Each thread receives a distinct lock object."""
+    def test_confirmation_lock_is_shared_across_threads(self):
+        """All threads receive the same shared lock object (#1001)."""
         lock_a = _get_confirmation_lock()
         lock_b = _get_confirmation_lock()
         # Same thread -> same lock
@@ -505,9 +505,9 @@ class TestConfirmationLockScope:
         t2.join()
 
         assert len(locks) == 2
-        assert locks[0] is not locks[1]
-        assert locks[0] is not lock_a
-        assert locks[1] is not lock_a
+        # Regression #1001: was "is not" — per-thread locks failed to protect shared approvals set
+        assert locks[0] is locks[1]
+        assert locks[0] is lock_a
 
     def test_concurrent_sessions_do_not_block(self):
         """A slow prompt in session A must not block tool execution in session B."""
@@ -594,3 +594,41 @@ class TestConfirmationLockScope:
         assert not errors
         assert "test_tool" in approvals
         assert ss.deny_all is False
+
+    def test_second_thread_skips_prompt_after_first_approves(self):
+        """Regression #1001: after thread A approves, thread B must not prompt again."""
+        from unittest.mock import patch
+
+        tool = self._make_tool("test_tool")
+        reg = self._make_registry(confirms=True)
+        ss = SessionState()
+        approvals: set[str] = set()
+
+        prompt_count = 0
+
+        def counting_prompt(name, inp, ui):
+            nonlocal prompt_count
+            prompt_count += 1
+            return run_confirmation_prompt(name, inp, ui)
+
+        wrapped = create_safe_tool_wrapper(
+            tool, "test_tool", reg, approvals, session_state=ss, ui=_StubUI("a")
+        )
+
+        def run():
+            with patch("src.agent.safety.run_confirmation_prompt", counting_prompt):
+                wrapped.invoke({})
+
+        # Thread A runs to completion
+        run()
+        assert prompt_count == 1
+        assert "test_tool" in approvals
+
+        # Thread B starts after A has fully added to approvals
+        t2 = threading.Thread(target=run)
+        t2.start()
+        t2.join()
+
+        # With shared lock, B sees the approval and skips prompting.
+        # With old per-thread lock, B would prompt again (prompt_count == 2).
+        assert prompt_count == 1, f"expected 1 prompt, got {prompt_count}"

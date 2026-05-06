@@ -127,14 +127,12 @@ class UserCancelledRun(Exception):
 
 LAST_KEYS: frozenset[str] = frozenset({"content", "body", "text", "code", "data"})
 
-_confirmation_lock_local = threading.local()
+_confirmation_lock = threading.Lock()
 
 
 def _get_confirmation_lock() -> threading.Lock:
-    """Return a per-thread lock so concurrent sessions do not block each other."""
-    if not hasattr(_confirmation_lock_local, "lock"):
-        _confirmation_lock_local.lock = threading.Lock()
-    return _confirmation_lock_local.lock
+    """Return the shared confirmation lock to protect the approvals set."""
+    return _confirmation_lock
 
 
 _DIFF_TOOL_NAMES = frozenset({"write_file", "patch_file"})
