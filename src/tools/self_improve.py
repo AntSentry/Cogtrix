@@ -263,7 +263,7 @@ class SelfImproveInput(BaseModel):
     target: str = Field(
         default="src/",
         description=(
-            "Directory or file to scan for issues " "(must be within the working directory)."
+            "Directory or file to scan for issues (must be within the working directory)."
         ),
     )
     max_fixes: int = Field(
@@ -322,9 +322,20 @@ def self_improve(
     ruff_findings = _parse_ruff(ruff_out, max_fixes)
     bandit_findings = _parse_bandit(bandit_out, max_fixes)
 
+    # Surface linter failures that produced no parseable findings.
+    warnings: list[str] = []
+    if _ruff_rc != 0 and not ruff_findings:
+        warnings.append(f"Warning: ruff exited with code {_ruff_rc}. stderr: {_ruff_err[:200]}")
+    if _bandit_rc != 0 and not bandit_findings:
+        warnings.append(
+            f"Warning: bandit exited with code {_bandit_rc}. stderr: {_bandit_err[:200]}"
+        )
+
     combined = _deduplicate(ruff_findings + bandit_findings)[:max_fixes]
 
     if not combined:
+        if warnings:
+            return "\n".join(warnings)
         return f"No issues found in {target}. Nothing to improve."
 
     # ── 3. Dry-run: report findings and exit ───────────────────────────────────
@@ -332,6 +343,8 @@ def self_improve(
         lines = [f"Dry-run findings in {target} ({len(combined)} issue(s)):"]
         for f in combined:
             lines.append(f"  [{f.linter}] {f.file}:{f.line} [{f.code}] {f.message}")
+        if warnings:
+            lines.extend([""] + warnings)
         return "\n".join(lines)
 
     # ── 4. Patch phase ─────────────────────────────────────────────────────────
@@ -441,6 +454,8 @@ def self_improve(
         f"  Reverted: {len(reverted)} (tests failed)",
         f"  Skipped:  {len(skipped)} (LLM or file errors)",
     ]
+    if warnings:
+        lines.extend([""] + warnings)
     if auto_commit:
         if committed:
             lines.append(f"  Committed: {len(patched_files)} file(s)")

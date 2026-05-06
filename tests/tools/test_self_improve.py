@@ -220,6 +220,65 @@ class TestDetectPhase:
             mod.self_improve(target=str(tmp_path))
         mock_llm.assert_not_called()
 
+    def test_bandit_nonzero_rc_empty_output_warns(self, tmp_path: Path, monkeypatch):
+        import src.tools.self_improve as mod
+
+        monkeypatch.chdir(tmp_path)
+        mod._config = _DUMMY_CONFIG
+        with patch("src.tools.self_improve._run") as mock_run:
+            mock_run.side_effect = lambda cmd, **kw: (
+                (0, "[]", "") if "ruff" in cmd else (127, "", "command not found: bandit")
+            )
+            result = mod.self_improve(target=str(tmp_path))
+        assert "No issues found" not in result
+        assert "bandit exited with code 127" in result
+        assert "command not found" in result
+
+    def test_ruff_nonzero_rc_empty_output_warns(self, tmp_path: Path, monkeypatch):
+        import src.tools.self_improve as mod
+
+        monkeypatch.chdir(tmp_path)
+        mod._config = _DUMMY_CONFIG
+        with patch("src.tools.self_improve._run") as mock_run:
+            mock_run.side_effect = lambda cmd, **kw: (
+                (127, "", "command not found: ruff") if "ruff" in cmd else (0, '{"results":[]}', "")
+            )
+            result = mod.self_improve(target=str(tmp_path))
+        assert "No issues found" not in result
+        assert "ruff exited with code 127" in result
+        assert "command not found" in result
+
+    def test_both_linters_nonzero_rc_warns(self, tmp_path: Path, monkeypatch):
+        import src.tools.self_improve as mod
+
+        monkeypatch.chdir(tmp_path)
+        mod._config = _DUMMY_CONFIG
+        with patch("src.tools.self_improve._run") as mock_run:
+            mock_run.side_effect = lambda cmd, **kw: (
+                (127, "", "command not found: ruff") if "ruff" in cmd else (1, "", "bandit crashed")
+            )
+            result = mod.self_improve(target=str(tmp_path))
+        assert "ruff exited with code 127" in result
+        assert "bandit exited with code 1" in result
+
+    def test_nonzero_rc_with_valid_findings_no_warning(self, tmp_path: Path, monkeypatch):
+        import src.tools.self_improve as mod
+
+        monkeypatch.chdir(tmp_path)
+        mod._config = _DUMMY_CONFIG
+        ruff_out = _ruff_stdout([_RUFF_ISSUE])
+        with (
+            patch("src.tools.self_improve._run") as mock_run,
+            patch("src.tools.self_improve.create_chat_model_from_configs") as mock_llm,
+        ):
+            mock_run.side_effect = lambda cmd, **kw: (
+                (1, ruff_out, "") if "ruff" in cmd else (0, '{"results":[]}', "")
+            )
+            result = mod.self_improve(target=str(tmp_path), dry_run=True)
+        assert "Warning: ruff exited" not in result
+        assert "E501" in result
+        mock_llm.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Tests: dry_run
