@@ -956,12 +956,15 @@ def _expand_at_references(text: str) -> tuple[str, list[str]]:
             count[0] += 1
             lines = [f"[Directory: {ref}]"]
             try:
-                all_entries = sorted(path.rglob("*"))
+                all_entries = sorted(path.rglob("*", recurse_symlinks=False))
                 for entry in all_entries[:60]:
-                    if entry.is_file():
+                    if _should_include_entry(entry, path):
                         rel = entry.relative_to(path)
-                        size = entry.stat().st_size
-                        lines.append(f"  {rel}  ({size:,} bytes)")
+                        if entry.is_file():
+                            size = entry.stat().st_size
+                            lines.append(f"  {rel}  ({size:,} bytes)")
+                        elif entry.is_dir():
+                            lines.append(f"  {rel}/")
                 if len(all_entries) > 60:
                     lines.append("  ... (truncated)")
             except OSError:
@@ -985,6 +988,32 @@ def _expand_at_references(text: str) -> tuple[str, list[str]]:
 
     expanded = _AT_FILE_RE.sub(_replace, text)
     return expanded, injected
+
+
+def _should_include_entry(entry: Path, root: Path) -> bool:
+    """Check if an entry should be included in directory listing.
+
+    Applies bounded traversal rules:
+    - Hidden files (dotfiles) are excluded
+    - Directory depth limited to 3 levels
+    - Symlinks to directories are excluded to prevent infinite loops
+    """
+    # Skip hidden files (dotfiles)
+    if entry.name.startswith("."):
+        return False
+
+    # Depth check: relative path must have at most 3 directory components
+    # e.g., level1/file.txt has 1 dir component, level1/level2/file.txt has 2
+    rel = entry.relative_to(root)
+    dir_parts = rel.parts[:-1] if rel.parts else ()
+    if len(dir_parts) > 3:
+        return False
+
+    # Skip symlinks to directories to prevent infinite loops
+    if entry.is_symlink() and entry.is_dir():
+        return False
+
+    return True
 
 
 def _cleanup():
@@ -3825,7 +3854,7 @@ def main():
         prov = (
             model_config.provider
             if model_config
-            else provider_config.name if provider_config else "unknown"
+            else (provider_config.name if provider_config else "unknown")
         )
         log_error(e, context=f"Provider '{prov}' not available", include_trace=True)
         print(f"\n⚠️  Provider '{prov}' not available: {e}")
