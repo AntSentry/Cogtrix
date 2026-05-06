@@ -364,8 +364,10 @@ def test_start_db_span_truncates_query(monkeypatch):
 
     monkeypatch.setattr("src.observability.tracing.trace.get_tracer", lambda name: tracer)
 
-    # Create a long query with potential PII
-    long_query = "SELECT password, api_key, secret FROM users WHERE id = 1"
+    # Create a query with actual secret values that _SENSITIVE_RE can match
+    long_query = (
+        "SELECT * FROM users WHERE api_key = 'super_secret_key' AND password = 'hunter2_password'"
+    )
     with start_db_span(
         long_query,
         attributes={"db.rows_affected": 5},
@@ -376,15 +378,14 @@ def test_start_db_span_truncates_query(monkeypatch):
     assert len(spans) == 1
     span = spans[0]
     # Truncation should happen for queries over 500 chars (long_query is shorter)
-    # Secrets should be scrubbed - the _scrub_secrets function should replace them
+    # Secret values should be scrubbed - the _scrub_secrets function should replace them
     db_statement = span.attributes["db.statement"]
-    # Check that sensitive data patterns are replaced with REDACTED
-    assert "api_key" not in db_statement
-    assert "password" not in db_statement
-    assert "secret" not in db_statement
+    # Check that actual secret values are replaced with REDACTED
+    assert "super_secret_key" not in db_statement
+    assert "hunter2_password" not in db_statement
     # Verify the scrubbed statement contains expected structure
     assert "SELECT" in db_statement
-    assert "FROM users WHERE id = 1" in db_statement
+    assert "FROM users WHERE" in db_statement
 
 
 def test_start_mcp_span(monkeypatch):
