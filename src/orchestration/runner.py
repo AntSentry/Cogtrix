@@ -106,22 +106,32 @@ def _merge_compression_cache(
         target_cache.popitem(last=False)
 
 
-def _drain_background_compression_jobs() -> None:
-    """Merge any finished warm-up jobs into their target caches without waiting."""
+def _drain_background_compression_jobs(
+    target_cache: OrderedDict[str, str] | None = None,
+) -> None:
+    """Merge any finished warm-up jobs into their target caches without waiting.
+
+    When *target_cache* is supplied, only jobs queued for that exact cache
+    object are processed.  This prevents one API session's ``finally`` block
+    from draining jobs belonging to another concurrent session.
+    """
     log = get_logger()
     finished: list[tuple[Future[OrderedDict[str, str]], OrderedDict[str, str]]] = []
     with _cache_lock:
         if not _pending_background_compression_jobs:
             return
         still_pending: list[tuple[Future[OrderedDict[str, str]], OrderedDict[str, str]]] = []
-        for future, target_cache in _pending_background_compression_jobs:
+        for future, job_target_cache in _pending_background_compression_jobs:
+            if target_cache is not None and job_target_cache is not target_cache:
+                still_pending.append((future, job_target_cache))
+                continue
             if future.done():
-                finished.append((future, target_cache))
+                finished.append((future, job_target_cache))
             else:
-                still_pending.append((future, target_cache))
+                still_pending.append((future, job_target_cache))
         _pending_background_compression_jobs[:] = still_pending
 
-    for future, target_cache in finished:
+    for future, job_target_cache in finished:
         try:
             snapshot = future.result()
         except Exception as exc:  # pragma: no cover - defensive background logging
@@ -129,7 +139,7 @@ def _drain_background_compression_jobs() -> None:
             continue
         if snapshot:
             with _cache_lock:
-                _merge_compression_cache(target_cache, snapshot)
+                _merge_compression_cache(job_target_cache, snapshot)
 
 
 def _queue_background_compression(
@@ -1197,7 +1207,7 @@ def run_agent(
 
             return recover_from_step_limit(graph, result, input_messages, invoke_config, log)
         finally:
-            _drain_background_compression_jobs()
+            _drain_background_compression_jobs(compression_cache_target)
             if use_per_session_caches:
                 # Merge local snapshots back into the per-session caches.
                 if config.bound_cache is None or config.compression_cache is None:

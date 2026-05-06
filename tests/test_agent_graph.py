@@ -947,6 +947,39 @@ class TestRunAgent:
         with runner_mod._cache_lock:
             assert not runner_mod._pending_background_compression_jobs
 
+    def test_drain_with_target_cache_only_drains_matching_jobs(self):
+        """Per-session drain must not steal jobs from other sessions (#901)."""
+        from src.orchestration import runner as runner_mod
+
+        cache_a: OrderedDict[str, str] = OrderedDict()
+        cache_b: OrderedDict[str, str] = OrderedDict()
+        snapshot_a: OrderedDict[str, str] = OrderedDict([("key_a", "val_a")])
+        snapshot_b: OrderedDict[str, str] = OrderedDict([("key_b", "val_b")])
+
+        future_a: concurrent.futures.Future[OrderedDict[str, str]] = concurrent.futures.Future()
+        future_a.set_result(snapshot_a)
+        future_b: concurrent.futures.Future[OrderedDict[str, str]] = concurrent.futures.Future()
+        future_b.set_result(snapshot_b)
+
+        with runner_mod._cache_lock:
+            runner_mod._pending_background_compression_jobs.append((future_a, cache_a))
+            runner_mod._pending_background_compression_jobs.append((future_b, cache_b))
+
+        # Drain only jobs for cache_a — cache_b's job must remain pending.
+        runner_mod._drain_background_compression_jobs(cache_a)
+
+        assert cache_a["key_a"] == "val_a"
+        assert "key_b" not in cache_b
+        with runner_mod._cache_lock:
+            assert len(runner_mod._pending_background_compression_jobs) == 1
+            assert runner_mod._pending_background_compression_jobs[0][1] is cache_b
+
+        # Cleanup — drain the remaining job.
+        runner_mod._drain_background_compression_jobs(cache_b)
+        assert cache_b["key_b"] == "val_b"
+        with runner_mod._cache_lock:
+            assert not runner_mod._pending_background_compression_jobs
+
     def test_drain_runs_before_cache_snapshot_so_warm_up_visible(self):
         """Drain must happen before the local_compression_cache snapshot so that
         background warm-up results are included in the current turn's cache (#252)."""
