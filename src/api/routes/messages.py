@@ -54,6 +54,7 @@ from src.api.auth import (
 from src.api.db.engine import AsyncSessionLocal, get_db
 from src.api.db.models import Message
 from src.api.db.repositories.messages import MessageRepository
+from src.api.plan_enforcement import maybe_require_api_call_capacity
 from src.api.schemas.common import APIResponse, CursorPage
 from src.api.schemas.message import ClearHistoryRequest, MessageOut, SendMessageRequest, SyncTurnOut
 from src.api.turn_runner import run_message_turn
@@ -155,6 +156,7 @@ async def send_message(
     response: Response,
     db: AsyncSession = Depends(get_db),
     current_user: TokenData = Depends(get_current_user),
+    _plan: None = Depends(maybe_require_api_call_capacity),
     sync: bool = Query(
         default=False,
         description=(
