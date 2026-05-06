@@ -2757,19 +2757,20 @@ def build_agent_graph(
             active_tools_list[:] = [
                 t for t in active_tools_list if getattr(t, "name", "") != "request_tools"
             ]
-            _tool_lookup.pop("request_tools", None)
-            releasable = active_names_ref - protected - {"request_tools"}
-            if _available_tools_ref[0] or releasable:
-                rt = create_request_tools_tool(
-                    _available_tools_ref[0],
-                    tool_catalog,
-                    active_names=active_names_ref,
-                    protected_names=protected,
-                    denials=session_state.get_denials_snapshot(),
-                )
-                if rt:
-                    active_tools_list.append(rt)
-                    _tool_lookup["request_tools"] = rt
+            with _tool_budget_lock:
+                _tool_lookup.pop("request_tools", None)
+                releasable = active_names_ref - protected - {"request_tools"}
+                if _available_tools_ref[0] or releasable:
+                    rt = create_request_tools_tool(
+                        _available_tools_ref[0],
+                        tool_catalog,
+                        active_names=active_names_ref,
+                        protected_names=protected,
+                        denials=session_state.get_denials_snapshot(),
+                    )
+                    if rt:
+                        active_tools_list.append(rt)
+                        _tool_lookup["request_tools"] = rt
 
             configure_delegate_tools(active_tools_list, _available_tools_ref[0])
 
