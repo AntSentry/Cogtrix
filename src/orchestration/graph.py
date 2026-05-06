@@ -61,6 +61,10 @@ _HISTORY_TOOL_MESSAGE_CAP_CHARS = 30_000
 _TOOL_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
 _TOOL_EXECUTOR_LOCK = threading.Lock()
 
+_LLM_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
+_LLM_EXECUTOR_LOCK = threading.Lock()
+_LLM_EXECUTOR_WORKERS = 4
+
 
 def _get_tool_executor() -> concurrent.futures.ThreadPoolExecutor:
     """Return the module-level parallel tool executor, creating it on first use."""
@@ -74,6 +78,25 @@ def _get_tool_executor() -> concurrent.futures.ThreadPoolExecutor:
                 )
                 atexit.register(_TOOL_EXECUTOR.shutdown, wait=False, cancel_futures=True)
     return _TOOL_EXECUTOR
+
+
+def _get_llm_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """Return the module-level LLM executor, creating it on first use.
+
+    Use a shared bounded pool instead of creating a fresh
+    ThreadPoolExecutor per LLM call to avoid thread leakage when
+    calls time out and the underlying OS thread stays blocked in I/O.
+    """
+    global _LLM_EXECUTOR
+    if _LLM_EXECUTOR is None:
+        with _LLM_EXECUTOR_LOCK:
+            if _LLM_EXECUTOR is None:
+                _LLM_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=_LLM_EXECUTOR_WORKERS,
+                    thread_name_prefix="llm",
+                )
+                atexit.register(_LLM_EXECUTOR.shutdown, wait=False, cancel_futures=True)
+    return _LLM_EXECUTOR
 
 
 def _extract_llm_labels(llm: Any) -> tuple[str, str]:
@@ -1818,19 +1841,17 @@ def build_agent_graph(
     def _invoke_with_timeout(_model: Any, _messages: list, _cfg: Any, _timeout: int) -> Any:
         import concurrent.futures as _cf
 
+        _executor = _get_llm_executor()
         last_exc: Exception | None = None
         for _attempt in range(_LLM_MAX_RETRIES):
-            # NOT using `with` (context manager) — __exit__ calls shutdown(wait=True)
-            # which blocks until the hung LLM thread finishes, defeating the timeout.
-            _pool = _cf.ThreadPoolExecutor(max_workers=1)
-            _fut = _pool.submit(_model.invoke, _messages, _cfg)
-            _pool.shutdown(wait=False)  # allow thread to finish naturally; don't block
+            _fut = _executor.submit(_model.invoke, _messages, _cfg)
             try:
                 _timeout_for_attempt = _LLM_RETRY_TIMEOUT if _attempt > 0 else _timeout
                 return _fut.result(timeout=_timeout_for_attempt)
             except _cf.TimeoutError:
-                # Cancel the future to signal the running task to stop and release the thread.
-                # This prevents thread accumulation when LLM calls hang.
+                # Cancel the future so the shared executor can reclaim the
+                # slot.  If the underlying LLM I/O is stuck the OS thread may
+                # continue running, but it is bounded by the pool's max_workers.
                 _fut.cancel()
                 last_exc = RuntimeError(
                     f"LLM backend not responding (timed out after {_timeout_for_attempt}s)"

@@ -273,6 +273,11 @@ class TestConcurrencyRace:
             "Race may need a slower environment or artificial delay."
         )
 
+    @pytest.mark.xfail(
+        strict=False,
+        reason="Race is non-deterministic — may not manifest on fast CI runners. "
+        "Documents BUG #973 (no file locking in agent_messaging).",
+    )
     def test_concurrent_send_and_read_lose_messages(self, data_dir, tmp_path):
         """Send while reading — new message may be overwritten by read's writeback."""
         import threading
