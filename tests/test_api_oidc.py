@@ -13,12 +13,16 @@ Covers:
 - get_current_user OIDC fallback (local fail → OIDC success)
 - get_current_user expired local JWT not retried via OIDC
 - get_current_user both validators fail → 401
+- Async/event-loop safety: validate() must be offloaded via asyncio.to_thread
+- Thread safety: concurrent cache access does not corrupt state
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -514,6 +518,147 @@ class TestConfigOIDCParsing:
         )
         assert cfg.oidc_enabled is True
         assert cfg.oidc_allow_insecure_oidc is True
+
+
+# ===========================================================================
+# Event-loop blocking
+# ===========================================================================
+
+
+class TestEventLoopBlocking:
+    """Verify that OIDCValidator.validate() blocks the event loop when called
+    directly from async code, and that asyncio.to_thread() prevents blocking.
+
+    Regression for PR #1024 — src/api/routes/messages.py called
+    validator.validate(raw_token) directly inside an async handler, freezing
+    the event loop for up to _HTTP_TIMEOUT seconds on every OIDC fallback.
+    """
+
+    @pytest.mark.asyncio
+    async def test_direct_validate_call_blocks_event_loop(self) -> None:
+        """Calling validate() directly from async code blocks the event loop."""
+        token = _make_token(_RSA_KEY)
+        validator = _make_validator()
+        progress = asyncio.Event()
+
+        def _slow_urlopen(*args: Any, **kwargs: Any) -> Any:
+            time.sleep(0.2)
+            return _urlopen_returning(_jwks_body(_RSA_KEY, _KID))()
+
+        async def _background() -> None:
+            await asyncio.sleep(0.01)
+            progress.set()
+
+        with patch(_PATCH_URLOPEN, _slow_urlopen):
+            bg_task = asyncio.create_task(_background())
+            validator.validate(token)
+            # validate() blocked the loop, so background hasn't run yet
+            assert not progress.is_set()
+            await bg_task
+
+        assert progress.is_set()
+
+    @pytest.mark.asyncio
+    async def test_validate_via_to_thread_keeps_loop_responsive(self) -> None:
+        """Offloading validate() via asyncio.to_thread lets other tasks run."""
+        token = _make_token(_RSA_KEY)
+        validator = _make_validator()
+        progress = asyncio.Event()
+
+        def _slow_urlopen(*args: Any, **kwargs: Any) -> Any:
+            time.sleep(0.2)
+            return _urlopen_returning(_jwks_body(_RSA_KEY, _KID))()
+
+        async def _background() -> None:
+            await asyncio.sleep(0.01)
+            progress.set()
+
+        with patch(_PATCH_URLOPEN, _slow_urlopen):
+            bg_task = asyncio.create_task(_background())
+            await asyncio.to_thread(validator.validate, token)
+            # background ran while validate() executed on a worker thread
+            assert progress.is_set()
+            await bg_task
+
+
+# ===========================================================================
+# Thread safety
+# ===========================================================================
+
+
+class TestThreadSafety:
+    """Verify OIDCValidator internal caches tolerate concurrent access."""
+
+    def test_concurrent_validate_calls_with_cache_miss(self) -> None:
+        """Multiple threads with JWKS cache miss should not raise or corrupt state."""
+        token = _make_token(_RSA_KEY)
+        validator = _make_validator()
+        call_count = [0]
+        lock = threading.Lock()
+
+        def _urlopen(url: str, timeout: int = 5) -> Any:
+            with lock:
+                call_count[0] += 1
+            time.sleep(0.01)
+            return _urlopen_returning(_jwks_body(_RSA_KEY, _KID))()
+
+        results: list[Any] = []
+        errors: list[Exception] = []
+
+        def _worker() -> None:
+            try:
+                with patch(_PATCH_URLOPEN, _urlopen):
+                    results.append(validator.validate(token))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_worker) for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert not errors
+        assert len(results) == 10
+        assert all(r["sub"] == "user-123" for r in results)
+        # Duplicate fetches are acceptable; verify no unbounded growth
+        assert 1 <= call_count[0] <= 10
+
+    def test_concurrent_discovery_calls_with_cache_miss(self) -> None:
+        """Multiple threads with discovery cache miss should not raise or corrupt state."""
+        validator = _make_validator(jwks_uri=None)
+        call_count = [0]
+        lock = threading.Lock()
+
+        def _urlopen(url: str, timeout: int = 5) -> Any:
+            with lock:
+                call_count[0] += 1
+            time.sleep(0.01)
+            if "openid-configuration" in url:
+                doc = json.dumps({"jwks_uri": "https://auth.example.com/jwks"}).encode()
+                return _urlopen_returning(doc)()
+            return _urlopen_returning(_jwks_body(_RSA_KEY, _KID))()
+
+        results: list[Any] = []
+        errors: list[Exception] = []
+
+        def _worker() -> None:
+            try:
+                with patch(_PATCH_URLOPEN, _urlopen):
+                    token = _make_token(_RSA_KEY)
+                    results.append(validator.validate(token))
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_worker) for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert not errors
+        assert len(results) == 10
+        assert all(r["sub"] == "user-123" for r in results)
 
 
 # ===========================================================================
