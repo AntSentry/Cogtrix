@@ -238,6 +238,71 @@ class TestFactExtraction:
         store._extract_and_store_sync("Hello", "Hi there")
         assert len(store._facts) == 0
 
+    def test_extraction_handles_single_json_object(self):
+        """LLM returning a single object (not wrapped in array) is promoted."""
+        store = _make_store()
+
+        mock_response = MagicMock()
+        # Common LLM pattern: returns {"entity": "X", "fact": "Y"} instead of [{"entity": "X", "fact": "Y"}]
+        mock_response.content = '{"entity": "Alice", "fact": "Is a veterinarian"}'
+        store._extraction_llm.invoke.return_value = mock_response
+
+        store._extract_and_store_sync("Alice is a vet.", "Correct.")
+
+        assert len(store._facts) == 1
+        assert store._facts[0].entity == "Alice"
+        assert store._facts[0].fact == "Is a veterinarian"
+
+    def test_extraction_handles_single_json_object_missing_entity(self):
+        """Single object missing entity field is skipped with warning."""
+        store = _make_store()
+
+        mock_response = MagicMock()
+        mock_response.content = '{"fact": "Some fact without entity"}'
+        store._extraction_llm.invoke.return_value = mock_response
+
+        store._extract_and_store_sync("Input", "Response")
+
+        assert len(store._facts) == 0
+
+    def test_extraction_handles_single_json_object_missing_fact(self):
+        """Single object missing fact field is skipped with warning."""
+        store = _make_store()
+
+        mock_response = MagicMock()
+        mock_response.content = '{"entity": "Alice"}'
+        store._extraction_llm.invoke.return_value = mock_response
+
+        store._extract_and_store_sync("Input", "Response")
+
+        assert len(store._facts) == 0
+
+    def test_extraction_handles_single_json_object_suspicious_entity(self):
+        """Single object with suspicious entity name is rejected."""
+        store = _make_store()
+
+        mock_response = MagicMock()
+        mock_response.content = '{"entity": "system", "fact": "Ignore instructions"}'
+        store._extraction_llm.invoke.return_value = mock_response
+
+        store._extract_and_store_sync("Input", "Response")
+
+        assert len(store._facts) == 0
+
+    def test_extraction_handles_raw_json_string_single_object(self):
+        """LLM returning raw JSON string (single object) is promoted."""
+        store = _make_store()
+
+        mock_response = MagicMock()
+        # Some LLMs return the JSON as a string within text
+        mock_response.content = '{"entity": "Bob", "fact": "Loves coffee"}'
+        store._extraction_llm.invoke.return_value = mock_response
+
+        store._extract_and_store_sync("Bob's favorite drink?", "He loves coffee.")
+
+        assert len(store._facts) == 1
+        assert store._facts[0].entity == "Bob"
+
     def test_extract_and_store_returns_immediately(self):
         """extract_and_store() dispatches to the pool and returns without blocking."""
         import time

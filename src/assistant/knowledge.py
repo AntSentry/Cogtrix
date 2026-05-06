@@ -329,10 +329,25 @@ class SharedKnowledgeStore:
             response.content if hasattr(response, "content") else str(response)
         ).strip()
 
-        # Extract JSON array from response (may have surrounding text)
+        # Extract JSON array from response (may have surrounding text, code blocks, etc.)
         start = raw_text.find("[")
         end = raw_text.rfind("]")
         if start == -1 or end == -1 or end <= start:
+            # Try to handle single JSON object wrapped in array (common LLM pattern)
+            # e.g., {"entity": "X", "fact": "Y"} -> [{...}]
+            try:
+                single_obj = json.loads(raw_text)
+                if isinstance(single_obj, dict):
+                    entity = str(single_obj.get("entity", "")).strip()
+                    fact = str(single_obj.get("fact", "")).strip()
+                    if entity and fact and not _is_suspicious_entity_name(entity):
+                        log.info(
+                            "Knowledge extraction: wrapped single object in array: %s",
+                            raw_text[:100],
+                        )
+                        return [{"entity": entity, "fact": fact}]
+            except json.JSONDecodeError:
+                pass
             return []
 
         json_str = raw_text[start : end + 1]
@@ -343,16 +358,44 @@ class SharedKnowledgeStore:
             return []
 
         if not isinstance(parsed, list):
+            # Handle single object (common when LLM doesn't wrap in array)
+            if isinstance(parsed, dict):
+                entity = str(parsed.get("entity", "")).strip()
+                fact = str(parsed.get("fact", "")).strip()
+                if entity and fact and not _is_suspicious_entity_name(entity):
+                    log.info(
+                        "Knowledge extraction: promoted single object to array: %s",
+                        raw_text[:100],
+                    )
+                    return [{"entity": entity, "fact": fact}]
+                log.warning(
+                    "Knowledge extraction: single object missing entity/fact fields: %s",
+                    raw_text[:200],
+                )
+                return []
+            log.warning(
+                "Knowledge extraction: expected array or object, got %s: %s",
+                type(parsed).__name__,
+                raw_text[:200],
+            )
             return []
 
         facts: list[dict[str, str]] = []
         for item in parsed:
             if not isinstance(item, dict):
+                log.debug(
+                    "Knowledge extraction: skipped non-dict item in array: %s",
+                    repr(item)[:50],
+                )
                 continue
 
             entity = str(item.get("entity", "")).strip()
             fact = str(item.get("fact", "")).strip()
             if not entity or not fact:
+                log.debug(
+                    "Knowledge extraction: skipped item missing entity/fact: %s",
+                    repr(item)[:50],
+                )
                 continue
 
             if _is_suspicious_entity_name(entity):
