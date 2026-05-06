@@ -669,11 +669,13 @@ def log_tool_calls_from_result(result: dict, prior_count: int = 0) -> None:
 
                 if isinstance(content, str) and content.startswith("Error"):
                     _tool_logger.on_tool_error(tool_name, content, call_id=tool_call_id)
-                    TOOL_CALLS_TOTAL.labels(tool_name=tool_name, status="error").inc()
+                    if TOOL_CALLS_TOTAL is not None:
+                        TOOL_CALLS_TOTAL.labels(tool_name=tool_name, status="error").inc()
                 else:
                     output_str = str(content) if content else ""
                     _tool_logger.on_tool_end(tool_name, output_str, call_id=tool_call_id)
-                    TOOL_CALLS_TOTAL.labels(tool_name=tool_name, status="success").inc()
+                    if TOOL_CALLS_TOTAL is not None:
+                        TOOL_CALLS_TOTAL.labels(tool_name=tool_name, status="success").inc()
 
 
 _EXTEND_CONTINUE_LIMIT = 300  # step budget for continuation after extend_run(mode="continue")

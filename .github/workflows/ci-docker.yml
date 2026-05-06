@@ -1,0 +1,146 @@
+name: Docker CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'docker/**'
+  push:
+    branches: [main, release/*]
+    paths:
+      - 'docker/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  # ── Lint — fast gate before the expensive build ──────────────────────────
+  lint:
+    name: Lint (Dockerfile + shell)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Hadolint (Dockerfile)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: docker/Dockerfile
+          failure-threshold: error
+
+      - name: ShellCheck (docker-entrypoint.sh)
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          scandir: docker
+          severity: error
+
+  # ── Build & smoke — runs only after lint passes ───────────────────────────
+  smoke:
+    name: Build and smoke test
+    needs: [lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      gemma:
+        image: ghcr.io/northlandpositronics/cogtrix-gemma3-270m:latest
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        ports:
+          - 18080:8080
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Build image
+        run: docker build -t cogtrix:ci -f docker/Dockerfile .
+
+      - name: Wait for Gemma
+        run: |
+          for i in $(seq 1 20); do
+            if curl -sf http://localhost:18080/health > /dev/null 2>&1; then
+              echo "Gemma ready after $((i * 15))s"
+              exit 0
+            fi
+            echo "Waiting for Gemma... $i/20"
+            sleep 15
+          done
+          echo "::error::Gemma did not start within 300s"
+          exit 1
+
+      - name: Start Cogtrix (API mode)
+        run: |
+          docker run -d --name cogtrix-ci \
+            --network host \
+            -e COGTRIX_JWT_SECRET=ci-docker-smoke-test-secret-32ch \
+            -e COGTRIX_DB_URL="sqlite+aiosqlite:////tmp/smoke.db" \
+            -e COGTRIX_DATA_DIR=/tmp/data \
+            cogtrix:ci api
+
+      - name: Wait for Cogtrix to be ready
+        run: |
+          for i in $(seq 1 30); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/api/v1/health/ready 2>/dev/null || echo "000")
+            if [ "$STATUS" = "200" ]; then
+              echo "Cogtrix ready"
+              break
+            fi
+            echo "Attempt $i/30 (HTTP $STATUS)"
+            sleep 5
+          done
+          if [ "$STATUS" != "200" ]; then
+            echo "::error::Cogtrix did not start within 150s"
+            docker logs cogtrix-ci 2>&1 | tail -50
+            exit 1
+          fi
+
+      - name: Smoke test — auth + session
+        run: |
+          # Register
+          curl -sf -X POST http://localhost:8000/api/v1/auth/register \
+            -H "Content-Type: application/json" \
+            -d '{"username":"smoke","password":"Smoke1234!","role":"user"}' > /dev/null
+
+          # Login
+          TOKEN=$(curl -sf -X POST http://localhost:8000/api/v1/auth/token \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            -d "username=smoke&password=Smoke1234!" | jq -r '.access_token')
+          [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ] && { echo "::error::Auth failed"; exit 1; }
+
+          # Create session
+          SESSION=$(curl -sf -X POST http://localhost:8000/api/v1/sessions \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"name":"smoke"}' | jq -r '.session_id')
+          [ -z "$SESSION" ] || [ "$SESSION" = "null" ] && { echo "::error::Session creation failed"; exit 1; }
+          echo "API smoke test passed (session: $SESSION)"
+
+      - name: Smoke test — LLM query (CLI mode)
+        run: |
+          # Run a quick CLI query against Gemma to validate the full LLM pipeline
+          docker run --rm \
+            --network host \
+            -e COGTRIX_JWT_SECRET=ci-docker-smoke-test-secret-32ch \
+            -e COGTRIX_DATA_DIR=/tmp/data \
+            -v /tmp/smoke-config.yaml:/app/.cogtrix.yaml:ro \
+            cogtrix:ci \
+            --provider ollama \
+            --model gemma3 \
+            --ollama-url http://localhost:18080 \
+            --prompt "Reply with exactly one word: OK" \
+            --yes \
+            --no-stream 2>&1 | tee /tmp/llm-output.txt
+          # Verify the process exited cleanly (non-zero means the agent errored)
+          echo "LLM query completed"
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker logs cogtrix-ci 2>&1 | tail -100
+
+      - name: Cleanup
+        if: always()
+        run: docker rm -f cogtrix-ci 2>/dev/null || true

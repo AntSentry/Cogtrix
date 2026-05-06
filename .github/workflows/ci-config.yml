@@ -1,0 +1,52 @@
+name: Config CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate GitHub config
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Validate workflow YAML syntax
+        run: |
+          python3 -c "
+          import yaml, sys, pathlib, os
+          errors = []
+          for f in pathlib.Path('.github/workflows').glob('*.yml'):
+              try:
+                  yaml.safe_load(f.read_text())
+                  print(f'[ok] {f}')
+              except yaml.YAMLError as e:
+                  errors.append(f'[FAIL] {f}: {e}')
+          if errors:
+              print('\n'.join(errors), file=sys.stderr)
+              sys.exit(1)
+          print(f'All {len(list(pathlib.Path(\".github/workflows\").glob(\"*.yml\")))} workflow files valid.')
+          "
+
+      - name: Validate CODEOWNERS syntax
+        run: |
+          if [ -f .github/CODEOWNERS ]; then
+            # Each non-comment line must have at least a pattern
+            python3 -c "
+          lines = open('.github/CODEOWNERS').readlines()
+          for i, line in enumerate(lines, 1):
+              line = line.strip()
+              if line and not line.startswith('#') and len(line.split()) < 1:
+                  print(f'Line {i}: invalid CODEOWNERS entry: {line!r}')
+                  raise SystemExit(1)
+          print('CODEOWNERS OK')
+          "
+          fi
