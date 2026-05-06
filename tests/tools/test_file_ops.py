@@ -13,6 +13,7 @@ from src.tools.file_ops import (
     _RefLock,
     append_file,
     list_directory,
+    patch_file,
     read_file,
     set_allowed_write_dirs,
     write_file,
@@ -104,6 +105,26 @@ class TestWriteFile:
         result = write_file("/tmp/cogtrix_test_escape.txt", "data")
         assert result.startswith("Error:")
 
+    def test_path_as_dict_with_path_key(self, tmp_cwd: Path) -> None:
+        """write_file should unwrap dict paths (e.g., {"path": "target.txt"})."""
+        result = write_file({"path": "target.txt"}, "data")
+        assert "Successfully wrote" in result
+        assert (tmp_cwd / "target.txt").read_text() == "data"
+
+    def test_path_as_dict_with_absolute_path_key(self, tmp_cwd: Path) -> None:
+        result = write_file({"absolute_path": str(tmp_cwd / "abs.txt")}, "data")
+        assert "Successfully wrote" in result
+        assert (tmp_cwd / "abs.txt").read_text() == "data"
+
+    def test_path_as_dict_with_file_path_key(self, tmp_cwd: Path) -> None:
+        result = write_file({"file_path": "fp.txt"}, "data")
+        assert "Successfully wrote" in result
+        assert (tmp_cwd / "fp.txt").read_text() == "data"
+
+    def test_path_as_dict_unknown_key_returns_error(self, tmp_cwd: Path) -> None:
+        result = write_file({"unknown_key": "foo.txt"}, "data")
+        assert result == "Error: Invalid arguments for write_file"
+
 
 class TestAppendFile:
     """append_file correctness tests."""
@@ -117,6 +138,29 @@ class TestAppendFile:
         result = append_file("fresh.txt", "data")
         assert "Successfully appended" in result
         assert (tmp_cwd / "fresh.txt").read_text() == "data"
+
+    def test_path_as_dict(self, tmp_cwd: Path) -> None:
+        """append_file should unwrap dict paths."""
+        result = append_file({"path": "append_dict.txt"}, "hello")
+        assert "Successfully appended" in result
+        assert (tmp_cwd / "append_dict.txt").read_text() == "hello"
+
+
+class TestPatchFile:
+    """patch_file correctness tests."""
+
+    def test_replaces_string(self, tmp_cwd: Path) -> None:
+        (tmp_cwd / "patchme.txt").write_text("hello world")
+        result = patch_file("patchme.txt", "world", "cogtrix")
+        assert "Patched patchme.txt" in result
+        assert (tmp_cwd / "patchme.txt").read_text() == "hello cogtrix"
+
+    def test_path_as_dict(self, tmp_cwd: Path) -> None:
+        """patch_file should unwrap dict paths."""
+        (tmp_cwd / "dict_patch.txt").write_text("before")
+        result = patch_file({"path": "dict_patch.txt"}, "before", "after")
+        assert "Patched dict_patch.txt" in result
+        assert (tmp_cwd / "dict_patch.txt").read_text() == "after"
 
 
 class TestListDirectory:

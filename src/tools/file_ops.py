@@ -386,6 +386,17 @@ def write_file(path: str, content: str, encoding: str = "utf-8") -> str:
     Returns:
         Success or error message
     """
+    # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for write_file"
+
     is_valid, error, resolved = _validate_path(path, is_write=True)
     if not is_valid:
         return f"Error: {error}"
@@ -421,6 +432,17 @@ def append_file(path: str, content: str, encoding: str = "utf-8") -> str:
     Returns:
         Success or error message
     """
+    # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for append_file"
+
     is_valid, error, resolved = _validate_path(path, is_write=True)
     if not is_valid:
         return f"Error: {error}"
@@ -541,8 +563,19 @@ def patch_file(path: str, old_str: str, new_str: str) -> str:
         new_str: Replacement string (may be empty to delete the match).
 
     Returns:
-        Success message or a descriptive error string.
+        Success or error message
     """
+    # Handle alternative parameter name from agent (e.g., absolute_path instead of path)
+    if isinstance(path, dict):
+        if "absolute_path" in path:
+            path = path["absolute_path"]
+        elif "file_path" in path:
+            path = path["file_path"]
+        elif "path" in path:
+            path = path["path"]
+        else:
+            return "Error: Invalid arguments for patch_file"
+
     is_valid, error, resolved = _validate_path(path, is_write=True)
     if not is_valid:
         return f"Error: {error}"
