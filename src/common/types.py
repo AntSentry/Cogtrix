@@ -230,6 +230,7 @@ class AgentRunConfig:
     tools_ready: threading.Event | None = field(default=None, compare=False, repr=False)
     bound_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
     compression_cache: OrderedDict | None = field(default=None, compare=False, repr=False)
+    cache_lock: threading.Lock = field(default_factory=threading.Lock, compare=False, repr=False)
     checkpoint_store: Any | None = None  # CheckpointStore for checkpoint tool
     # ADR-0052 — decision accountability feature flags (populated from app Config)
     decision_accountability_enabled: bool = False
