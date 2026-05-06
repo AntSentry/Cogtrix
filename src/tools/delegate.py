@@ -72,6 +72,16 @@ _DELEGATE_EXCLUDED_TOOLS = frozenset(
         "write_file",
         "patch_file",
         "append_file",
+        # Git operations (state mutation)
+        "git_add",
+        "git_commit",
+        "git_create_branch",
+        "git_checkout",
+        # Cron operations (persistent state mutation)
+        "cron_add",
+        "cron_remove",
+        # Code generation
+        "generate_tests",
         # Outbound network / messaging
         "http_post",
         "send_email",
@@ -79,6 +89,21 @@ _DELEGATE_EXCLUDED_TOOLS = frozenset(
         "whatsapp_send_image",
         "telegram_send",
         "telegram_send_photo",
+        # GitHub operations (external state mutation)
+        "gh_create_issue",
+        "gh_comment_issue",
+        # RAG / knowledge base (persistent state mutation)
+        "save_to_knowledge_base",
+        "rag_ingest",
+        # Calendar (external state mutation)
+        "calendar_create_event",
+        # Email (private data access + outbound)
+        "read_email",
+        "search_email",
+        # WhatsApp (private data access + outbound)
+        "whatsapp_check",
+        # Telegram (private data access + outbound)
+        "telegram_check",
         # Self-modification
         "self_improve",
     }
