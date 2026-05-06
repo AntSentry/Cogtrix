@@ -38,7 +38,6 @@ from sqlalchemy.pool import StaticPool
 # ---------------------------------------------------------------------------
 
 _TEST_JWT_SECRET = "testsecret_mustbe32chars_minimum00"
-os.environ.setdefault("COGTRIX_JWT_SECRET", _TEST_JWT_SECRET)
 # Force a module-specific DB file so concurrent pytest sessions don't share state.
 # os.environ.setdefault would be a NO-OP if another test module already set the key.
 os.environ["COGTRIX_DB_URL"] = "sqlite+aiosqlite:///./test_api_phase3.db"
@@ -548,11 +547,6 @@ class TestWebSocketLifecycle:
             response = json.loads(ws.receive_text())
             assert response["type"] == "pong"
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason="teardown aiosqlite collision when run alongside test_api_ws_assistant",
-    )
-    @pytest.mark.timeout(10)
     def test_ws_accepts_api_key(self, client: TestClient) -> None:
         """WebSocket should accept a valid API key (cgx_live_ prefix)."""
         # Register and create an API key.
@@ -624,10 +618,6 @@ class TestWebSocketLifecycle:
             except Exception:
                 pass
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason="teardown aiosqlite collision when run alongside test_api_ws_assistant",
-    )
     @pytest.mark.timeout(10)
     def test_ws_rejects_inactive_user(self, client: TestClient) -> None:
         """WebSocket should close with 4001 when the user is deactivated."""
@@ -670,10 +660,6 @@ class TestWebSocketLifecycle:
             except Exception:
                 pass
 
-    @pytest.mark.xfail(
-        strict=False,
-        reason="teardown aiosqlite collision when run alongside test_api_ws_assistant",
-    )
     @pytest.mark.timeout(10)
     def test_ws_accepts_oidc_fallback(self, client: TestClient) -> None:
         """WebSocket should fall back to OIDC when local JWT decode fails."""
@@ -716,3 +702,30 @@ class TestWebSocketLifecycle:
                     pytest.skip("WebSocket not fully connected in test environment")
         finally:
             _oidc_mod._validator = old_validator
+
+
+# ---------------------------------------------------------------------------
+# Cleanup — remove temporary DB file after all tests in this module
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cleanup_db_file():
+    yield
+    try:
+        import asyncio as _asyncio
+        import os as _os
+
+        # Import the engine and dispose it to close all connections
+        from src.api.db.engine import engine as _engine
+
+        async def _dispose_engine():
+            await _engine.dispose()
+
+        _asyncio.run(_dispose_engine())
+
+        _db_path = "./test_api_phase3.db"
+        if _os.path.exists(_db_path):
+            _os.unlink(_db_path)
+    except Exception:  # noqa: BLE001
+        pass
