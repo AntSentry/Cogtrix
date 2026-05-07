@@ -152,6 +152,10 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Quarantined — Gate 2 is advisory while we stabilise LLM-judge variance and
+    # provider latency.  Failures are logged but do not block the merge pipeline.
+    # See issue #1124 for the stabilisation plan.
+    continue-on-error: true
     env:
       # Keys tried in priority order — first present and valid key wins.
       # See tests/evaluation/runner.py:_KEY_PRIORITY for the fallback chain.

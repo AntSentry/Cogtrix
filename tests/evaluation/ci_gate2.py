@@ -67,13 +67,38 @@ def score_result(
     return score_scenario(payload, judge_model=judge_model)
 
 
+def _is_transient_error(exc: Exception) -> bool:
+    """Return True for timeout, connection, or temporary provider errors."""
+    msg = str(exc).lower()
+    return any(
+        kw in msg
+        for kw in (
+            "timeout",
+            "timed out",
+            "connection",
+            "connect",
+            "temporary",
+            "503",
+            "502",
+            "504",
+            "429",
+            "rate limit",
+            "too many requests",
+        )
+    )
+
+
 def _try_run_with_key(
     scenario: EvalScenario,
     model: ModelConfig,
     key: tuple[str, str],
     emit: Callable[[str], None],
+    max_retries: int = 1,
 ) -> EvalResult | None:
     """Attempt to run scenario+model with one key. Returns None on auth/quota error.
+
+    Retries once on transient errors (timeout, connection, rate-limit) to
+    reduce flakiness from temporary provider issues (see issue #1124).
 
     Auth/quota errors take two shapes:
 
@@ -85,17 +110,28 @@ def _try_run_with_key(
 
     Both cases must trigger fallback to the next priority key.
     """
-    try:
-        result = run_scenario(scenario, model, active_key=key)
-    except Exception as exc:
-        if _is_auth_or_quota_error(exc):
-            emit(f"[gate2] KEY_FAIL {key[0]} for {model.id}: {exc}")
-            return None
-        raise
+    for attempt in range(max_retries + 1):
+        try:
+            result = run_scenario(scenario, model, active_key=key)
+        except Exception as exc:
+            if _is_auth_or_quota_error(exc):
+                emit(f"[gate2] KEY_FAIL {key[0]} for {model.id}: {exc}")
+                return None
+            if attempt < max_retries and _is_transient_error(exc):
+                emit(f"[gate2] RETRY {key[0]} for {model.id} (attempt {attempt + 1}): {exc}")
+                continue
+            raise
 
-    if result.error and _is_auth_or_quota_error(Exception(result.error)):
-        emit(f"[gate2] KEY_FAIL {key[0]} for {model.id}: {result.error}")
-        return None
+        if result.error and _is_auth_or_quota_error(Exception(result.error)):
+            emit(f"[gate2] KEY_FAIL {key[0]} for {model.id}: {result.error}")
+            return None
+        if result.error and attempt < max_retries and _is_transient_error(Exception(result.error)):
+            emit(f"[gate2] RETRY {key[0]} for {model.id} (attempt {attempt + 1}): {result.error}")
+            continue
+        return result
+    # All retries exhausted — return the last result with error annotated.
+    if result is not None and result.error:
+        result.error = f"[retried {max_retries}x] {result.error}"
     return result
 
 

@@ -179,10 +179,72 @@ def test_run_gate2_smoke_falls_back_on_captured_auth_error(monkeypatch) -> None:
         emit=logs.append,
     )
 
-    assert call_count["n"] == 2, (
-        f"Expected fallback to second key (n=2 calls), got n={call_count['n']}. " f"Logs: {logs}"
-    )
+    assert (
+        call_count["n"] == 2
+    ), f"Expected fallback to second key (n=2 calls), got n={call_count['n']}. Logs: {logs}"
     assert exit_code == 0, f"Fallback path should succeed; logs={logs}"
     assert any(
         "KEY_FAIL" in line and "OPENROUTER_API_KEY" in line for line in logs
     ), f"Expected KEY_FAIL log for OpenRouter; logs={logs}"
+
+
+def test_try_run_with_key_retries_on_transient_error(monkeypatch) -> None:
+    """Transient errors (timeout, connection, rate-limit) should trigger one
+    retry before giving up — this reduces flakiness from temporary provider
+    issues (see issue #1124)."""
+    from tests.evaluation.ci_gate2 import _try_run_with_key
+
+    call_count = {"n": 0}
+
+    def fake_run_scenario(scenario, model, active_key=None):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise TimeoutError("Connection timed out after 30s")
+        return _result(passed=True)
+
+    monkeypatch.setattr("tests.evaluation.ci_gate2.run_scenario", fake_run_scenario)
+
+    logs: list[str] = []
+    result = _try_run_with_key(
+        _scenario(),
+        _model(),
+        ("ANTHROPIC_API_KEY", "sk-test"),
+        emit=logs.append,
+    )
+
+    assert call_count["n"] == 2, f"Expected 2 calls (1 retry), got {call_count['n']}"
+    assert result is not None
+    assert result.passed is True
+    assert any("RETRY" in line for line in logs), f"Expected RETRY log; logs={logs}"
+
+
+def test_try_run_with_key_retries_on_transient_error_in_result(monkeypatch) -> None:
+    """When ``run_scenario`` catches a transient error and stuffs it into
+    ``EvalResult.error``, the retry logic must recognise it and retry."""
+    from tests.evaluation.ci_gate2 import _try_run_with_key
+
+    call_count = {"n": 0}
+
+    def fake_run_scenario(scenario, model, active_key=None):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return _result(
+                passed=False,
+                error="Rate limit exceeded: 429 Too Many Requests",
+            )
+        return _result(passed=True)
+
+    monkeypatch.setattr("tests.evaluation.ci_gate2.run_scenario", fake_run_scenario)
+
+    logs: list[str] = []
+    result = _try_run_with_key(
+        _scenario(),
+        _model(),
+        ("ANTHROPIC_API_KEY", "sk-test"),
+        emit=logs.append,
+    )
+
+    assert call_count["n"] == 2, f"Expected 2 calls (1 retry), got {call_count['n']}"
+    assert result is not None
+    assert result.passed is True
+    assert any("RETRY" in line for line in logs), f"Expected RETRY log; logs={logs}"
