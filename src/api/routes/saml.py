@@ -182,16 +182,26 @@ async def saml_acs(
             detail={"code": "SAML_INVALID_RESPONSE", "message": str(exc)},
         ) from exc
 
-    # Replay protection: check assertion ID against nonce cache
-    if assertion.assertion_id:
-        if not _nonce_cache.add(assertion.assertion_id, ttl_seconds=config.assertion_ttl_seconds):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail={
-                    "code": "SAML_ASSERTION_REPLAYED",
-                    "message": "Assertion already processed.",
-                },
-            )
+    # Replay protection: check assertion ID against nonce cache.
+    # Per ADR-0054, SAML assertions without Assertion/@ID return 400.
+    # Reject both None and empty string (though valid IdPs always include ID).
+    if not assertion.assertion_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "SAML_ASSERTION_MISSING_ID",
+                "message": "SAML assertion missing ID attribute.",
+            },
+        )
+    # Store assertion ID and detect replay. Returns False if already present.
+    if not _nonce_cache.add(assertion.assertion_id, ttl_seconds=config.assertion_ttl_seconds):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "code": "SAML_ASSERTION_REPLAYED",
+                "message": "Assertion already processed.",
+            },
+        )
 
     user, token = await _provision_user(db, assertion, config)
     return {"access_token": token, "token_type": "bearer"}  # nosec B105

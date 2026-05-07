@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import dataclass, field
+
+log = logging.getLogger("cogtrix.api.saml.nonce_cache")
 
 
 @dataclass
@@ -59,6 +62,18 @@ class SAMLNonceCache:
             ttl = ttl_seconds if ttl_seconds is not None else self._default_ttl
             entry = NonceEntry(assertion_id=assertion_id, expires_at=time.time() + ttl)
             self._cache[assertion_id] = entry
+
+            # Periodic sweep: clean up expired entries when cache grows too large.
+            # This prevents unbounded memory growth in long-running deployments.
+            # Sweep threshold of 1000 entries balances cleanup frequency vs overhead.
+            if len(self._cache) > 1000:
+                expired_count = self.cleanup_expired()
+                log.debug(
+                    "SAMLNonceCache: sweep triggered at size %d, removed %d expired entries",
+                    len(self._cache),
+                    expired_count,
+                )
+
             return True
 
     def contains(self, assertion_id: str) -> bool:
