@@ -805,6 +805,8 @@ class TestSessionCreateWithTools:
         ss.denials = set()
         # PR #1208: use lock-protected methods instead of direct set mutation
         ss.get_approvals_snapshot = MagicMock(return_value=set())
+        ss.add_approval = MagicMock()
+        ss.revoke_approval = MagicMock()
 
         live = _make_live_session()
         live.session_state = ss
@@ -885,6 +887,8 @@ class TestSessionCreateWithTools:
         ss.denials = set()
         # PR #1208: use lock-protected methods instead of direct set mutation
         ss.get_approvals_snapshot = MagicMock(return_value=set())
+        ss.add_approval = MagicMock()
+        ss.revoke_approval = MagicMock()
 
         live = _make_live_session()
         live.session_state = ss
