@@ -520,3 +520,38 @@ class TestCompressionInternalTimeout:
             if isinstance(msg, AIMessage):
                 assert not str(msg.content).startswith("[Summary:")
                 assert msg.content in (large_ai_content, "done")
+
+    def test_compress_tool_message_hung_thread_returns_within_guard_timeout(self) -> None:
+        """A truly hung LLM thread must not block the caller on __exit__.
+
+        Regression for Ami Wong review finding: ``with ThreadPoolExecutor``
+        calls ``shutdown(wait=True)`` in ``__exit__``, which blocks on the
+        hung thread.  Using manual ``finally: pool.shutdown(wait=False)``
+        must return within a few seconds even when the mock blocks forever.
+        """
+        import time
+        from threading import Event
+        from unittest.mock import patch
+
+        from src.orchestration.compression import compress_tool_message
+
+        mock_llm = MagicMock()
+
+        def _never_return(prompt: str) -> MagicMock:
+            Event().wait()  # blocks forever
+            return MagicMock(content="compressed")
+
+        mock_llm.invoke.side_effect = _never_return
+
+        content = "A" * 5000
+        start = time.monotonic()
+        with patch("src.orchestration.compression._COMPRESS_INVOKE_TIMEOUT_SECONDS", 0.1):
+            result = compress_tool_message(content, "read_file", mock_llm)
+        elapsed = time.monotonic() - start
+
+        # Must return quickly — the internal timeout is 0.1s and shutdown is
+        # non-blocking, so anything > 5s means __exit__ is still joining.
+        assert elapsed < 5, f"Function blocked for {elapsed:.1f}s — likely __exit__ hang"
+        # Must be truncated fallback, not the LLM response
+        assert "compressed" not in result
+        assert len(result) < len(content)
