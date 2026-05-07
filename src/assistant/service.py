@@ -387,7 +387,11 @@ class AssistantService:
         sl_merged: dict[str, Any] = {**svc.get("slack", {}), **ch_cfgs.get("slack", {})}
 
         futures: dict[str, Any] = {}
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        # Use explicit ThreadPoolExecutor (not `with`) so shutdown(wait=False)
+        # can be used on timeout — `__exit__` calls shutdown(wait=True) which
+        # blocks on hung threads.
+        pool = ThreadPoolExecutor(max_workers=4)
+        try:
             if ch_cfgs.get("whatsapp", {}).get("enabled", True):
                 futures["whatsapp"] = pool.submit(self._init_whatsapp, config, ch_cfgs)
             if ch_cfgs.get("telegram", {}).get("enabled", True):
@@ -397,13 +401,20 @@ class AssistantService:
             if sl_merged.get("bot_token") and ch_cfgs.get("slack", {}).get("enabled", True):
                 futures["slack"] = pool.submit(self._init_slack, config, ch_cfgs)
 
-        channels: list[Channel] = []
-        for name in ("whatsapp", "telegram", "discord", "slack"):
-            if name in futures:
-                ch = futures[name].result()
-                if ch is not None:
-                    channels.append(ch)
-        return channels
+            channels: list[Channel] = []
+            for name in ("whatsapp", "telegram", "discord", "slack"):
+                if name in futures:
+                    try:
+                        ch = futures[name].result(timeout=30)
+                    except TimeoutError:
+                        futures[name].cancel()
+                        log.warning("Channel init %s timed out after 30s — skipping", name)
+                        continue
+                    if ch is not None:
+                        channels.append(ch)
+            return channels
+        finally:
+            pool.shutdown(wait=False)
 
     @staticmethod
     def _init_whatsapp(config: Any, ch_cfgs: dict[str, Any]) -> Channel | None:

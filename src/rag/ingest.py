@@ -5,6 +5,7 @@ creates embeddings, and stores in a FAISS vector database.
 """
 
 import json
+import logging
 import re
 import threading
 from collections import Counter
@@ -21,6 +22,7 @@ from src.api.rag_index import save_faiss_store
 from src.utils.atomic_write import atomic_write_json
 
 _entity_index_lock = threading.Lock()
+_log = logging.getLogger("cogtrix.ingest")
 
 _STOP_WORDS: frozenset[str] = frozenset(
     {
@@ -377,11 +379,20 @@ def ingest_many(
     prepared_chunks: list[Document] = []
     successful_paths: list[str] = []
 
-    with ThreadPoolExecutor(max_workers=actual_workers) as pool:
+    # Use explicit ThreadPoolExecutor (not `with`) so shutdown(wait=False)
+    # can be used on timeout — `__exit__` calls shutdown(wait=True) which
+    # blocks on hung threads.
+    pool = ThreadPoolExecutor(max_workers=actual_workers)
+    try:
         future_to_path = {pool.submit(_prepare_ingest_file, Path(p), config): str(p) for p in paths}
         for future, path_str in future_to_path.items():
             try:
-                prepared = future.result()
+                prepared = future.result(timeout=60)
+            except TimeoutError:
+                future.cancel()
+                _log.warning("Ingest file %s timed out after 60s — marking as failed", path_str)
+                results[path_str] = False
+                continue
             except Exception:
                 results[path_str] = False
                 continue
@@ -394,6 +405,8 @@ def ingest_many(
             results[path_str] = True
             successful_paths.append(path_str)
             prepared_chunks.extend(chunks)
+    finally:
+        pool.shutdown(wait=False)
 
     if not prepared_chunks:
         return results

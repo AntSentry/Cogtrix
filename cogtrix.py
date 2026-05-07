@@ -2630,17 +2630,33 @@ def run_single_prompt(
         _spinner.start()
         try:
             if config and config.prompt_optimizer:
-                with _cf.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prep") as _pool:
+                # Use explicit ThreadPoolExecutor (not `with`) so shutdown(wait=False)
+                # can be used on timeout — `__exit__` calls shutdown(wait=True) which
+                # blocks on hung threads.
+                _pool = _cf.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prep")
+                try:
                     _ctx_future = _pool.submit(memory_manager.prepare_context, prompt_text)
                     _opt_future = _pool.submit(
                         optimize_prompt, prompt_text, llm, plan_milestones=True
                     )
-                    context = _ctx_future.result()
-                    plan = _opt_future.result()
-                prompt_text = plan.text
-                _progress_tool, _run_sys_prompt = _inject_milestones(
-                    plan, _al, _active_milestones, system_prompt or ""
-                )
+                    try:
+                        context = _ctx_future.result(timeout=60)
+                        plan = _opt_future.result(timeout=60)
+                    except _cf.TimeoutError:
+                        _ctx_future.cancel()
+                        _opt_future.cancel()
+                        _pool.shutdown(wait=False)
+                        log.warning(
+                            "Prompt prep timed out after 60s — falling back to sequential path"
+                        )
+                        context = memory_manager.prepare_context(prompt_text)
+                    else:
+                        prompt_text = plan.text
+                        _progress_tool, _run_sys_prompt = _inject_milestones(
+                            plan, _al, _active_milestones, system_prompt or ""
+                        )
+                finally:
+                    _pool.shutdown(wait=False)
             else:
                 context = memory_manager.prepare_context(prompt_text)
 
@@ -5003,18 +5019,34 @@ def main():
                 if _quick_mode:
                     context = MemoryContext(mode="quick")
                 elif config.prompt_optimizer and not already_optimized:
-                    with _cf.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prep") as _pool:
+                    # Use explicit ThreadPoolExecutor (not `with`) so shutdown(wait=False)
+                    # can be used on timeout — `__exit__` calls shutdown(wait=True) which
+                    # blocks on hung threads.
+                    _pool = _cf.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prep")
+                    try:
                         _ctx_future = _pool.submit(memory_manager.prepare_context, user_input)
                         _opt_future = _pool.submit(
                             optimize_prompt, user_input, llm, plan_milestones=True
                         )
-                        context = _ctx_future.result()
-                        plan = _opt_future.result()
-                    user_input = plan.text
-                    already_optimized = True
-                    _progress_tool_interactive, _run_sys_prompt_interactive = _inject_milestones(
-                        plan, tools, _active_milestones, system_prompt
-                    )
+                        try:
+                            context = _ctx_future.result(timeout=60)
+                            plan = _opt_future.result(timeout=60)
+                        except _cf.TimeoutError:
+                            _ctx_future.cancel()
+                            _opt_future.cancel()
+                            _pool.shutdown(wait=False)
+                            log.warning(
+                                "Prompt prep timed out after 60s — falling back to sequential path"
+                            )
+                            context = memory_manager.prepare_context(user_input)
+                        else:
+                            user_input = plan.text
+                            already_optimized = True
+                            _progress_tool_interactive, _run_sys_prompt_interactive = (
+                                _inject_milestones(plan, tools, _active_milestones, system_prompt)
+                            )
+                    finally:
+                        _pool.shutdown(wait=False)
                 elif _pending_plan is not None:
                     context = memory_manager.prepare_context(user_input)
                     _progress_tool_interactive, _run_sys_prompt_interactive = _inject_milestones(
