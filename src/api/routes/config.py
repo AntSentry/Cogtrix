@@ -910,17 +910,6 @@ def _get_wizard(wizard_id: str) -> dict[str, Any] | None:
     return session
 
 
-async def _remove_expired_wizard(wizard_id: str) -> None:
-    """Remove *wizard_id* from ``_wizard_sessions`` if it is expired.
-
-    Caller should verify expiry (e.g. via ``_get_wizard``) before calling.
-    """
-    async with _get_wizard_sessions_lock():
-        session = _wizard_sessions.get(wizard_id)
-        if session is not None and time.monotonic() - session["created_mono"] > _WIZARD_TTL:
-            _wizard_sessions.pop(wizard_id, None)
-
-
 @router.post(
     "/wizard",
     summary="Start a setup wizard session",
