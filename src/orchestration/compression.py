@@ -115,7 +115,19 @@ def compress_tool_message(content: str, tool_name: str, llm: Any) -> str:
             f"{content}\n"
             f"<<<END_{nonce}>>>"
         )
-        response = llm.invoke(compress_prompt)
+        # Wrap llm.invoke in a temporary ThreadPoolExecutor to prevent
+        # indefinite blocking on hung LLM calls (same pattern as PR #1109)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(llm.invoke, compress_prompt)
+            try:
+                response = future.result(timeout=_COMPRESSION_PER_CALL_TIMEOUT_SECS)
+            except (concurrent.futures.TimeoutError, TimeoutError):
+                log.warning(
+                    "Tool message compression timed out after %ds, using truncation fallback",
+                    _COMPRESSION_PER_CALL_TIMEOUT_SECS,
+                )
+                fallback_len = max(len(content) * 3 // 4, min(len(content), 200))
+                return truncate_tool_output(content, min(fallback_len, _FALLBACK_MAX_CHARS))
         raw = getattr(response, "content", str(response))
         if isinstance(raw, list):
             raw = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in raw)
@@ -440,16 +452,29 @@ def apply_message_compression(
     def _compress_ai_one(idx: int, content: str) -> tuple[int, str | None]:
         """Compress one AIMessage via LLM; returns (idx, summary) or (idx, None)."""
         try:
-            resp = llm.invoke(
-                [
-                    HumanMessage(
-                        content=(
-                            f"Summarise this assistant response concisely, preserving all "
-                            f"key facts, conclusions, and data:\n\n{content[:8000]}"
+            # Wrap llm.invoke in a temporary ThreadPoolExecutor to prevent
+            # indefinite blocking on hung LLM calls (same pattern as PR #1109)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    llm.invoke,
+                    [
+                        HumanMessage(
+                            content=(
+                                f"Summarise this assistant response concisely, preserving all "
+                                f"key facts, conclusions, and data:\n\n{content[:8000]}"
+                            )
                         )
+                    ],
+                )
+                try:
+                    resp = future.result(timeout=_COMPRESSION_PER_CALL_TIMEOUT_SECS)
+                except (concurrent.futures.TimeoutError, TimeoutError):
+                    log.debug(
+                        "AIMessage compression timed out at index %d after %ds",
+                        idx,
+                        _COMPRESSION_PER_CALL_TIMEOUT_SECS,
                     )
-                ]
-            )
+                    return idx, None
             summary = getattr(resp, "content", "").strip()
             return idx, summary if summary else None
         except Exception as exc:

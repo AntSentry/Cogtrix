@@ -527,3 +527,64 @@ class TestFilterNonFlawsHardened:
 
         flaws = ["No critical flaws identified", "Missing rollback path", "No major flaws"]
         assert _filter_non_flaws(flaws) == ["Missing rollback path"]
+
+
+# ── _call_llm timeout regression tests (issue #1146, fixed in 78afe58) ────────
+
+
+class TestCallLlmTimeoutRegression:
+    """Tests for issue #1146: _call_llm() timeout handling."""
+
+    def test_timeout_returns_empty_string(self):
+        """When LLM call times out, _call_llm returns "" and logs warning."""
+        from src.orchestration.reflection_delegate import _call_llm
+
+        llm = _FakeLLM(_plan_response())
+        # Patch the executor.submit to return a future that times out
+        import concurrent.futures
+        from unittest import mock
+
+        def mock_submit(fn, *args, **kwargs):
+            future = concurrent.futures.Future()
+            future.set_exception(concurrent.futures.TimeoutError())
+            return future
+
+        with mock.patch("concurrent.futures.ThreadPoolExecutor", autospec=True) as mock_executor:
+            instance = mock_executor.return_value.__enter__.return_value
+            instance.submit.side_effect = mock_submit
+
+            result = _call_llm(llm, "test prompt")
+
+        assert result == ""
+
+    def test_normal_call_returns_llm_content(self):
+        """When LLM completes normally, _call_llm returns its content."""
+        from src.orchestration.reflection_delegate import _call_llm
+
+        llm = _FakeLLM(_plan_response("normal test"))
+        result = _call_llm(llm, "test prompt")
+
+        assert "Step 1: Analyse normal test" in result
+
+    def test_timeout_does_not_crash_caller(self):
+        """PlanGenerator.generate_plan must survive a timeout and return fallback."""
+        from src.orchestration.reflection_delegate import PlanGenerator
+
+        llm = _FakeLLM(_plan_response())
+        import concurrent.futures
+        from unittest import mock
+
+        def mock_submit(fn, *args, **kwargs):
+            future = concurrent.futures.Future()
+            future.set_exception(concurrent.futures.TimeoutError())
+            return future
+
+        with mock.patch("concurrent.futures.ThreadPoolExecutor", autospec=True) as mock_executor:
+            instance = mock_executor.return_value.__enter__.return_value
+            instance.submit.side_effect = mock_submit
+
+            plan = PlanGenerator(llm=llm).generate_plan("test task")
+
+        assert isinstance(plan["plan"], str)
+        assert len(plan["plan"]) > 0
+        assert 0.0 <= plan["confidence"] <= 10.0

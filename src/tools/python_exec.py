@@ -16,6 +16,7 @@ Requires user confirmation for safety.
 import ast
 import contextvars
 import io
+import logging
 import multiprocessing as mp
 import threading
 import traceback
@@ -28,6 +29,8 @@ from queue import Empty
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+log = logging.getLogger(__name__)
 
 # Configuration constants
 MAX_OUTPUT_SIZE = 10000  # Maximum output size in characters
@@ -1049,8 +1052,9 @@ def _execute_code_internal(
     # Apply loop iteration limits
     try:
         transformed_code = _add_loop_limits(transformed_code)
-    except Exception:  # noqa: BLE001  # nosec B110
-        pass  # If AST transformation fails, continue with original code
+    except Exception as exc:  # noqa: BLE001  # nosec B110
+        log.warning("Loop limiter AST transformation failed: %s", exc, exc_info=True)
+        # Continue with original code — loop limits will not be applied
 
     # Create restricted globals with context
     restricted_globals: dict[str, Any] = {
