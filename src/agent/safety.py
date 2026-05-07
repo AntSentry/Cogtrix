@@ -403,6 +403,8 @@ def create_safe_tool_wrapper(
                     pass
                 _git_auto_commit(tool_name, _tool_input_for_git)
             return _result
+        except UserCancelledRun:
+            raise
         except Exception as e:
             log.warning("Tool %s execution error: %s", tool_name, e, exc_info=True)
             # Sanitize absolute paths from the error message before returning
