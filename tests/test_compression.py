@@ -529,16 +529,17 @@ class TestCompressionInternalTimeout:
         hung thread.  Using manual ``finally: pool.shutdown(wait=False)``
         must return within a few seconds even when the mock blocks forever.
         """
+        import threading
         import time
-        from threading import Event
         from unittest.mock import patch
 
         from src.orchestration.compression import compress_tool_message
 
         mock_llm = MagicMock()
+        stop_event = threading.Event()
 
         def _never_return(prompt: str) -> MagicMock:
-            Event().wait()  # blocks forever
+            stop_event.wait(timeout=60)
             return MagicMock(content="compressed")
 
         mock_llm.invoke.side_effect = _never_return
@@ -548,6 +549,8 @@ class TestCompressionInternalTimeout:
         with patch("src.orchestration.compression._COMPRESS_INVOKE_TIMEOUT_SECONDS", 0.1):
             result = compress_tool_message(content, "read_file", mock_llm)
         elapsed = time.monotonic() - start
+
+        stop_event.set()
 
         # Must return quickly — the internal timeout is 0.1s and shutdown is
         # non-blocking, so anything > 5s means __exit__ is still joining.
