@@ -55,15 +55,19 @@ class TestExecuteShellCommand:
         assert "hello world" in result
 
     def test_command_with_working_directory(self) -> None:
-        """Test command executed in a specific directory."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        """Test command executed in a specific directory (within cwd)."""
+        import tempfile
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir=cwd) as tmpdir:
             result = shell.execute_shell_command("pwd", working_directory=tmpdir)
             assert tmpdir in result
+            assert "Error:" not in result
 
     def test_command_with_nonexistent_directory(self) -> None:
-        """Test command with a directory that doesn't exist."""
+        """Test command with a directory that doesn't exist (outside cwd)."""
         result = shell.execute_shell_command("ls", working_directory="/nonexistent/path")
-        assert "Error: Working directory does not exist" in result
+        assert "outside allowed directories" in result
 
     def test_command_timeout(self) -> None:
         """Test that a command times out correctly."""
@@ -104,7 +108,8 @@ class TestExecuteShellCommand:
 
     def test_command_with_glob(self) -> None:
         """Test command with glob pattern (requires shell=True)."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir=cwd) as tmpdir:
             # Create some test files
             for i in range(3):
                 Path(tmpdir).joinpath(f"file{i}.txt").write_text(f"content{i}")
@@ -182,18 +187,49 @@ class TestExecuteShellCommand:
 
     def test_command_with_star_glob(self) -> None:
         """Test command with star glob pattern."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir=cwd) as tmpdir:
             Path(tmpdir).joinpath("test.txt").write_text("content")
             result = shell.execute_shell_command("echo *.txt", working_directory=tmpdir)
             assert "test.txt" in result
 
     def test_command_with_question_mark_glob(self) -> None:
         """Test command with question mark glob pattern."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir=cwd) as tmpdir:
             Path(tmpdir).joinpath("a1.txt").write_text("")
             Path(tmpdir).joinpath("a2.txt").write_text("")
             result = shell.execute_shell_command("echo a?.txt", working_directory=tmpdir)
             assert "a1.txt" in result or "a2.txt" in result
+
+    # ── working directory boundary validation ────────────────────────
+
+    def test_working_directory_outside_cwd_rejected(self) -> None:
+        """Shell should reject working_directory outside cwd and app dir."""
+        result = shell.execute_shell_command("ls", working_directory="/etc")
+        assert "outside allowed directories" in result
+
+    def test_working_directory_within_cwd_accepted(self) -> None:
+        """Shell should accept working_directory within current cwd."""
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(dir=cwd) as tmpdir:
+            result = shell.execute_shell_command("pwd", working_directory=tmpdir)
+            assert tmpdir in result
+            assert "Error:" not in result
+
+    def test_working_directory_within_app_dir_accepted(self) -> None:
+        """Shell should accept working_directory within the application directory."""
+        from pathlib import Path
+
+        app_src = Path(__file__).resolve().parent.parent.parent / "src"
+        result = shell.execute_shell_command("pwd", working_directory=str(app_src))
+        assert str(app_src) in result
+        assert "Error:" not in result
+
+    def test_working_directory_default_is_cwd(self) -> None:
+        """When no working_directory is given, commands execute in cwd."""
+        result = shell.execute_shell_command("pwd")
+        assert os.getcwd() in result
 
 
 class TestExecuteShellCommandTimeoutBounds:

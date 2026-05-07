@@ -13,6 +13,7 @@ Milestone 2 integration points (graph.py):
 
 from __future__ import annotations
 
+import concurrent.futures
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,6 +22,11 @@ from typing import Any, TypedDict
 from src.logging_config import get_logger
 
 log = get_logger()
+
+# Seconds to wait for a reflection_delegate LLM call before treating it as hung.
+# These calls are used for plan generation and counter-evaluation; a hung call
+# would permanently consume a thread if not bounded.
+_REFLECTION_DELEGATE_TIMEOUT_SECONDS: int = 60
 
 # ── System-prompt block — injected by M2 when the feature is enabled ──────────
 
@@ -91,7 +97,22 @@ def _call_llm(llm: Any, prompt: str) -> str:
     from langchain_core.messages import HumanMessage
 
     try:
-        result = llm.invoke([HumanMessage(content=prompt)])
+        # Wrap the LLM call in a temporary executor so we can enforce a timeout.
+        # Python threads cannot be cancelled; shutdown(wait=False) lets the
+        # hung thread die in the background without blocking the caller.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(llm.invoke, [HumanMessage(content=prompt)])
+            try:
+                result = future.result(timeout=_REFLECTION_DELEGATE_TIMEOUT_SECONDS)
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                pool.shutdown(wait=False)
+                log.warning(
+                    "_call_llm(): LLM call timed out after %ds — "
+                    "returning empty string as fallback",
+                    _REFLECTION_DELEGATE_TIMEOUT_SECONDS,
+                )
+                return ""
         content = result.content
         if isinstance(content, list):
             content = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in content)

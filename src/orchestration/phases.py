@@ -7,6 +7,7 @@ step-limit recovery.
 
 from __future__ import annotations
 
+import concurrent.futures
 import re
 import secrets
 import unicodedata
@@ -17,6 +18,11 @@ from typing import Any
 from src.agent.safety import UserCancelledRun
 from src.logging_config import get_logger
 from src.orchestration.run_config import AgentRunConfig
+
+# Seconds to wait for a forced delegation LLM call before treating it as hung.
+# This is a fallback path that should rarely execute; a short timeout prevents
+# thread pool exhaustion if the LLM hangs.
+_FORCE_DELEGATION_TIMEOUT_SECONDS: int = 60
 
 # Phrases that indicate the LLM gave up due to perceived step exhaustion
 # rather than providing a real answer.  Checked case-insensitively.
@@ -251,7 +257,22 @@ def force_delegation(
             log.warning("Cannot build LLM for task decomposition")
             return agent_response
 
-        response = llm.invoke([_HM(content=decompose_prompt)])
+        # Wrap the LLM call in a temporary executor so we can enforce a timeout.
+        # Python threads cannot be cancelled; shutdown(wait=False) lets the
+        # hung thread die in the background without blocking the caller.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(llm.invoke, [_HM(content=decompose_prompt)])
+            try:
+                response = future.result(timeout=_FORCE_DELEGATION_TIMEOUT_SECONDS)
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                pool.shutdown(wait=False)
+                log.warning(
+                    "force_delegation(): LLM call timed out after %ds — "
+                    "falling back to agent response",
+                    _FORCE_DELEGATION_TIMEOUT_SECONDS,
+                )
+                return agent_response
         raw_content = getattr(response, "content", str(response))
         if isinstance(raw_content, list):
             raw_content = " ".join(
@@ -1048,7 +1069,7 @@ def extract_partial_results(messages: list) -> str | None:
     # the agent iterates on a complex task across multiple turns —
     # discarding partial progress would force it to restart from
     # scratch every time.
-    parts = ["The task could not be completed in one pass. " "Here is the progress so far:\n\n"]
+    parts = ["The task could not be completed in one pass. Here is the progress so far:\n\n"]
 
     if tool_results:
         parts.append("*Information gathered:*\n")
