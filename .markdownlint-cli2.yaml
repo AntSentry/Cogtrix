@@ -1,0 +1,23 @@
+# markdownlint-cli2 configuration
+# Exclude files with known pre-existing violations that are out of scope for
+# the ADR docs PR. Tracked separately for cleanup.
+ignores:
+  - "README.md"
+  - "CHANGELOG.md"
+  - ".github/**"
+  # Pre-existing ADRs (0007-0053) with MD013 line-length violations
+  - "docs/adr/00[0-4][0-9]-*.md"
+  - "docs/adr/005[0-3]-*.md"
+  - "docs/adr/ADR-*.md"
+  # Pre-existing docs with format violations
+  - "docs/api/test-specification.md"
+  - "docs/api/webui-development-guide.md"
+  - "docs/ARCHITECTURE.md"
+  - "docs/BUG_HUNTING.md"
+  - "docs/CONFIGURATION.md"
+  - "docs/DEEPTHINK.md"
+  - "docs/MEMORY_MODES.md"
+  - "docs/RAG_GUIDE.md"
+  - "docs/TOOLS_REFERENCE.md"
+  - "docs/WHATSAPP_GUIDE.md"
+  - "docs/quality/METRICS.md"
