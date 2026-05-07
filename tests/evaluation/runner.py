@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -83,7 +85,6 @@ def _is_auth_or_quota_error(exc: Exception) -> bool:
             "invalid api key",
             "quota",
             "insufficient_quota",
-            "rate limit exceeded",
             "credits",
             "billing",
             "payment",
@@ -365,10 +366,19 @@ def run_scenario(
             parallel_tool_execution=False,
         )
 
-        result = graph.invoke(
-            {"messages": [HumanMessage(content=scenario.user_prompt)]},
-            config={"recursion_limit": scenario.max_turns * 5},
-        )
+        # Enforce per-scenario timeout to prevent hung LLM calls from
+        # exhausting the CI job budget (see issue #1124).
+        timeout = getattr(scenario, "timeout_seconds", 120)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                graph.invoke,
+                {"messages": [HumanMessage(content=scenario.user_prompt)]},
+                config={"recursion_limit": scenario.max_turns * 5},
+            )
+            try:
+                result = future.result(timeout=timeout)
+            except FutureTimeoutError:
+                raise TimeoutError(f"Scenario {scenario.id} timed out after {timeout}s") from None
         messages = result.get("messages", [])
 
     except Exception as exc:

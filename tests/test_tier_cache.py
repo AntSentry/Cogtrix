@@ -836,6 +836,42 @@ class TestCompressToTier:
         result = compress_to_tier(original, "tool", 1, llm)
         assert result == original
 
+    def test_compress_to_tier_times_out_and_falls_back(self):
+        """A hung LLM must not block forever; fallback to truncation on timeout."""
+        import time
+        from unittest.mock import patch
+
+        from src.memory.tier_cache import compress_to_tier
+
+        def _slow_invoke(_prompt: str) -> object:
+            time.sleep(2)  # longer than the patched timeout
+            return MagicMock(content="compressed")
+
+        llm = MagicMock()
+        llm.invoke.side_effect = _slow_invoke
+
+        content = "some long content " * 50
+        with patch("src.memory.tier_cache._COMPRESSION_TIMEOUT_SECONDS", 0.1):
+            result = compress_to_tier(content, "tool", 1, llm)
+
+        # Must fall back to truncation, not hang or return empty
+        assert isinstance(result, str)
+        assert len(result) > 0
+        assert result != "compressed"
+
+    def test_compress_to_tier_fast_llm_still_works_with_executor(self):
+        """Normal (fast) LLM calls must continue to work through the executor."""
+        from src.memory.tier_cache import compress_to_tier
+
+        llm = MagicMock()
+        llm.invoke.return_value = MagicMock(content="compressed result")
+
+        long_input = "long tool output text with lots of detail " * 5
+        result = compress_to_tier(long_input, "web_search", 1, llm)
+
+        assert llm.invoke.called
+        assert result == "compressed result"
+
 
 # ---------------------------------------------------------------------------
 # Phase 3: roll_forward()
