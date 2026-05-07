@@ -21,7 +21,7 @@ from src.api.auth import TokenData, get_current_user, require_admin
 from src.api.db.engine import get_db
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.plans import PlanRepository
-from src.api.org_context import OrgContext, get_org_context
+from src.api.org_context import OrgContext, require_org_context, assert_same_org
 from src.api.schemas.common import APIResponse
 from src.api.schemas.plan import PlanCreate, PlanOut, PlanUpdate
 
@@ -156,8 +156,7 @@ async def assign_org_plan(
     org_id: str,
     body: dict,
     db: AsyncSession = Depends(get_db),
-    _: TokenData = Depends(require_admin),
-    ctx: OrgContext = Depends(get_org_context),
+    ctx: OrgContext = Depends(require_org_context),
 ) -> APIResponse[dict]:
     """Assign a plan to an organization.  Body: ``{"plan_id": "<uuid>"}``."""
     plan_id = body.get("plan_id")
@@ -173,18 +172,6 @@ async def assign_org_plan(
             status_code=404, detail={"code": "NOT_FOUND", "message": "Plan not found."}
         )
 
-    # Enforce org-scoped access: admin can only modify orgs within their own org
-    if ctx.org_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "FORBIDDEN", "message": "User organization not assigned."},
-        )
-    if org_id != ctx.org_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "FORBIDDEN", "message": "Cannot modify another organization."},
-        )
-
     org_repo = OrganizationRepository(db)
     org = await org_repo.get_by_id(org_id)
     if org is None:
@@ -194,6 +181,8 @@ async def assign_org_plan(
 
     org.plan = plan.slug
     org.plan_id = plan.id
+    # Enforce org-scoped access: admin can only modify orgs within their own org
+    assert_same_org(ctx, org_id, admin_bypass=False)
     await db.commit()
     log.info("Assigned plan %s to org %s", plan.slug, org_id)
     return APIResponse(data={"org_id": org_id, "plan_id": plan_id, "plan_slug": plan.slug})
