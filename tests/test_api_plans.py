@@ -277,6 +277,26 @@ class TestPlanAPI:
         assert r.status_code == 200
         assert r.json()["data"]["plan_id"] == plan_id
 
+    def test_assign_plan_cross_org_denied(self, plan_setup):
+        client, admin_id, _, org_id = plan_setup
+        r = client.post(
+            "/api/v1/plans",
+            json={"name": "Assignable", "slug": "assignable"},
+            headers=_admin_header(admin_id),
+        )
+        plan_id = r.json()["data"]["id"]
+        # Try to assign plan to a different org (non-existent, but should be denied before lookup)
+        r = client.patch(
+            f"/api/v1/organizations/{_uid()}/plan",
+            json={"plan_id": plan_id},
+            headers=_admin_header(admin_id),
+        )
+        assert r.status_code == 403
+        # Response structure uses 'error' key for errors
+        resp_json = r.json()
+        assert resp_json.get("error") is not None
+        assert resp_json["error"].get("code") == "CROSS_ORG_ACCESS"
+
 
 # ---------------------------------------------------------------------------
 # Migration round-trip

@@ -21,7 +21,7 @@ from src.api.auth import TokenData, get_current_user, require_admin
 from src.api.db.engine import get_db
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.plans import PlanRepository
-from src.api.org_context import OrgContext, require_org_context, assert_same_org
+from src.api.org_context import OrgContext, assert_same_org, require_org_context
 from src.api.schemas.common import APIResponse
 from src.api.schemas.plan import PlanCreate, PlanOut, PlanUpdate
 
@@ -172,6 +172,10 @@ async def assign_org_plan(
             status_code=404, detail={"code": "NOT_FOUND", "message": "Plan not found."}
         )
 
+    # Enforce org-scoped access BEFORE org lookup to prevent org enumeration
+    # and ensure isolation check happens first even for non-existent orgs.
+    assert_same_org(ctx, org_id, admin_bypass=False)
+
     org_repo = OrganizationRepository(db)
     org = await org_repo.get_by_id(org_id)
     if org is None:
@@ -181,8 +185,6 @@ async def assign_org_plan(
 
     org.plan = plan.slug
     org.plan_id = plan.id
-    # Enforce org-scoped access: admin can only modify orgs within their own org
-    assert_same_org(ctx, org_id, admin_bypass=False)
     await db.commit()
     log.info("Assigned plan %s to org %s", plan.slug, org_id)
     return APIResponse(data={"org_id": org_id, "plan_id": plan_id, "plan_slug": plan.slug})
