@@ -33,11 +33,38 @@ class _StubUI:
     def render_prompt(self, tool_name, tool_input, last_keys, preview_limit):
         self.rendered = True
 
-    def read_choice(self) -> str:
+    def read_choice(self) -> str | None:
         val = self._choices[self._index]
         if self._index < len(self._choices) - 1:
             self._index += 1
         return val
+
+    def show_message(self, message: str, style: str) -> None:
+        self.messages.append((message, style))
+
+    def show_diff_preview(self, path: str, diff_lines: list[str]) -> None:
+        pass
+
+    def pause_spinner(self) -> None:
+        self.paused += 1
+
+    def resume_spinner(self) -> None:
+        self.paused -= 1
+
+
+class _StubUINone:
+    """Minimal ConfirmationUI that always returns None."""
+
+    def __init__(self):
+        self.rendered = False
+        self.messages: list[tuple[str, str]] = []
+        self.paused = 0
+
+    def render_prompt(self, tool_name, tool_input, last_keys, preview_limit):
+        self.rendered = True
+
+    def read_choice(self) -> str | None:
+        return None
 
     def show_message(self, message: str, style: str) -> None:
         self.messages.append((message, style))
@@ -64,6 +91,12 @@ class TestConfirmationResult:
         assert run_confirmation_prompt("t", {}, _StubUI("d")) == ConfirmationResult.DENIED_DISABLE
         assert run_confirmation_prompt("t", {}, _StubUI("f")) == ConfirmationResult.DENIED_ALL
         assert run_confirmation_prompt("t", {}, _StubUI("c")) == ConfirmationResult.CANCELLED
+
+    def test_none_choice_denies_once(self):
+        # None return simulates UI returning None (e.g., EOF or unexpected input)
+        ui = _StubUINone()
+        result = run_confirmation_prompt("t", {}, ui)
+        assert result == ConfirmationResult.DENIED_ONCE
 
     def test_unknown_choice_reprompts_then_denies(self):
         # "xyz" is invalid → show_message is called, then "n" is accepted
