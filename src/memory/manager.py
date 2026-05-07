@@ -334,14 +334,16 @@ class BaseMemoryManager(ABC):
     def _get_facts_store(self) -> Any:
         """Return the persistent facts store for this session."""
         if self._facts_store is None:
-            from src.memory.facts import PersistentFactsStore
+            with self._hybrid_lock:
+                if self._facts_store is None:
+                    from src.memory.facts import PersistentFactsStore
 
-            base: Path = getattr(self.store, "base_path", Path("data/history"))
-            storage_dir = base.parent / "memory" / "facts"
-            self._facts_store = PersistentFactsStore(
-                self.session_id,
-                storage_dir=str(storage_dir),
-            )
+                    base: Path = getattr(self.store, "base_path", Path("data/history"))
+                    storage_dir = base.parent / "memory" / "facts"
+                    self._facts_store = PersistentFactsStore(
+                        self.session_id,
+                        storage_dir=str(storage_dir),
+                    )
         return self._facts_store
 
     def _get_summary_max_age_hours(self) -> float | int | None:

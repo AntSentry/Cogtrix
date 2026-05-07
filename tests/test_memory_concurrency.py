@@ -13,6 +13,7 @@ from __future__ import annotations
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from unittest.mock import patch
 
 # LangChain message types are required for the test subclasses that
 # override update().  In the test environment langchain-core is always
@@ -782,3 +783,55 @@ def test_shutdown_during_background_summarize_completes_cleanly() -> None:
                 pass
         messages = JsonFileMemoryStore(base_dir=tmpdir).load_history("test-shutdown-during-bg")
         assert len(messages) == 30
+
+
+# ── Test: concurrent _get_facts_store() lazy init is thread-safe ─────────────
+
+
+def test_concurrent_get_facts_store_creates_single_instance() -> None:
+    """Multiple threads racing into ``_get_facts_store()`` must create only one ``PersistentFactsStore``."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        store = JsonFileMemoryStore(base_dir=tmpdir)
+        manager = ConversationMemoryManager(
+            store=store,
+            session_id="test-facts-race",
+            config={"summarization": False},
+        )
+
+        call_count = 0
+        construct_event = threading.Event()
+
+        class _CountingFactsStore:
+            def __init__(self, session_id: str, storage_dir: str) -> None:
+                nonlocal call_count
+                call_count += 1
+                construct_event.set()
+                self.session_id = session_id
+                self.storage_dir = storage_dir
+
+            def load(self):
+                return None
+
+            def save(self, facts, ttl_days=7):
+                pass
+
+            def clear(self):
+                pass
+
+        with patch("src.memory.facts.PersistentFactsStore", _CountingFactsStore):
+            start_barrier = threading.Barrier(5)
+
+            def _worker() -> None:
+                start_barrier.wait(timeout=2.0)
+                manager._get_facts_store()
+
+            threads = [threading.Thread(target=_worker) for _ in range(5)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+                assert not t.is_alive(), "Worker thread should have completed"
+
+        assert (
+            call_count == 1
+        ), f"Expected exactly 1 PersistentFactsStore instantiation, got {call_count}"
