@@ -281,7 +281,7 @@ async def create_session(
                                     )
                                 atl.append(tool_obj)
                 for name in body.auto_approve_tools:
-                    ss.approvals.add(name)
+                    ss.add_approval(name)
 
     return APIResponse(data=_record_to_out(record, live_session))
 
