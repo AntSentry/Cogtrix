@@ -73,7 +73,7 @@ class TestBuildSystemPrompt:
         prompt_file = tmp_path / "prompt.txt"
         prompt_file.write_text("file prompt content")
         asst_cfg = {"system_prompt_file": str(prompt_file)}
-        result = AssistantService._build_system_prompt(asst_cfg, "fallback")
+        result = AssistantService._build_system_prompt(asst_cfg, "fallback", data_dir=str(tmp_path))
         assert result == "file prompt content"
 
     def test_file_config_missing_file_falls_to_default(self):
@@ -89,7 +89,7 @@ class TestBuildSystemPrompt:
         prompt_file = tmp_path / "empty.txt"
         prompt_file.write_text("   ")
         asst_cfg = {"system_prompt_file": str(prompt_file)}
-        result = AssistantService._build_system_prompt(asst_cfg, "fallback")
+        result = AssistantService._build_system_prompt(asst_cfg, "fallback", data_dir=str(tmp_path))
         assert result == _ASSISTANT_SYSTEM_PROMPT
 
     def test_default_prompt_when_nothing_configured(self):
@@ -110,8 +110,26 @@ class TestBuildSystemPrompt:
             "system_prompt": "inline prompt",
             "system_prompt_file": str(prompt_file),
         }
-        result = AssistantService._build_system_prompt(asst_cfg, "fallback", "cli wins")
+        result = AssistantService._build_system_prompt(
+            asst_cfg, "fallback", "cli wins", data_dir=str(tmp_path)
+        )
         assert result == "cli wins"
+
+    def test_data_dir_none_enforces_cwd_containment(self, tmp_path):
+        """Regression test for issue #1093: path containment must be enforced
+        even when data_dir is None. Symlinks pointing outside cwd should be rejected."""
+        from src.assistant.service import _ASSISTANT_SYSTEM_PROMPT
+
+        # Create a file outside cwd (in tmp_path)
+        prompt_file = tmp_path / "outside_prompt.txt"
+        prompt_file.write_text("outside prompt")
+
+        # Simulate data_dir=None by not passing it (defaults to None)
+        asst_cfg = {"system_prompt_file": str(prompt_file)}
+        result = AssistantService._build_system_prompt(asst_cfg, "fallback")
+
+        # Should fall back to default prompt, not the file content
+        assert result == _ASSISTANT_SYSTEM_PROMPT
 
 
 # ── TestLifecycle ────────────────────────────────────────────────────────────
