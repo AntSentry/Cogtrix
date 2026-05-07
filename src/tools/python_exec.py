@@ -14,10 +14,12 @@ Requires user confirmation for safety.
 """
 
 import ast
+import contextvars
 import io
 import multiprocessing as mp
 import threading
 import traceback
+import uuid
 from collections import OrderedDict
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
@@ -81,6 +83,13 @@ _MAX_SESSIONS = 1000
 _session_states: OrderedDict[str, SessionState] = OrderedDict()
 _session_states_lock: threading.RLock = threading.RLock()
 
+# Auto-generated default session ID per execution context (thread or asyncio task).
+# Using a ContextVar ensures that concurrent callers without an explicit session_id
+# receive isolated sessions, while single-threaded callers still get persistence.
+_default_session_ctx: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "python_exec_default_session", default=None
+)
+
 # Current session ID for interactive (single-threaded) mode.
 # WARNING: not thread-safe — do not rely on this in concurrent (assistant) contexts.
 # In assistant mode, pass session_id explicitly via the tool input schema instead.
@@ -97,15 +106,32 @@ def set_session(session_id: str) -> None:
     _current_session = session_id
 
 
+def reset_default_session() -> None:
+    """Clear the auto-generated default session for the current context.
+
+    After calling this, the next lookup with an omitted or ``"default"``
+    *session_id* will generate a fresh UUID.
+    """
+    _default_session_ctx.set(None)
+
+
 def _get_session_state(session_id: str | None = None) -> SessionState:
     """Get or create session state for the given session_id.
 
-    Falls back to "default" (never to the global _current_session) so that
-    concurrent callers without an explicit session_id cannot interfere with each other.
+    When *session_id* is ``None`` or the literal string ``"default"``, a
+    per-context UUID is generated (and cached for the current thread/async
+    task).  This prevents unrelated concurrent callers from accidentally
+    sharing the same "default" session while preserving persistence for
+    single-threaded callers such as the CLI.
 
     Applies LRU eviction when the number of sessions reaches _MAX_SESSIONS.
     """
-    sid = session_id if session_id is not None else "default"
+    sid = session_id
+    if sid is None or sid == "default":
+        sid = _default_session_ctx.get()
+        if sid is None:
+            sid = str(uuid.uuid4())
+            _default_session_ctx.set(sid)
     with _session_states_lock:
         if sid in _session_states:
             _session_states.move_to_end(sid)
@@ -512,7 +538,7 @@ def _check_ast_security(tree: ast.AST) -> tuple[bool, str]:
                         if arg.value in DANGEROUS_ATTRS:
                             return (
                                 False,
-                                f"Blocked: getattr/setattr with '{arg.value}' " "is not allowed",
+                                f"Blocked: getattr/setattr with '{arg.value}' is not allowed",
                             )
 
             # AST-based detection of dangerous built-in calls (avoids substring
@@ -932,8 +958,7 @@ def _safe_range(*args):
     r = range(*args)
     if len(r) > MAX_LOOP_ITERATIONS:
         raise RuntimeError(
-            f"Range too large: {len(r)} > {MAX_LOOP_ITERATIONS}. "
-            "Use smaller ranges or generators."
+            f"Range too large: {len(r)} > {MAX_LOOP_ITERATIONS}. Use smaller ranges or generators."
         )
     return r
 
@@ -958,7 +983,7 @@ def _safe_set(iterable=None):
     result = set(iterable)
     if len(result) > MAX_COLLECTION_SIZE:
         raise RuntimeError(
-            f"Set too large: {len(result)} > {MAX_COLLECTION_SIZE}. " "Use smaller data sets."
+            f"Set too large: {len(result)} > {MAX_COLLECTION_SIZE}. Use smaller data sets."
         )
     return result
 
@@ -968,7 +993,7 @@ def _safe_dict(*args, **kwargs):
     result = dict(*args, **kwargs)
     if len(result) > MAX_COLLECTION_SIZE:
         raise RuntimeError(
-            f"Dict too large: {len(result)} > {MAX_COLLECTION_SIZE}. " "Use smaller data sets."
+            f"Dict too large: {len(result)} > {MAX_COLLECTION_SIZE}. Use smaller data sets."
         )
     return result
 
@@ -1088,7 +1113,7 @@ def _execute_code_internal(
             import logging as _lg
 
             _lg.getLogger("cogtrix.python_exec").debug(
-                "execute_python: %d variable(s) dropped from context " "(not repr()-able): %s",
+                "execute_python: %d variable(s) dropped from context (not repr()-able): %s",
                 len(_dropped_vars_inline),
                 _dropped_vars_inline,
             )
@@ -1412,6 +1437,7 @@ __all__ = [
     "PythonExecInput",
     "TOOL_CONFIG",
     "set_session",
+    "reset_default_session",
     "get_context",
     "get_history",
     "clear_context",
