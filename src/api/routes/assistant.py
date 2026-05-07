@@ -545,6 +545,14 @@ async def list_chats(
     # Filter by channel
     if channel is not None:
         all_sessions = [s for s in all_sessions if getattr(s, "channel", "") == channel]
+    # Filter by org_id if scoped (admin_org_id is set for regular admins, None for superadmins)
+    if admin_org_id is not None:
+        all_sessions = [
+            s
+            for s in all_sessions
+            if getattr(s, "session_key", "").startswith(f"{admin_org_id}::")
+            or getattr(s, "session_key", "").startswith(f"{admin_org_id}-")
+        ]
 
     # Sort newest-first by last_activity
     all_sessions.sort(key=lambda s: getattr(s, "last_activity", 0.0), reverse=True)
@@ -855,6 +863,14 @@ async def list_scheduled(
 
     if channel is not None:
         all_msgs = [m for m in all_msgs if getattr(m, "channel", "") == channel]
+    # Filter by org_id if scoped (admin_org_id is set for regular admins, None for superadmins)
+    if admin_org_id is not None:
+        all_msgs = [
+            m
+            for m in all_msgs
+            if getattr(m, "chat_id", "").startswith(f"{admin_org_id}::")
+            or getattr(m, "chat_id", "").startswith(f"{admin_org_id}-")
+        ]
 
     items_out = [_scheduled_msg_to_out(m) for m in all_msgs]
 
@@ -1101,6 +1117,10 @@ async def list_deferred(
         rec_channel = getattr(record, "channel", "")
         if channel is not None and rec_channel != channel:
             continue
+        # Filter by org_id if scoped (admin_org_id is set for regular admins, None for superadmins)
+        if admin_org_id is not None:
+            if not (key.startswith(f"{admin_org_id}::") or key.startswith(f"{admin_org_id}-")):
+                continue
         out.append(_deferred_record_to_out(key, record))
 
     return APIResponse(data=out)
@@ -1234,6 +1254,17 @@ async def list_contacts(
             if entry["prompt"] is None and str(name) in contact_prompts:
                 entry["prompt"] = str(contact_prompts[str(name)])
 
+    # Filter by org_id if scoped (admin_org_id is set for regular admins, None for superadmins)
+    if admin_org_id is not None:
+        merged = {
+            k: v
+            for k, v in merged.items()
+            if any(
+                ident.startswith(f"{admin_org_id}::") or ident.startswith(f"{admin_org_id}-")
+                for ident in v["identifiers"]
+            )
+        }
+
     contacts: list[ContactOut] = []
     for entry in merged.values():
         contacts.append(
@@ -1321,6 +1352,13 @@ async def get_guardrails(
                 window = getattr(violation_tracker, "_window_seconds", 1800.0)
 
                 for chat_id, timestamps in violations_dict.items():
+                    # Filter by org_id if scoped (admin_org_id is set for regular admins, None for superadmins)
+                    if admin_org_id is not None:
+                        if not (
+                            chat_id.startswith(f"{admin_org_id}::")
+                            or chat_id.startswith(f"{admin_org_id}-")
+                        ):
+                            continue
                     recent_ts = [ts for ts in timestamps if (now - ts) <= window]
                     total_violations += len(recent_ts)
                     if len(recent_ts) >= max_v:
