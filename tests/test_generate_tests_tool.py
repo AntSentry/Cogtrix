@@ -371,9 +371,10 @@ def test_llm_invoke_timeout_returns_error(configured, source_file, tmp_path, mon
     (tmp_path / "tests").mkdir(parents=True, exist_ok=True)
 
     mock_llm = MagicMock()
+    stop_event = threading.Event()
 
     def _never_return(prompt):
-        threading.Event().wait()  # blocks forever
+        stop_event.wait(timeout=60)
 
     mock_llm.invoke.side_effect = _never_return
 
@@ -386,6 +387,8 @@ def test_llm_invoke_timeout_returns_error(configured, source_file, tmp_path, mon
         start = time.monotonic()
         result = generate_tests(str(source_file))
         elapsed = time.monotonic() - start
+
+    stop_event.set()
 
     assert elapsed < 5, f"Expected return within 5s, took {elapsed}s"
     assert result.startswith("Error:")
