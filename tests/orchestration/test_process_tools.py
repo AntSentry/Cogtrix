@@ -14,12 +14,16 @@ class _DummyLogger:
     def __init__(self):
         self.infos: list[tuple[object, ...]] = []
         self.warnings: list[tuple[object, ...]] = []
+        self.debugs: list[tuple[object, ...]] = []
 
     def info(self, *args: object):
         self.infos.append(args)
 
     def warning(self, *args: object):
         self.warnings.append(args)
+
+    def debug(self, *args: object):
+        self.debugs.append(args)
 
 
 def _make_state(last_message) -> CogtrixState:
@@ -32,6 +36,8 @@ def _make_ai_msg(tool_calls, content="") -> AIMessage:
 
 def _make_node(**overrides):
     """Build a process_tools node with default mock dependencies."""
+    import threading
+
     defaults = {
         "_invoke_one": MagicMock(
             return_value=ToolMessage(content="ok", tool_call_id="tc1", name="t1")
@@ -64,6 +70,7 @@ def _make_node(**overrides):
         "_tool_version": [0],
         "_calls_since_last_checkpoint": [0],
         "_same_file_writes": {},
+        "_same_file_writes_lock": threading.Lock(),
         "_REWRITE_SEARCH_THRESHOLD": 2,
         "_consecutive_errors": [0],
         "_STUCK_THRESHOLD": 5,
@@ -257,3 +264,94 @@ class TestProcessToolsCheckpointTracking:
         node(state, RunnableConfig())
 
         assert calls_since[0] == 2
+
+
+class TestProcessToolsStuckDetection:
+    def test_adaptive_stuck_threshold_triggers_at_three_errors(self):
+        """Production inline uses min(_STUCK_THRESHOLD, 3); extracted must match.
+
+        _consecutive_errors counts *rounds* with all errors, not individual
+        tool calls. We must call the node three separate times.
+        """
+        force_break = [False]
+        consecutive_errors = [0]
+        node = _make_node(
+            _invoke_one=MagicMock(
+                return_value=ToolMessage(content="Error: not found", tool_call_id="tc1", name="t1")
+            ),
+            _tool_lookup={"t1": MagicMock()},
+            _active_names={"t1"},
+            _consecutive_errors=consecutive_errors,
+            _force_thinking_break=force_break,
+            _STUCK_THRESHOLD=5,
+        )
+
+        for _ in range(3):
+            ai_msg = _make_ai_msg([{"name": "t1", "args": {}, "id": "tc1"}])
+            state = _make_state(ai_msg)
+            node(state, RunnableConfig())
+
+        assert force_break[0] is True
+        assert consecutive_errors[0] == 3
+
+    def test_adaptive_stuck_threshold_does_not_trigger_at_two_errors(self):
+        force_break = [False]
+        consecutive_errors = [0]
+        node = _make_node(
+            _invoke_one=MagicMock(
+                return_value=ToolMessage(content="Error: not found", tool_call_id="tc1", name="t1")
+            ),
+            _tool_lookup={"t1": MagicMock()},
+            _active_names={"t1"},
+            _consecutive_errors=consecutive_errors,
+            _force_thinking_break=force_break,
+            _STUCK_THRESHOLD=5,
+        )
+
+        for _ in range(2):
+            ai_msg = _make_ai_msg([{"name": "t1", "args": {}, "id": "tc1"}])
+            state = _make_state(ai_msg)
+            node(state, RunnableConfig())
+
+        assert force_break[0] is False
+        assert consecutive_errors[0] == 2
+
+    def test_error_patterns_logged_on_stuck(self):
+        class _CapturingLogger:
+            def __init__(self):
+                self.debugs: list[tuple[object, ...]] = []
+                self.infos: list[tuple[object, ...]] = []
+
+            def debug(self, *args: object):
+                self.debugs.append(args)
+
+            def info(self, *args: object):
+                self.infos.append(args)
+
+        graph_log = _CapturingLogger()
+        force_break = [False]
+        consecutive_errors = [0]
+        node = _make_node(
+            _invoke_one=MagicMock(
+                return_value=ToolMessage(
+                    content="Error: 404 not found", tool_call_id="tc1", name="t1"
+                )
+            ),
+            _tool_lookup={"t1": MagicMock()},
+            _active_names={"t1"},
+            _force_thinking_break=force_break,
+            _consecutive_errors=consecutive_errors,
+            _graph_log=graph_log,
+            _STUCK_THRESHOLD=5,
+        )
+
+        for _ in range(3):
+            ai_msg = _make_ai_msg([{"name": "t1", "args": {}, "id": "tc1"}])
+            state = _make_state(ai_msg)
+            node(state, RunnableConfig())
+
+        assert force_break[0] is True
+        # debug should have been called with error patterns
+        assert any("Error patterns" in str(args[0]) for args in graph_log.debugs)
+        # info should include patterns
+        assert any("patterns" in str(args[0]) for args in graph_log.infos)
