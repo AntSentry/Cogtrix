@@ -162,8 +162,11 @@ class SlackChannel(Channel):
                         self._last_ts[ch_id] = msgs[0]["ts"]
                 except Exception as exc:
                     log.debug("Slack cold-start seed failed for %s: %s", ch_id, exc)
-            self._seeded = True
-            log.debug("Slack cold-start: seeded %d channel(s)", len(self._joined_channels))
+            if self._joined_channels:
+                self._seeded = True
+                log.debug("Slack cold-start: seeded %d channel(s)", len(self._joined_channels))
+            else:
+                log.warning("Slack cold-start: no channels discovered, will retry next poll")
             return []
 
         result: list[IncomingMessage] = []

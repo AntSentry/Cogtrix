@@ -135,6 +135,33 @@ class TestPollColdStart:
         assert ch._last_ts["C001"] == recent_ts
         assert ch._last_ts["C002"] == recent_ts
 
+    def test_cold_start_discovery_failure_no_seed(self):
+        ch = _make_channel()
+        ch._joined_channels = []
+        ch._seeded = False
+
+        # Simulate conversations_list returning empty (discovery failed)
+        ch._client.conversations_list.return_value = {"channels": []}
+
+        result = ch.poll()
+
+        assert result == []
+        # _seeded remains False so the next poll retries
+        assert ch._seeded is False
+
+    def test_cold_start_discovery_exception_no_seed(self):
+        ch = _make_channel()
+        ch._seeded = False
+
+        # Simulate conversations_list raising an exception
+        ch._client.conversations_list.side_effect = RuntimeError("network error")
+
+        result = ch.poll()
+
+        assert result == []
+        # _seeded remains False so the next poll retries
+        assert ch._seeded is False
+
 
 # ---------------------------------------------------------------------------
 # 5. poll() — yields IncomingMessage with correct fields
