@@ -24,6 +24,7 @@ import asyncio
 import logging
 import pathlib
 import tempfile
+import threading
 import time
 import uuid
 from typing import Any
@@ -855,13 +856,21 @@ async def switch_model(
 # Serialises concurrent provider CRUD operations to prevent TOCTOU races on
 # the config file (read-modify-write) between concurrent admin requests (BUG-237).
 _provider_write_lock: asyncio.Lock | None = None
+_provider_write_lock_guard = threading.Lock()
 
 
 def _get_provider_write_lock() -> asyncio.Lock:
-    """Return (lazily initialising) the module-level provider write lock."""
+    """Return the module-level provider write lock.
+
+    Uses double-checked locking with a ``threading.Lock`` guard to prevent
+    the TOCTOU race that occurs when two concurrent requests both see
+    ``_provider_write_lock is None`` and create different locks (BUG-237).
+    """
     global _provider_write_lock
     if _provider_write_lock is None:
-        _provider_write_lock = asyncio.Lock()
+        with _provider_write_lock_guard:
+            if _provider_write_lock is None:
+                _provider_write_lock = asyncio.Lock()
     return _provider_write_lock
 
 
