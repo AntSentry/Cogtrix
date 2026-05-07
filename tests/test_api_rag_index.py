@@ -67,3 +67,26 @@ def test_raw_faiss_round_trip(tmp_path: Path) -> None:
 
     assert loaded is fake_loaded_store
     mock_faiss_cls.assert_called_once()
+
+
+def test_legacy_pickle_not_loaded(tmp_path: Path) -> None:
+    """Regression: malicious index.pkl should return None, not be loaded."""
+    from src.api.rag_index import load_faiss_store_safe
+
+    persist_dir = tmp_path / "faiss_index"
+    persist_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create a malicious pickle file that would be dangerous if loaded
+    malicious_pkl = persist_dir / "index.pkl"
+    malicious_pkl.write_bytes(b"this is not a real pickle, just dangerous text")
+
+    # No safe index.faiss or metadata.json present
+    (persist_dir / "index.faiss").write_bytes(b"")
+    (persist_dir / "metadata.json").write_text("{}")
+
+    embeddings = _DummyEmbeddings()
+    result = load_faiss_store_safe(persist_dir, embeddings)
+
+    # Should return None because safe path fails (invalid metadata)
+    # and legacy pickle path has been removed
+    assert result is None
