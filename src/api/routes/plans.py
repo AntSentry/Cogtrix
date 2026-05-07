@@ -21,7 +21,7 @@ from src.api.auth import TokenData, get_current_user, require_admin
 from src.api.db.engine import get_db
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.plans import PlanRepository
-from src.api.org_context import OrgContext, assert_same_org, require_org_context
+from src.api.org_context import OrgContext, assert_same_org, get_org_context
 from src.api.schemas.common import APIResponse
 from src.api.schemas.plan import PlanCreate, PlanOut, PlanUpdate
 
@@ -156,7 +156,8 @@ async def assign_org_plan(
     org_id: str,
     body: dict,
     db: AsyncSession = Depends(get_db),
-    ctx: OrgContext = Depends(require_org_context),
+    _: TokenData = Depends(require_admin),
+    ctx: OrgContext = Depends(get_org_context),
 ) -> APIResponse[dict]:
     """Assign a plan to an organization.  Body: ``{"plan_id": "<uuid>"}``."""
     plan_id = body.get("plan_id")
