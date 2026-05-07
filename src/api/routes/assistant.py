@@ -37,7 +37,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from src.api.auth import TokenData, get_current_user, require_admin
+from src.api.auth import TokenData, get_admin_org, get_current_user, require_admin
 from src.api.pagination import decode_cursor, encode_cursor
 from src.api.schemas.assistant import (
     AssistantStartRequest,
@@ -504,6 +504,7 @@ async def list_chats(
     limit: int = 50,
     channel: str | None = None,
     current_user: TokenData = Depends(require_admin),
+    admin_org_id: str | None = Depends(get_admin_org),
 ) -> APIResponse[CursorPage[ChatSessionOut]]:
     """List active assistant chat sessions (paginated, admin only).
 
@@ -512,9 +513,22 @@ async def list_chats(
         limit   — page size (1–200, default 50).
         channel — filter to a specific channel ('whatsapp' or 'telegram').
 
-    Auth: admin bearer token required.
-    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, INVALID_CURSOR.
+    Auth: admin bearer token required. Superadmins see all, regular admins
+    can only access their organization's data (when org-scoped).
+
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, INVALID_CURSOR,
+    ORG_SCOPING_NOT_AVAILABLE.
     """
+    # Enforce org scoping for non-superadmins
+    if admin_org_id is None and not current_user.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ORG_SCOPING_NOT_AVAILABLE",
+                "message": "This endpoint is not available for your account. "
+                "Please contact your organization administrator.",
+            },
+        )
     svc = _get_service(request)
     if svc is None:
         page: CursorPage[ChatSessionOut] = CursorPage(
@@ -794,6 +808,7 @@ async def list_scheduled(
     channel: str | None = None,
     chat_id: str | None = None,
     current_user: TokenData = Depends(require_admin),
+    admin_org_id: str | None = Depends(get_admin_org),
 ) -> APIResponse[CursorPage[ScheduledMessageOut]]:
     """List pending scheduled messages (paginated, admin only).
 
@@ -803,9 +818,22 @@ async def list_scheduled(
         channel — filter to a specific channel.
         chat_id — filter to a specific chat.
 
-    Auth: admin bearer token required.
-    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, INVALID_CURSOR.
+    Auth: admin bearer token required. Superadmins see all, regular admins
+    can only access their organization's data (when org-scoped).
+
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, INVALID_CURSOR,
+    ORG_SCOPING_NOT_AVAILABLE.
     """
+    # Enforce org scoping for non-superadmins
+    if admin_org_id is None and not current_user.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ORG_SCOPING_NOT_AVAILABLE",
+                "message": "This endpoint is not available for your account. "
+                "Please contact your organization administrator.",
+            },
+        )
     svc = _get_service(request)
     if svc is None:
         page: CursorPage[ScheduledMessageOut] = CursorPage(
@@ -1037,12 +1065,25 @@ async def list_deferred(
     request: Request,
     channel: str | None = None,
     current_user: TokenData = Depends(require_admin),
+    admin_org_id: str | None = Depends(get_admin_org),
 ) -> APIResponse[list[DeferredRecordOut]]:
     """List pending deferred re-processing records (admin only).
 
-    Auth: admin bearer token required.
-    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
+    Auth: admin bearer token required. Superadmins see all, regular admins
+    can only access their organization's data (when org-scoped).
+
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, ORG_SCOPING_NOT_AVAILABLE.
     """
+    # Enforce org scoping for non-superadmins
+    if admin_org_id is None and not current_user.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ORG_SCOPING_NOT_AVAILABLE",
+                "message": "This endpoint is not available for your account. "
+                "Please contact your organization administrator.",
+            },
+        )
     svc = _get_service(request)
     if svc is None:
         return APIResponse(data=[])
@@ -1130,15 +1171,28 @@ async def cancel_deferred(
 async def list_contacts(
     request: Request,
     current_user: TokenData = Depends(require_admin),
+    admin_org_id: str | None = Depends(get_admin_org),
 ) -> APIResponse[list[ContactOut]]:
     """Return the merged phonebook from all channels (admin only).
 
     Each contact includes identifiers across channels, the per-contact
     system prompt (if configured), and which channels it appears in.
 
-    Auth: admin bearer token required.
-    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
+    Auth: admin bearer token required. Superadmins see all, regular admins
+    can only access their organization's data (when org-scoped).
+
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, ORG_SCOPING_NOT_AVAILABLE.
     """
+    # Enforce org scoping for non-superadmins
+    if admin_org_id is None and not current_user.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ORG_SCOPING_NOT_AVAILABLE",
+                "message": "This endpoint is not available for your account. "
+                "Please contact your organization administrator.",
+            },
+        )
     svc = _get_service(request)
     if svc is None:
         return APIResponse(data=[])
@@ -1215,12 +1269,25 @@ async def list_contacts(
 async def get_guardrails(
     request: Request,
     current_user: TokenData = Depends(require_admin),
+    admin_org_id: str | None = Depends(get_admin_org),
 ) -> APIResponse[GuardrailStatusOut]:
     """Return guardrail pipeline status (admin only).
 
-    Auth: admin bearer token required.
-    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN.
+    Auth: admin bearer token required. Superadmins see all, regular admins
+    can only access their organization's data (when org-scoped).
+
+    Error codes: UNAUTHORIZED, TOKEN_EXPIRED, FORBIDDEN, ORG_SCOPING_NOT_AVAILABLE.
     """
+    # Enforce org scoping for non-superadmins
+    if admin_org_id is None and not current_user.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ORG_SCOPING_NOT_AVAILABLE",
+                "message": "This endpoint is not available for your account. "
+                "Please contact your organization administrator.",
+            },
+        )
     svc = _get_service(request)
 
     blacklisted: list[str] = []

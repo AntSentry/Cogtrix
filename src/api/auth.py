@@ -317,6 +317,56 @@ async def require_superadmin(current_user: TokenData = Depends(get_current_user)
     return current_user
 
 
+async def get_admin_org(
+    current_user: TokenData = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> str | None:
+    """FastAPI dependency: return org_id for regular admins, None for superadmins.
+
+    Used to restrict non-superadmin admins from seeing data belonging to other
+    organizations. Regular admins receive their org_id; superadmins receive None
+    (they may access all organizations).
+
+    Returns:
+        The user's org_id if they are a regular admin, or None if they are a
+        superadmin.
+
+    Raises:
+        HTTPException 403 FORBIDDEN — authenticated user is not an admin.
+    """
+    # First verify the user is an admin (not just authenticated)
+    if not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "FORBIDDEN",
+                "message": "Authenticated user lacks permission for this action.",
+            },
+        )
+
+    # Superadmins have org_id=None (they can access all organizations)
+    if current_user.is_superadmin:
+        return None
+
+    # Regular admins: look up their org_id from the database
+    from src.api.db.repositories.users import UserRepository
+
+    user_repo = UserRepository(db)
+    user = await user_repo.get_by_id(current_user.user_id)
+
+    if user is None or user.org_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ORG_SCOPING_NOT_AVAILABLE",
+                "message": "This endpoint is not available for your account. "
+                "Please contact your organization administrator.",
+            },
+        )
+
+    return user.org_id
+
+
 async def get_current_user_optional(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
