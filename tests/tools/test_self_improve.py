@@ -712,9 +712,10 @@ class TestPatchTimeout:
         ruff_out = _ruff_stdout([ruff_issue])
 
         mock_llm = MagicMock()
+        stop_event = threading.Event()
 
         def _never_return(prompt):
-            threading.Event().wait()  # blocks forever
+            stop_event.wait(timeout=60)
 
         mock_llm.invoke.side_effect = _never_return
 
@@ -736,6 +737,8 @@ class TestPatchTimeout:
             result = mod.self_improve(target=str(tmp_path))
             elapsed = time.monotonic() - start
 
+        stop_event.set()
+
         assert elapsed < 5, f"Expected return within 5s, took {elapsed}s"
         assert "timed out" in result.lower() or "timeout" in result.lower()
 
@@ -753,7 +756,8 @@ class TestPatchTimeout:
         ruff_out = _ruff_stdout([ruff_issue])
 
         mock_llm = MagicMock()
-        mock_llm.invoke.side_effect = lambda *_a, **_kw: threading.Event().wait()
+        stop_event = threading.Event()
+        mock_llm.invoke.side_effect = lambda *_a, **_kw: stop_event.wait(timeout=60)
 
         with (
             patch("src.tools.self_improve._run") as mock_run,
@@ -772,6 +776,8 @@ class TestPatchTimeout:
             start = time.monotonic()
             mod.self_improve(target=str(tmp_path))
             elapsed = time.monotonic() - start
+
+        stop_event.set()
 
         assert elapsed < 5, f"Expected return within 5s, took {elapsed}s"
 
