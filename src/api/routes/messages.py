@@ -12,7 +12,7 @@ WebSocket Endpoint:
     WS /ws/v1/sessions/{id}                      — stream agent output for the session
 
 The WebSocket handler:
-1. Validates the bearer token (header or ?token= query param).
+1. Validates the bearer token (Authorization header).
 2. Verifies the user owns the session.
 3. Registers the connection in the ConnectionManager.
 4. Starts the ping/pong keepalive loop (client sends ping every 30 s).
@@ -510,10 +510,6 @@ ws_router = APIRouter(tags=["WebSocket"])
 async def session_websocket(
     session_id: str,
     websocket: WebSocket,
-    token: str | None = Query(
-        default=None,
-        description="JWT bearer token (query param fallback for browser WebSocket API).",
-    ),
     last_seq: int | None = Query(
         default=None,
         description="Last sequence number received; triggers replay of buffered messages.",
@@ -522,7 +518,7 @@ async def session_websocket(
     """WebSocket endpoint for streaming agent output.
 
     Connection lifecycle:
-        1. Client connects with Authorization header OR ?token= query param.
+        1. Client connects with Authorization: Bearer <token> header.
         2. Server validates the JWT and session ownership.
            On failure, server sends close code 4001 (unauthorized) or 4003 (forbidden).
         3. Server registers the connection and sends the first agent_state message.
@@ -538,12 +534,11 @@ async def session_websocket(
     # 1. Accept the WebSocket connection so we can send close codes.
     await websocket.accept()
 
-    # 2. Extract raw token from header or query param.
-    raw_token: str | None = token
-    if raw_token is None:
-        auth_header = websocket.headers.get("authorization", "")
-        if auth_header.lower().startswith("bearer "):
-            raw_token = auth_header[7:]
+    # 2. Extract raw token from Authorization header.
+    raw_token: str | None = None
+    auth_header = websocket.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        raw_token = auth_header[7:]
 
     if raw_token is None:
         await websocket.close(code=4001, reason="Missing bearer token")

@@ -378,7 +378,10 @@ class TestWebSocketAuth:
         """Garbage token → close code 4001."""
         sid = str(uuid.uuid4())
         try:
-            with ws_client.websocket_connect(f"/ws/v1/sessions/{sid}?token=not.a.jwt") as ws:
+            with ws_client.websocket_connect(
+                f"/ws/v1/sessions/{sid}",
+                headers={"Authorization": "Bearer not.a.jwt"},
+            ) as ws:
                 ws.receive_text()
         except Exception:
             pass
@@ -388,7 +391,10 @@ class TestWebSocketAuth:
         sid = str(uuid.uuid4())
         expired = _expired_token()
         try:
-            with ws_client.websocket_connect(f"/ws/v1/sessions/{sid}?token={expired}") as ws:
+            with ws_client.websocket_connect(
+                f"/ws/v1/sessions/{sid}",
+                headers={"Authorization": f"Bearer {expired}"},
+            ) as ws:
                 ws.receive_text()
         except Exception:
             pass
@@ -399,7 +405,10 @@ class TestWebSocketAuth:
         token = create_access_token(user_id=user_id, role="admin")
         sid = str(uuid.uuid4())
         try:
-            with ws_client.websocket_connect(f"/ws/v1/sessions/{sid}?token={token}") as ws:
+            with ws_client.websocket_connect(
+                f"/ws/v1/sessions/{sid}",
+                headers={"Authorization": f"Bearer {token}"},
+            ) as ws:
                 ws.receive_text()
         except Exception:
             pass
@@ -411,7 +420,8 @@ class TestWebSocketAuth:
         other_token = create_access_token(user_id=str(uuid.uuid4()), role="user")
         try:
             with ws_client.websocket_connect(
-                f"/ws/v1/sessions/{session_id}?token={other_token}"
+                f"/ws/v1/sessions/{session_id}",
+                headers={"Authorization": f"Bearer {other_token}"},
             ) as ws:
                 ws.receive_text()
         except Exception:
@@ -431,7 +441,10 @@ class TestWebSocketPingPong:
         """Authenticated client that sends ping should receive pong."""
         session_id, token = _create_session(ws_client)
 
-        with ws_client.websocket_connect(f"/ws/v1/sessions/{session_id}?token={token}") as ws:
+        with ws_client.websocket_connect(
+            f"/ws/v1/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as ws:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
@@ -447,7 +460,10 @@ class TestWebSocketPingPong:
         """Sending malformed JSON should not terminate the connection."""
         session_id, token = _create_session(ws_client)
 
-        with ws_client.websocket_connect(f"/ws/v1/sessions/{session_id}?token={token}") as ws:
+        with ws_client.websocket_connect(
+            f"/ws/v1/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as ws:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
@@ -481,7 +497,10 @@ class TestWebSocketReconnect:
         # through websocket_connect().__exit__, the teardown send() raises
         # ClosedResourceError which suppresses the skip and becomes a test failure.
         first_seq = None
-        with ws_client.websocket_connect(f"/ws/v1/sessions/{session_id}?token={token}") as ws:
+        with ws_client.websocket_connect(
+            f"/ws/v1/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as ws:
             try:
                 first = json.loads(ws.receive_text())
                 assert first["type"] == "agent_state"
@@ -501,7 +520,8 @@ class TestWebSocketReconnect:
         replay_msg = None
         try:
             with ws_client.websocket_connect(
-                f"/ws/v1/sessions/{session_id}?token={token}&last_seq={reconnect_last_seq}"
+                f"/ws/v1/sessions/{session_id}?last_seq={reconnect_last_seq}",
+                headers={"Authorization": f"Bearer {token}"},
             ) as ws2:
                 # The server replays buffered messages AND sends the current
                 # agent_state immediately after.  Accept any message — the point is

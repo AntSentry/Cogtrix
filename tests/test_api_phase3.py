@@ -499,7 +499,8 @@ class TestWebSocketLifecycle:
         bad_token = "not.a.valid.token"
         try:
             with client.websocket_connect(
-                f"/ws/v1/sessions/{uuid.uuid4()}?token={bad_token}"
+                f"/ws/v1/sessions/{uuid.uuid4()}",
+                headers={"Authorization": f"Bearer {bad_token}"},
             ) as ws:
                 try:
                     ws.receive_text()
@@ -513,7 +514,10 @@ class TestWebSocketLifecycle:
         user_id = str(uuid.uuid4())
         token = create_access_token(user_id=user_id, role="admin")
         try:
-            with client.websocket_connect(f"/ws/v1/sessions/{uuid.uuid4()}?token={token}") as ws:
+            with client.websocket_connect(
+                f"/ws/v1/sessions/{uuid.uuid4()}",
+                headers={"Authorization": f"Bearer {token}"},
+            ) as ws:
                 try:
                     ws.receive_text()
                 except Exception:
@@ -536,7 +540,10 @@ class TestWebSocketLifecycle:
 
         session_id = sess_resp.json()["data"]["id"]
 
-        with client.websocket_connect(f"/ws/v1/sessions/{session_id}?token={admin_token}") as ws:
+        with client.websocket_connect(
+            f"/ws/v1/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        ) as ws:
             # Expect the initial agent_state message.
             try:
                 first_msg = json.loads(ws.receive_text())
@@ -582,7 +589,10 @@ class TestWebSocketLifecycle:
         session_id = sess_resp.json()["data"]["id"]
 
         # Connect via WebSocket using the API key.
-        with client.websocket_connect(f"/ws/v1/sessions/{session_id}?token={api_key}") as ws:
+        with client.websocket_connect(
+            f"/ws/v1/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {api_key}"},
+        ) as ws:
             try:
                 first_msg = json.loads(ws.receive_text())
                 assert first_msg["type"] == "agent_state"
@@ -618,7 +628,10 @@ class TestWebSocketLifecycle:
         )
         assert revoke_resp.status_code == 200
 
-        with client.websocket_connect(f"/ws/v1/sessions/{uuid.uuid4()}?token={api_key}") as ws:
+        with client.websocket_connect(
+            f"/ws/v1/sessions/{uuid.uuid4()}",
+            headers={"Authorization": f"Bearer {api_key}"},
+        ) as ws:
             try:
                 ws.receive_text()
             except Exception:
@@ -664,7 +677,10 @@ class TestWebSocketLifecycle:
         if patch_resp.status_code not in (200, 204):
             pytest.skip("User deactivation not available in test environment")
 
-        with client.websocket_connect(f"/ws/v1/sessions/{session_id}?token={access_token}") as ws:
+        with client.websocket_connect(
+            f"/ws/v1/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {access_token}"},
+        ) as ws:
             try:
                 ws.receive_text()
             except Exception:
@@ -707,7 +723,8 @@ class TestWebSocketLifecycle:
         _oidc_mod._validator = mock_validator
         try:
             with client.websocket_connect(
-                f"/ws/v1/sessions/{session_id}?token=not-a-valid-jwt"
+                f"/ws/v1/sessions/{session_id}",
+                headers={"Authorization": "Bearer not-a-valid-jwt"},
             ) as ws:
                 try:
                     first_msg = json.loads(ws.receive_text())
