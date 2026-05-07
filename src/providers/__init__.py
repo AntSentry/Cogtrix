@@ -96,10 +96,30 @@ class ProviderAuthError(Exception):
 
     This wraps authentication failures from the underlying provider SDK
     and provides a user-readable message for API responses.
+
+    The message is sanitized to remove any API key fragments that may be
+    present in the underlying SDK error message (e.g., "sk-...", "AIza...").
     """
 
+    # API key patterns to strip from error messages
+    # - OpenAI: sk-*
+    # - Anthropic: sk-ant-*
+    # - Google: AIza*
+    _API_KEY_PATTERN = (
+        r"(\b(?:sk-(?:[-_a-zA-Z0-9]{20,})?|sk-ant[-_a-zA-Z0-9]{10,}|AIza[-_a-zA-Z0-9]{35})\b)"
+    )
+
     def __init__(self, message: str, provider: str | None = None):
-        super().__init__(message)
+        # Sanitize the message to remove any API key fragments
+        import re
+
+        sanitized = re.sub(
+            self._API_KEY_PATTERN,
+            "[redacted]",
+            message,
+            flags=re.IGNORECASE,
+        )
+        super().__init__(sanitized)
         self.provider = provider
 
 

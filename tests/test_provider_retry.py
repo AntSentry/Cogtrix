@@ -60,6 +60,48 @@ class TestProviderAuthError:
         assert str(error) == "Auth failed"
         assert error.provider is None
 
+    def test_provider_auth_error_sanitizes_openai_key(self):
+        """ProviderAuthError strips OpenAI API key fragments."""
+        error = ProviderAuthError(
+            "Authentication failed: Invalid API key: sk-test1234567890abcdef",
+            provider="openai",
+        )
+        error_str = str(error)
+        assert "sk-test" not in error_str
+        assert "[redacted]" in error_str
+        assert "Authentication failed: Invalid API key: [redacted]" == error_str
+        assert error.provider == "openai"
+
+    def test_provider_auth_error_sanitizes_anthropic_key(self):
+        """ProviderAuthError strips Anthropic API key fragments."""
+        error = ProviderAuthError(
+            "Authentication failed: Invalid x-api-key header: sk-ant-api01-xyz123",
+            provider="anthropic",
+        )
+        error_str = str(error)
+        assert "sk-ant" not in error_str
+        assert "[redacted]" in error_str
+
+    def test_provider_auth_error_sanitizes_google_key(self):
+        """ProviderAuthError strips Google API key fragments."""
+        error = ProviderAuthError(
+            "Authentication failed: Invalid API key: AIzaSyD1234567890abcdefghijklmnopqrstuv",
+            provider="google",
+        )
+        error_str = str(error)
+        assert "AIza" not in error_str
+        assert "[redacted]" in error_str
+
+    def test_provider_auth_error_no_false_positives(self):
+        """ProviderAuthError preserves non-key content."""
+        error = ProviderAuthError(
+            "Authentication failed: Your account has been locked",
+            provider="openai",
+        )
+        error_str = str(error)
+        assert "[redacted]" not in error_str
+        assert "Your account has been locked" in error_str
+
 
 class TestRateLimitError:
     """Tests for RateLimitError exception."""
