@@ -474,7 +474,13 @@ async def _refresh_system_stats_cache(request: Request, db: AsyncSession) -> Non
         if hasattr(engine, "pool"):
             pool = engine.pool
             db_pool_size = pool.size()
-            db_pool_max = pool.maxoverflow + pool.size()
+            # Use configured pool size (_pool.maxsize for QueuePool) rather than
+            # checked-out count (pool.size()) to avoid fluctuating max under load.
+            configured_size = getattr(getattr(pool, "_pool", None), "maxsize", None)
+            if configured_size is not None:
+                db_pool_max = configured_size + pool.maxoverflow
+            else:
+                db_pool_max = pool.maxoverflow + pool.size()
             # Check if pool is healthy by running a simple query on a real model
             from src.api.db.models import User
 

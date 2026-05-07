@@ -826,3 +826,45 @@ class TestAdminSystemStatsValues:
         assert data1["total_orgs"] == data2["total_orgs"]
         assert data1["total_users"] == data2["total_users"]
         assert data1["active_sessions"] == data2["active_sessions"]
+
+
+class TestAdminPoolMaxFormula:
+    """Regression tests for #1112 — pool max formula must use configured size."""
+
+    def test_db_pool_max_uses_configured_size_not_checked_out(self, client, engine):
+        """QueuePool.size() returns checked-out count; db_pool_max must use configured size."""
+        from src.api.auth import create_access_token
+
+        real_pool = engine.pool
+
+        class FakeQueuePool:
+            def __init__(self):
+                self.maxoverflow = 5
+                self._pool = type("_pool", (), {"maxsize": 10})()
+
+            def size(self):
+                return 3  # simulate 3 checked-out connections
+
+            def connect(self, *args, **kwargs):
+                return real_pool.connect(*args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(real_pool, name)
+
+        engine.pool = FakeQueuePool()
+        try:
+            superadmin_token = create_access_token(
+                user_id=str(uuid.uuid4()),
+                role="superadmin",
+            )
+            response = client.get(
+                "/api/v1/admin/system",
+                headers={"Authorization": f"Bearer {superadmin_token}"},
+            )
+            assert response.status_code == 200
+            data = response.json()["data"]
+            # Configured max = 10 (pool_size) + 5 (maxoverflow) = 15
+            # Bug would return 3 (checked-out) + 5 = 8
+            assert data["db_pool_max"] == 15
+        finally:
+            engine.pool = real_pool
