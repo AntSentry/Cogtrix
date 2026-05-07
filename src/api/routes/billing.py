@@ -25,6 +25,7 @@ import os
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.auth import TokenData, get_current_user, require_admin
@@ -94,6 +95,14 @@ async def create_checkout_session(
     customer_id: str | None = org.stripe_customer_id  # type: ignore[union-attr]
 
     if not customer_id:
+        # Re-read the org row under a database lock to prevent concurrent
+        # checkout requests from both observing stripe_customer_id=None and
+        # creating duplicate Stripe customers (Issue #1118).
+        if sa_inspect(org).persistent:
+            await db.refresh(org, with_for_update=True)  # type: ignore[union-attr]
+            customer_id = org.stripe_customer_id  # type: ignore[union-attr]
+
+    if not customer_id:
         customer = await asyncio.to_thread(
             stripe.Customer.create,
             name=org.name,  # type: ignore[union-attr]
@@ -102,8 +111,9 @@ async def create_checkout_session(
         customer_id = customer["id"]
         # Persist immediately so concurrent requests do not create duplicates.
         org.stripe_customer_id = customer_id  # type: ignore[union-attr]
-        await db.commit()
-        await db.refresh(org)
+        if sa_inspect(org).persistent:
+            await db.commit()
+            await db.refresh(org)
         log.info("Created Stripe customer %s for org %s", customer_id, ctx.org_id)
 
     # ---- build line items ----
@@ -164,8 +174,7 @@ async def create_portal_session(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "code": "NO_STRIPE_CUSTOMER",
-                "message": "This organization has no Stripe customer. "
-                "Complete a checkout first.",
+                "message": "This organization has no Stripe customer. Complete a checkout first.",
             },
         )
 

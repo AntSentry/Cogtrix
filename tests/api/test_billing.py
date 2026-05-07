@@ -474,6 +474,150 @@ class TestCheckoutEndpoint:
         # Verify the plan's stripe_price_id was used
         assert calls[0]["line_items"] == [{"price": "price_test", "quantity": 1}]
 
+    def test_creates_stripe_customer_when_none(self, monkeypatch):
+        """When stripe_customer_id is None the handler must create a Stripe customer."""
+        from fastapi.testclient import TestClient
+
+        org = Organization(
+            id=_uid(),
+            name="Admin Org",
+            slug="admin-org",
+            plan="free",
+            stripe_customer_id=None,
+        )
+        app = _make_app_for_billing(org, _uid(), role="admin")
+        client = TestClient(app, raise_server_exceptions=False)
+
+        class FakePlan:
+            is_active = True
+            stripe_price_id = "price_test"
+
+        async def _fake_get_by_slug(_self, slug: str):
+            return FakePlan()
+
+        monkeypatch.setattr(
+            "src.api.db.repositories.plans.PlanRepository.get_by_slug",
+            _fake_get_by_slug,
+        )
+
+        stripe_calls = []
+
+        class FakeStripe:
+            class Customer:
+                @staticmethod
+                def create(**kwargs):
+                    stripe_calls.append(("Customer.create", kwargs))
+                    return {"id": "cus_new"}
+
+            class checkout:
+                class Session:
+                    @staticmethod
+                    def create(**kwargs):
+                        stripe_calls.append(("Session.create", kwargs))
+                        return {"url": "https://checkout.stripe.com/test", "id": "cs_test"}
+
+        monkeypatch.setattr(
+            "src.api.routes.billing.get_stripe_client",
+            lambda: FakeStripe(),
+        )
+
+        resp = client.post(
+            "/billing/checkout",
+            json={
+                "plan_slug": "pro",
+                "success_url": "https://example.com/s",
+                "cancel_url": "https://example.com/c",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["checkout_url"] == "https://checkout.stripe.com/test"
+        # Verify customer was created because stripe_customer_id was None
+        assert any(c[0] == "Customer.create" for c in stripe_calls)
+        session_call = next(c for c in stripe_calls if c[0] == "Session.create")
+        assert session_call[1]["customer"] == "cus_new"
+
+
+class TestCheckoutRaceCondition:
+    """Regression tests for Issue #1118 — duplicate Stripe customer creation race."""
+
+    def test_refresh_called_with_for_update_when_no_customer(self, monkeypatch):
+        """When stripe_customer_id is None on a persistent org, db.refresh must
+        be called with with_for_update=True to serialize concurrent checkout."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        org_id = _uid()
+        org = Organization(
+            id=org_id,
+            name="Race Org",
+            slug="race-org",
+            plan="free",
+            stripe_customer_id=None,
+        )
+
+        # Mock inspect to claim the org is persistent (production path)
+        mock_inspect = MagicMock()
+        mock_inspect.return_value.persistent = True
+        monkeypatch.setattr(
+            "src.api.routes.billing.sa_inspect",
+            mock_inspect,
+        )
+
+        mock_db = AsyncMock()
+        mock_db.refresh = AsyncMock()
+
+        mock_ctx = MagicMock()
+        mock_ctx.org = org
+        mock_ctx.org_id = org_id
+
+        mock_plan = MagicMock()
+        mock_plan.is_active = True
+        mock_plan.stripe_price_id = "price_test"
+
+        async def _fake_plan_get_by_slug(_self, slug: str):
+            return mock_plan
+
+        monkeypatch.setattr(
+            "src.api.db.repositories.plans.PlanRepository.get_by_slug",
+            _fake_plan_get_by_slug,
+        )
+
+        class FakeStripe:
+            class Customer:
+                @staticmethod
+                def create(**kwargs):
+                    return {"id": "cus_race"}
+
+            class checkout:
+                class Session:
+                    @staticmethod
+                    def create(**kwargs):
+                        return {"url": "https://checkout.test", "id": "cs_race"}
+
+        monkeypatch.setattr(
+            "src.api.routes.billing.get_stripe_client",
+            lambda: FakeStripe(),
+        )
+
+        from src.api.routes.billing import create_checkout_session
+
+        body = MagicMock()
+        body.plan_slug = "pro"
+        body.success_url = "https://example.com/s"
+        body.cancel_url = "https://example.com/c"
+
+        async def _run():
+            result = await create_checkout_session(body, mock_ctx, mock_db, MagicMock())
+            # Verify refresh was called twice:
+            # 1) with_for_update=True (race guard)
+            # 2) plain refresh after commit
+            assert mock_db.refresh.await_count == 2
+            mock_db.refresh.assert_any_await(org, with_for_update=True)
+            mock_db.refresh.assert_any_await(org)
+            assert result.data["checkout_url"] == "https://checkout.test"
+
+        asyncio.run(_run())
+
 
 class TestWebhookEndpoint:
     """Test the webhook HTTP endpoint with no signature verification (no secret set)."""
