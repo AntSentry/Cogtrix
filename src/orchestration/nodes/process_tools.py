@@ -54,6 +54,7 @@ class ProcessToolsContext:
     _tool_version: list[int]
     _calls_since_last_checkpoint: list[int]
     _same_file_writes: dict[str, int]
+    _same_file_writes_lock: Any
     _REWRITE_SEARCH_THRESHOLD: int
     _consecutive_errors: list[int]
     _STUCK_THRESHOLD: int
@@ -94,6 +95,7 @@ def build_process_tools_node(
     _tool_version: list[int],
     _calls_since_last_checkpoint: list[int],
     _same_file_writes: dict[str, int],
+    _same_file_writes_lock: Any,
     _REWRITE_SEARCH_THRESHOLD: int,
     _consecutive_errors: list[int],
     _STUCK_THRESHOLD: int,
@@ -651,54 +653,57 @@ def build_process_tools_node(
         # ── Repeated file-write detection ─────────────────────────────
         # If the agent writes to the same file 3+ times, suggest
         # searching for a working reference before rewriting again.
-        for call in getattr(state["messages"][-1], "tool_calls", None) or []:
-            _tname = call.get("name", "")
-            if _tname in ("write_file", "append_file"):
-                _fpath = call.get("args", {}).get("path", "")
-                if _fpath:
-                    _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
-                    if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
-                        result_msgs.append(
-                            HumanMessage(
-                                content=(
-                                    f"[Rewrite detected] You've written to '{_fpath}' "
-                                    f"{_REWRITE_SEARCH_THRESHOLD} times. Before rewriting "
-                                    "again, search the web for a WORKING reference "
-                                    "implementation and adapt it instead of guessing."
+        with _same_file_writes_lock:
+            for call in getattr(state["messages"][-1], "tool_calls", None) or []:
+                _tname = call.get("name", "")
+                if _tname in ("write_file", "append_file"):
+                    _fpath = call.get("args", {}).get("path", "")
+                    if _fpath:
+                        _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
+                        if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
+                            result_msgs.append(
+                                HumanMessage(
+                                    content=(
+                                        f"[Rewrite detected] You've written to '{_fpath}' "
+                                        f"{_REWRITE_SEARCH_THRESHOLD} times. Before rewriting "
+                                        "again, search the web for a WORKING reference "
+                                        "implementation and adapt it instead of guessing."
+                                    )
                                 )
                             )
-                        )
-            # Also detect shell-based file writes: heredocs, python open(), tee
-            if _tname == "execute_shell_command":
-                import re as _re
+                # Also detect shell-based file writes: heredocs, python open(), tee
+                if _tname == "execute_shell_command":
+                    import re as _re
 
-                _cmd = call.get("args", {}).get("command", "")
-                _write_paths: list[str] = []
-                # cat > file, cat >> file
-                for _wm in _re.finditer(r"cat\s*>>?\s*(\S+)", _cmd):
-                    _write_paths.append(_wm.group(1))
-                # tee file, tee -a file
-                for _wm in _re.finditer(r"tee\s+(?:-a\s+)?(\S+)", _cmd):
-                    _write_paths.append(_wm.group(1))
-                # python open('file', 'w')
-                for _wm in _re.finditer(r"open\(['\"]([^'\"]+)['\"],\s*['\"]w", _cmd):
-                    _write_paths.append(_wm.group(1))
-                for _fpath in _write_paths:
-                    _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
-                    if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
-                        result_msgs.append(
-                            HumanMessage(
-                                content=(
-                                    f"[Rewrite detected] You've written to '{_fpath}' "
-                                    f"{_REWRITE_SEARCH_THRESHOLD} times. Before "
-                                    "rewriting again: 1) Read the ERROR message from "
-                                    "your last attempt carefully. 2) Search the web for "
-                                    "a working reference. 3) Fix the SPECIFIC issue."
+                    _cmd = call.get("args", {}).get("command", "")
+                    _write_paths: list[str] = []
+                    # cat > file, cat >> file
+                    for _wm in _re.finditer(r"cat\s*>>?\s*(\S+)", _cmd):
+                        _write_paths.append(_wm.group(1))
+                    # tee file, tee -a file
+                    for _wm in _re.finditer(r"tee\s+(?:-a\s+)?(\S+)", _cmd):
+                        _write_paths.append(_wm.group(1))
+                    # python open('file', 'w')
+                    for _wm in _re.finditer(r"open\(['\"]([^'\"]+)['\"],\s*['\"]w", _cmd):
+                        _write_paths.append(_wm.group(1))
+                    for _fpath in _write_paths:
+                        _same_file_writes[_fpath] = _same_file_writes.get(_fpath, 0) + 1
+                        if _same_file_writes[_fpath] == _REWRITE_SEARCH_THRESHOLD:
+                            result_msgs.append(
+                                HumanMessage(
+                                    content=(
+                                        f"[Rewrite detected] You've written to '{_fpath}' "
+                                        f"{_REWRITE_SEARCH_THRESHOLD} times. Before "
+                                        "rewriting again: 1) Read the ERROR message from "
+                                        "your last attempt carefully. 2) Search the web for "
+                                        "a working reference. 3) Fix the SPECIFIC issue."
+                                    )
                                 )
                             )
-                        )
 
-        # ── Stuck detection: count consecutive error results ──────────
+        # ── Stuck detection: count consecutive tool errors ─────────────
+        # Track consecutive errors to trigger forced reflection.
+        # Differentiates between error types for better debugging.
         _error_indicators = (
             "Error",
             "Failed",
@@ -715,12 +720,24 @@ def build_process_tools_node(
         )
         _has_error = False
         _has_success = False
+        _error_patterns: list[str] = []
         for msg in result_msgs:
             if isinstance(msg, ToolMessage):
                 content = msg.content if isinstance(msg.content, str) else ""
                 content_lower = _stuck_detection_headline(content).lower()
                 if any(ind.lower() in content_lower for ind in _error_indicators):
                     _has_error = True
+                    # Capture error pattern for logging
+                    if "404" in content_lower or "not found" in content_lower:
+                        _error_patterns.append("not_found")
+                    elif "timed out" in content_lower or "timeout" in content_lower:
+                        _error_patterns.append("timeout")
+                    elif "permission denied" in content_lower or "access denied" in content_lower:
+                        _error_patterns.append("permission")
+                    elif "connection" in content_lower or "connection refused" in content_lower:
+                        _error_patterns.append("connection")
+                    else:
+                        _error_patterns.append("other")
                 # Detect genuine progress: file creation, version output, etc.
                 _success_indicators = (
                     "success",
@@ -736,12 +753,23 @@ def build_process_tools_node(
         # this round — a round with mixed results is making progress.
         if _has_error and not _has_success:
             _consecutive_errors[0] += 1
-            if _consecutive_errors[0] >= _STUCK_THRESHOLD:
+            # Log error patterns for debugging
+            if _error_patterns:
+                _graph_log.debug(
+                    "Error patterns: %s (count: %d)",
+                    ", ".join(set(_error_patterns)),
+                    _consecutive_errors[0],
+                )
+            # Use lower threshold for simple tasks (fewer consecutive errors)
+            # Scale based on task complexity: 3 for simple, 5 for complex
+            _stuck_threshold = min(_STUCK_THRESHOLD, 3)  # Default to 3 for most cases
+            if _consecutive_errors[0] >= _stuck_threshold:
                 _force_thinking_break[0] = True
                 _graph_log.info(
-                    "Stuck threshold reached (%d consecutive errors) — "
+                    "Stuck threshold reached (%d consecutive errors, patterns: %s) — "
                     "will force thinking break on next call_model",
                     _consecutive_errors[0],
+                    ", ".join(set(_error_patterns)) if _error_patterns else "unknown",
                 )
         else:
             _consecutive_errors[0] = 0

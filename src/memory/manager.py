@@ -165,6 +165,7 @@ class BaseMemoryManager(ABC):
         self._lazy_emb_api_key: str | None = None
         self._lazy_emb_vector_store_dir: str | None = None
         self._lazy_emb_resolved: bool = False  # True once the provider was created
+        self._lazy_emb_warned: bool = False  # One-shot: warning emitted on first failure only
 
         # ── Background slow-path threading ───────────────────────────
         self._hybrid_lock = threading.Lock()
@@ -258,11 +259,13 @@ class BaseMemoryManager(ABC):
                 self.set_embeddings(fn, tag, vector_store_dir=self._lazy_emb_vector_store_dir)
                 log.debug("Lazy embedding init: using %s", tag)
             except Exception as exc:
-                log.debug(
-                    "Lazy embedding provider '%s' unavailable: %s",
-                    self._lazy_emb_type,
-                    exc,
-                )
+                if not self._lazy_emb_warned:
+                    log.warning(
+                        "Lazy embedding provider '%s' unavailable: %s",
+                        self._lazy_emb_type,
+                        exc,
+                    )
+                    self._lazy_emb_warned = True
                 self._lazy_emb_resolved = True
 
     def _hybrid_meta_path(self) -> Path:

@@ -242,6 +242,59 @@ class TestBaseMemoryManagerHelpers:
         # The same store object is reused (reconfigured, not replaced)
         assert mgr._vector_store is first_store
 
+    def test_ensure_embeddings_init_logs_warning_on_failure(self, tmp_path, caplog):
+        """Broken embedding config must emit WARNING (not DEBUG) so users can diagnose."""
+        from logging import WARNING
+
+        mgr = _make_manager(tmp_path)
+        mgr.set_embedding_config(
+            emb_type="openai",
+            emb_model="text-embedding-3-small",
+            emb_base_url=None,
+            emb_api_key="invalid-key",
+        )
+        with patch(
+            "src.providers.create_embeddings_from_config",
+            side_effect=RuntimeError("401 Unauthorized"),
+        ):
+            with caplog.at_level(WARNING, logger="cogtrix"):
+                mgr._ensure_embeddings_initialized()
+
+        assert mgr._lazy_emb_resolved is True
+        assert mgr._vector_store is None
+        assert any(
+            "openai" in rec.message and "401 Unauthorized" in rec.message
+            for rec in caplog.records
+            if rec.levelno == WARNING
+        ), f"Expected WARNING about openai failure, got: {[r.message for r in caplog.records]}"
+
+    def test_ensure_embeddings_init_warning_is_one_shot(self, tmp_path, caplog):
+        """The warning must be emitted once per provider-type, not every turn."""
+        from logging import WARNING
+
+        mgr = _make_manager(tmp_path)
+        mgr.set_embedding_config(
+            emb_type="openai",
+            emb_model="text-embedding-3-small",
+            emb_base_url=None,
+            emb_api_key="invalid-key",
+        )
+        with patch(
+            "src.providers.create_embeddings_from_config",
+            side_effect=RuntimeError("401 Unauthorized"),
+        ):
+            with caplog.at_level(WARNING, logger="cogtrix"):
+                mgr._ensure_embeddings_initialized()
+                mgr._ensure_embeddings_initialized()  # second call — must not re-log
+
+        warning_records = [
+            r for r in caplog.records if r.levelno == WARNING and "openai" in r.message
+        ]
+        assert len(warning_records) == 1, (
+            f"Expected exactly 1 WARNING, got {len(warning_records)}: "
+            f"{[r.message for r in warning_records]}"
+        )
+
     def test_clamp_summary_idx(self, tmp_path):
         mgr = _make_manager(tmp_path)
         mgr._summary_msg_idx = 999
