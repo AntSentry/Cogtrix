@@ -21,6 +21,7 @@ from src.api.auth import TokenData, get_current_user, require_admin
 from src.api.db.engine import get_db
 from src.api.db.repositories.organization import OrganizationRepository
 from src.api.db.repositories.plans import PlanRepository
+from src.api.org_context import OrgContext, get_org_context
 from src.api.schemas.common import APIResponse
 from src.api.schemas.plan import PlanCreate, PlanOut, PlanUpdate
 
@@ -156,6 +157,7 @@ async def assign_org_plan(
     body: dict,
     db: AsyncSession = Depends(get_db),
     _: TokenData = Depends(require_admin),
+    ctx: OrgContext = Depends(get_org_context),
 ) -> APIResponse[dict]:
     """Assign a plan to an organization.  Body: ``{"plan_id": "<uuid>"}``."""
     plan_id = body.get("plan_id")
@@ -169,6 +171,18 @@ async def assign_org_plan(
     if plan is None or not plan.is_active:
         raise HTTPException(
             status_code=404, detail={"code": "NOT_FOUND", "message": "Plan not found."}
+        )
+
+    # Enforce org-scoped access: admin can only modify orgs within their own org
+    if ctx.org_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "User organization not assigned."},
+        )
+    if org_id != ctx.org_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Cannot modify another organization."},
         )
 
     org_repo = OrganizationRepository(db)
