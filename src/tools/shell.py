@@ -110,6 +110,19 @@ def execute_shell_command(
     if not command or not command.strip():
         return "Error: No command provided."
 
+    # Block command-substitution syntax that can embed arbitrary code execution
+    # (issue #1104). Variable expansion ($VAR) is still allowed.
+    if "$(" in command:
+        return (
+            "Error: Command substitution via $() is blocked for security. "
+            "Use a safe alternative or split the command into separate steps."
+        )
+    if "`" in command:
+        return (
+            "Error: Command substitution via backticks is blocked for security. "
+            "Use a safe alternative or split the command into separate steps."
+        )
+
     # Validate and clamp timeout
     timeout = min(max(1, timeout), 300)
 
@@ -128,7 +141,7 @@ def execute_shell_command(
     try:
         # Detect shell metacharacters that require a real shell to interpret
         # (pipes, redirects, chaining, subshells, globs, env vars, etc.)
-        _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?"}
+        _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?", "~", "\\", "!", "#"}
         needs_shell = any(ch in command for ch in _shell_meta) or bool(
             re.search(r"\{[^}]*,[^}]*\}", command)
         )
