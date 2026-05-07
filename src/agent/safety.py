@@ -219,7 +219,10 @@ def run_confirmation_prompt(
     """Display a confirmation prompt via *ui* and return the user's decision."""
     ui.render_prompt(tool_name, tool_input, last_keys, preview_limit)
     while True:
-        choice = ui.read_choice().strip().lower()
+        choice_raw = ui.read_choice()
+        if choice_raw is None:
+            return ConfirmationResult.DENIED_ONCE
+        choice = choice_raw.strip().lower()
         if choice in ("a", "all"):
             return ConfirmationResult.APPROVED_SESSION
         elif choice in ("y", "yes", ""):
