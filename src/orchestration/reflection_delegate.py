@@ -13,6 +13,7 @@ Milestone 2 integration points (graph.py):
 
 from __future__ import annotations
 
+import concurrent.futures
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -88,14 +89,34 @@ def _call_llm(llm: Any, prompt: str) -> str:
 
     Returns an empty string on any failure — callers must handle fallback.
     """
+    from concurrent.futures import ThreadPoolExecutor
+
     from langchain_core.messages import HumanMessage
 
+    _REFLECTION_TIMEOUT_SECONDS = 60
+
     try:
-        result = llm.invoke([HumanMessage(content=prompt)])
-        content = result.content
-        if isinstance(content, list):
-            content = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in content)
-        return str(content) if content else ""
+        # Wrap the LLM call in a temporary executor so we can enforce a timeout.
+        # Python threads cannot be cancelled; shutdown(wait=False) lets the
+        # hung thread die in the background without blocking the caller.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(llm.invoke, [HumanMessage(content=prompt)])
+            try:
+                response = future.result(timeout=_REFLECTION_TIMEOUT_SECONDS)
+                content = response.content
+                if isinstance(content, list):
+                    content = " ".join(
+                        str(c.get("text", c) if isinstance(c, dict) else c) for c in content
+                    )
+                return str(content) if content else ""
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                pool.shutdown(wait=False)
+                log.warning(
+                    "reflection_delegate _call_llm timed out after %ds — returning empty string",
+                    _REFLECTION_TIMEOUT_SECONDS,
+                )
+                return ""
     except Exception as exc:  # noqa: BLE001
         log.warning("reflection_delegate LLM call failed: %s", exc, exc_info=True)
         return ""

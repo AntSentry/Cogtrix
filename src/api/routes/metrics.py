@@ -34,9 +34,9 @@ router = APIRouter(prefix="/metrics", tags=["Metrics"])
 
 
 # Legacy compatibility: Export metric stubs for orchestration code.
-# Both are None when Prometheus is not configured; callers must guard before use.
+# LLM_TOKENS_TOTAL is None when Prometheus is not configured; callers must guard before use.
+# TOOL_CALLS_TOTAL was removed — tool metrics are collected via app.state.tool_stats only.
 LLM_TOKENS_TOTAL: Any = None
-TOOL_CALLS_TOTAL: Any = None
 
 
 def _collect_metrics(request: Request) -> dict[str, Any]:
