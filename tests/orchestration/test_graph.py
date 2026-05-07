@@ -1,7 +1,6 @@
 """Tests for src/orchestration/graph.py helper functions."""
 
 import concurrent.futures
-import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -717,17 +716,17 @@ class TestActionIntentAccessDeniedSuppression:
         path_outside = _tool_msg("Error: path outside allowed directories")
         for msg in (access_denied, path_outside):
             content = getattr(msg, "content", "") or ""
-            assert any(pat in content for pat in _ACCESS_DENIED_PATTERNS), (
-                f"Expected suppression pattern in: {content!r}"
-            )
+            assert any(
+                pat in content for pat in _ACCESS_DENIED_PATTERNS
+            ), f"Expected suppression pattern in: {content!r}"
 
     def test_normal_tool_error_not_suppressed(self) -> None:
         # A regular tool failure (not access-denied) should NOT match the guard.
         normal_error = _tool_msg("Error: connection refused to external API")
         content = getattr(normal_error, "content", "") or ""
-        assert not any(pat in content for pat in _ACCESS_DENIED_PATTERNS), (
-            "Regular tool errors must not be classified as access-denied"
-        )
+        assert not any(
+            pat in content for pat in _ACCESS_DENIED_PATTERNS
+        ), "Regular tool errors must not be classified as access-denied"
 
 
 class TestTopicSwitchImperative:
@@ -748,9 +747,9 @@ class TestTopicSwitchImperative:
             "Tell me about ENTERPRISE_PLATFORM_ROADMAP.md objectives",
             "Please check slack messages.",
         )
-        assert _should_reset_summary_for_topic_switch(msgs), (
-            "Short imperative with zero roadmap-token overlap must trigger topic-switch reset"
-        )
+        assert _should_reset_summary_for_topic_switch(
+            msgs
+        ), "Short imperative with zero roadmap-token overlap must trigger topic-switch reset"
 
     def test_question_topic_switch_still_works(self) -> None:
         # Original behaviour: questions with low overlap should still trigger.
@@ -1077,9 +1076,9 @@ class TestInvokeWithTimeout:
             True,
         ], "_fut.cancel() must be called for each timed-out attempt (BUG-730)"
         # Verify retry delays (2s then 4s) before retry
-        assert len(sleep_calls) == 2, (
-            f"Expected 2 sleep delays for retry backoff; got {len(sleep_calls)}"
-        )
+        assert (
+            len(sleep_calls) == 2
+        ), f"Expected 2 sleep delays for retry backoff; got {len(sleep_calls)}"
         assert sleep_calls[0] == 2.0
         assert sleep_calls[1] == 4.0
 
@@ -1152,9 +1151,9 @@ class TestInvokeWithTimeout:
 
         # Retryable errors should trigger retry with backoff
         # Verify 2 sleep delays (2s then 4s) for retry backoff
-        assert len(sleep_calls) == 2, (
-            f"Expected 2 sleep delays for retry backoff; got {len(sleep_calls)}"
-        )
+        assert (
+            len(sleep_calls) == 2
+        ), f"Expected 2 sleep delays for retry backoff; got {len(sleep_calls)}"
         assert sleep_calls[0] == 2.0
         assert sleep_calls[1] == 4.0
 
@@ -1307,7 +1306,7 @@ class TestBug1091ToolExpansionLock:
                     f.result(timeout=30)
                 except KeyError as e:
                     pytest.fail(f"KeyError during concurrent invocation: {e}")
-                except Exception as e:
+                except Exception:
                     # Other exceptions (like LLM invoke errors) are expected
                     # We're only checking that KeyError doesn't leak from lock discipline
                     pass

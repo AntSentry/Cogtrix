@@ -164,8 +164,7 @@ async def create_portal_session(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "code": "NO_STRIPE_CUSTOMER",
-                "message": "This organization has no Stripe customer. "
-                "Complete a checkout first.",
+                "message": "This organization has no Stripe customer. Complete a checkout first.",
             },
         )
 
