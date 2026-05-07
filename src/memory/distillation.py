@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import re
 from typing import Any
 
 log = logging.getLogger("cogtrix")
+
+_DISTILL_TIMEOUT_SECONDS = 60
 
 _DISTILL_SYSTEM = (
     "You extract durable institutional memory from a session summary.\n\n"
@@ -75,7 +78,21 @@ def distill_summary(llm: Any, summary: str) -> list[str]:
     ]
 
     try:
-        response = llm.invoke(prompt)
+        # Wrap the LLM call in a temporary executor so we can enforce a timeout.
+        # Python threads cannot be cancelled; shutdown(wait=False) lets the
+        # hung thread die in the background without blocking the caller.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(llm.invoke, prompt)
+            try:
+                response = future.result(timeout=_DISTILL_TIMEOUT_SECONDS)
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                pool.shutdown(wait=False)
+                log.warning(
+                    "distill_summary: LLM call timed out after %ds — returning no facts",
+                    _DISTILL_TIMEOUT_SECONDS,
+                )
+                return []
         facts = _parse_facts(_coerce_text(getattr(response, "content", response)))
         return facts
     except Exception as exc:

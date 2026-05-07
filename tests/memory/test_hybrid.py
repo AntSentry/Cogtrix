@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage
 
+from src.memory.distillation import distill_summary
 from src.memory.json_store import JsonFileMemoryStore
 from src.memory.modes.code import CodeDevelopmentMemoryManager
 from src.memory.modes.conversation import ConversationMemoryManager
@@ -101,6 +102,48 @@ class TestGenerateSummary:
         msgs = [HumanMessage(content="Hello")]
         result = generate_summary(mock_llm, msgs, existing_summary="existing")
         assert result == "existing"
+
+
+class TestDistillSummary:
+    def test_extracts_facts_from_llm_response(self):
+        mock_llm = MagicMock()
+        mock_llm.invoke.return_value = MagicMock(
+            content="- User prefers Python\n- Deadline is Friday"
+        )
+
+        facts = distill_summary(mock_llm, "Some session summary")
+        assert facts == ["User prefers Python", "Deadline is Friday"]
+        mock_llm.invoke.assert_called_once()
+
+    def test_returns_empty_list_on_llm_failure(self):
+        mock_llm = MagicMock()
+        mock_llm.invoke.side_effect = RuntimeError("API error")
+
+        facts = distill_summary(mock_llm, "Some session summary")
+        assert facts == []
+
+    def test_returns_empty_list_on_llm_timeout(self):
+        import time
+        from unittest.mock import patch
+
+        mock_llm = MagicMock()
+
+        def _slow_invoke(_prompt) -> MagicMock:
+            time.sleep(2)
+            return MagicMock(content="fact")
+
+        mock_llm.invoke.side_effect = _slow_invoke
+
+        with patch("src.memory.distillation._DISTILL_TIMEOUT_SECONDS", 0.1):
+            facts = distill_summary(mock_llm, "Some session summary")
+
+        assert facts == []
+
+    def test_returns_empty_list_for_empty_summary(self):
+        mock_llm = MagicMock()
+        facts = distill_summary(mock_llm, "   ")
+        assert facts == []
+        mock_llm.invoke.assert_not_called()
 
 
 # ── SessionVectorStore unit tests ───────────────────────────────────
