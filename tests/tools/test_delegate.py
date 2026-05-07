@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.agent.safety import UserCancelledRun  # noqa: E402
 from src.tools.delegate import (
     _MAX_CIRCUIT_BREAKERS,
     TOOL_CONFIGS,
@@ -388,6 +389,14 @@ class TestDelegateTaskWithMock:
 
         result = delegate_task(task="Test", provider="ollama")
         assert "failed" in result.lower()
+
+    @patch("src.tools.delegate.create_delegate_llm")
+    def test_delegate_task_user_cancelled_propagates(self, mock_create_llm):
+        """UserCancelledRun raised during delegation must propagate to caller."""
+        mock_create_llm.side_effect = UserCancelledRun("User cancelled")
+
+        with pytest.raises(UserCancelledRun):
+            delegate_task(task="Test", provider="ollama")
 
 
 class TestDelegateParallelWithMock:

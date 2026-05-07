@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from src.agent.safety import UserCancelledRun
 from src.logging_config import get_logger, log_delegation
 
 log = get_logger()
@@ -781,6 +782,8 @@ def run_delegate_agent(
                 return last_content
         return "Error: delegate agent returned no substantive response"
 
+    except UserCancelledRun:
+        raise
     except Exception as exc:
         if "recursion" in type(exc).__name__.lower() or "recursion" in str(exc).lower():
             log.warning("Delegate exceeded step limit: %s", exc, exc_info=True)
@@ -900,6 +903,8 @@ def _execute_single_task(
             error=None,
         )
 
+    except UserCancelledRun:
+        raise
     except Exception as e:
         duration = time.time() - start_time
         error_msg = str(e)
