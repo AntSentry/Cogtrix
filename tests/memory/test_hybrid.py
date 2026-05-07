@@ -171,14 +171,17 @@ class TestDistillSummary:
         hung thread.  Using manual ``finally: pool.shutdown(wait=False)``
         must return within a few seconds even when the mock blocks forever.
         """
+        import threading
         import time
-        from threading import Event
         from unittest.mock import patch
 
         mock_llm = MagicMock()
+        stop_event = threading.Event()
 
         def _never_return(_prompt):
-            Event().wait()  # blocks forever
+            # Use a long timeout so the thread eventually exits on its own,
+            # avoiding a non-daemon thread that blocks pytest shutdown.
+            stop_event.wait(timeout=60)
             return MagicMock(content="fact")
 
         mock_llm.invoke.side_effect = _never_return
@@ -187,6 +190,9 @@ class TestDistillSummary:
         with patch("src.memory.distillation._DISTILL_TIMEOUT_SECONDS", 0.1):
             facts = distill_summary(mock_llm, "Some session summary")
         elapsed = time.monotonic() - start
+
+        # Release the worker thread so pytest can exit cleanly.
+        stop_event.set()
 
         # Must return quickly — the internal timeout is 0.1s and shutdown is
         # non-blocking, so anything > 5s means __exit__ is still joining.
