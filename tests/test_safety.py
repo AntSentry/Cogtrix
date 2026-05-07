@@ -192,6 +192,22 @@ class TestCreateSafeToolWrapper:
         with pytest.raises(UserCancelledRun):
             wrapped.invoke({})
 
+    def test_user_cancelled_run_propagates_rather_than_being_swallowed(self):
+        """Regression #1193: UserCancelledRun must not be caught by broad except Exception."""
+        tool = self._make_tool()
+        reg = self._make_registry(confirms=False)  # No confirmation needed, tool executes directly
+        ss = SessionState()
+
+        # Simulate the tool raising UserCancelledRun directly
+        def raise_cancel():
+            raise UserCancelledRun("user pressed 'c'")
+
+        tool.func = raise_cancel
+
+        wrapped = create_safe_tool_wrapper(tool, "test_tool", reg, set(), session_state=ss, ui=None)
+        with pytest.raises(UserCancelledRun):
+            wrapped.invoke({})
+
     def test_deny_all_sets_session_flag(self):
         """Choosing 'f' sets ss.deny_all = True."""
         tool = self._make_tool()
