@@ -878,6 +878,8 @@ def force_deep_think(
             return result
         log.warning("deep_think returned empty result, using agent response")
         return agent_response
+    except UserCancelledRun:
+        raise
     except Exception as e:  # noqa: BLE001 — must not crash
         log.warning("Programmatic deep_think failed: %s", e, exc_info=True)
         return agent_response
@@ -1048,7 +1050,7 @@ def extract_partial_results(messages: list) -> str | None:
     # the agent iterates on a complex task across multiple turns —
     # discarding partial progress would force it to restart from
     # scratch every time.
-    parts = ["The task could not be completed in one pass. " "Here is the progress so far:\n\n"]
+    parts = ["The task could not be completed in one pass. Here is the progress so far:\n\n"]
 
     if tool_results:
         parts.append("*Information gathered:*\n")

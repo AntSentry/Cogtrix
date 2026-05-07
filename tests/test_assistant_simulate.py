@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.agent.safety import UserCancelledRun  # noqa: E402
+
 # ---------------------------------------------------------------------------
 # Environment setup — must happen before any src.api imports
 # ---------------------------------------------------------------------------
@@ -286,6 +288,13 @@ class TestSimulateInbound:
         result = handler.simulate(channel_name="whatsapp", chat_id="+1@c.us", message="Hi")
         handler._guardrails.sanitize_output.assert_called_once_with("dirty response")
         assert result.response == "clean response"
+
+    def test_user_cancelled_run_propagates(self) -> None:
+        """UserCancelledRun raised during simulate() must propagate to caller."""
+        handler = _make_handler("Any response")
+        handler._agent_runner = MagicMock(side_effect=UserCancelledRun())
+        with pytest.raises(UserCancelledRun):
+            handler.simulate(channel_name="whatsapp", chat_id="+1@c.us", message="Hi")
 
 
 class TestSimulateGuardrails:
