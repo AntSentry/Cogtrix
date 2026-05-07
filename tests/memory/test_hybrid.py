@@ -145,6 +145,36 @@ class TestDistillSummary:
         assert facts == []
         mock_llm.invoke.assert_not_called()
 
+    def test_hung_thread_returns_within_guard_timeout(self):
+        """A truly hung LLM thread must not block the caller on __exit__.
+
+        Regression for Ami Wong review finding: ``with ThreadPoolExecutor``
+        calls ``shutdown(wait=True)`` in ``__exit__``, which blocks on the
+        hung thread.  Using manual ``finally: pool.shutdown(wait=False)``
+        must return within a few seconds even when the mock blocks forever.
+        """
+        import time
+        from threading import Event
+        from unittest.mock import patch
+
+        mock_llm = MagicMock()
+
+        def _never_return(_prompt):
+            Event().wait()  # blocks forever
+            return MagicMock(content="fact")
+
+        mock_llm.invoke.side_effect = _never_return
+
+        start = time.monotonic()
+        with patch("src.memory.distillation._DISTILL_TIMEOUT_SECONDS", 0.1):
+            facts = distill_summary(mock_llm, "Some session summary")
+        elapsed = time.monotonic() - start
+
+        # Must return quickly — the internal timeout is 0.1s and shutdown is
+        # non-blocking, so anything > 5s means __exit__ is still joining.
+        assert elapsed < 5, f"Function blocked for {elapsed:.1f}s — likely __exit__ hang"
+        assert facts == []
+
 
 # ── SessionVectorStore unit tests ───────────────────────────────────
 
