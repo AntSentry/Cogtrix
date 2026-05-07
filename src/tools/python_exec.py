@@ -16,6 +16,7 @@ Requires user confirmation for safety.
 import ast
 import contextvars
 import io
+import logging
 import multiprocessing as mp
 import threading
 import traceback
@@ -28,6 +29,8 @@ from queue import Empty
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+_logger = logging.getLogger("cogtrix.python_exec")
 
 # Configuration constants
 MAX_OUTPUT_SIZE = 10000  # Maximum output size in characters
@@ -1050,7 +1053,10 @@ def _execute_code_internal(
     try:
         transformed_code = _add_loop_limits(transformed_code)
     except Exception:  # noqa: BLE001  # nosec B110
-        pass  # If AST transformation fails, continue with original code
+        _logger.warning(
+            "Loop limiter AST transformation failed; executing code without iteration limits. "
+            "Subprocess timeout (30s) still applies."
+        )
 
     # Create restricted globals with context
     restricted_globals: dict[str, Any] = {

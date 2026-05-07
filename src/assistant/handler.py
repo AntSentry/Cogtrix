@@ -1086,6 +1086,9 @@ class MessageHandler:
                     context_prefix=combined_prefix,
                     config=sim_run_config,
                 )
+            except UserCancelledRun:
+                log.info("Simulate agent cancelled for %s", session.session_key)
+                raise
             except Exception as exc:
                 log.error("Simulate agent error for %s: %s", session.session_key, exc)
                 response = "I encountered an error processing your message. Please try again."
