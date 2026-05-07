@@ -9,22 +9,9 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from typing import Any
 from unittest.mock import MagicMock, patch
 
-# ── Helpers ──────────────────────────────────────────────────────────────────
-
-
-def _hang_forever(*_args: Any, **_kwargs: Any) -> Any:
-    """Block the calling thread forever — simulates a hung LLM/API call."""
-    threading.Event().wait()
-
-
-def _slow_func(*_args: Any, **_kwargs: Any) -> str:
-    """Sleep longer than the timeout to trigger TimeoutError."""
-    time.sleep(5)
-    return "should not reach"
-
+import pytest
 
 # ── cogtrix.py prompt-prep paths ─────────────────────────────────────────────
 
@@ -52,13 +39,17 @@ class TestCogtrixPromptPrepTimeout:
 class TestServiceInitChannelsTimeout:
     """_init_channels must skip a hung channel init and not block."""
 
+    @pytest.mark.timeout(60)
     def test_hung_channel_init_skipped(self):
         """If one channel init hangs, others still complete."""
         from src.assistant.service import AssistantService
 
         svc = AssistantService.__new__(AssistantService)
+        stop_event = threading.Event()
 
-        with patch.object(svc, "_init_whatsapp", side_effect=_hang_forever):
+        with patch.object(
+            svc, "_init_whatsapp", side_effect=lambda *a, **k: stop_event.wait(timeout=60)
+        ):
             with patch.object(svc, "_init_telegram", return_value=MagicMock(name="telegram")):
                 cfg2 = MagicMock()
                 cfg2.services = {"whatsapp": {}, "telegram": {}}
@@ -78,6 +69,8 @@ class TestServiceInitChannelsTimeout:
                 assert len(channels) == 1
                 assert channels[0] is not None
 
+        stop_event.set()
+
 
 # ── ingest.py _ingest_files_parallel ─────────────────────────────────────────
 
@@ -85,9 +78,12 @@ class TestServiceInitChannelsTimeout:
 class TestIngestFilesParallelTimeout:
     """_ingest_files_parallel must mark timed-out files as failed."""
 
+    @pytest.mark.timeout(120)
     def test_hung_ingest_file_marked_failed(self, tmp_path: Path):
         """If _prepare_ingest_file hangs, the file is marked failed and loop continues."""
         from src.rag.ingest import ingest_many
+
+        stop_event = threading.Event()
 
         # Create a dummy config
         config = MagicMock()
@@ -100,13 +96,18 @@ class TestIngestFilesParallelTimeout:
         dummy_file = tmp_path / "test.txt"
         dummy_file.write_text("test content")
 
-        with patch("src.rag.ingest._prepare_ingest_file", side_effect=_hang_forever):
+        with patch(
+            "src.rag.ingest._prepare_ingest_file",
+            side_effect=lambda *a, **k: stop_event.wait(timeout=120),
+        ):
             t0 = time.monotonic()
             results = ingest_many([str(dummy_file)], config)
             elapsed = time.monotonic() - t0
             # Must return within ~65s (60s timeout + margin), not hang forever
             assert elapsed < 65, f"Blocked for {elapsed:.1f}s — pool __exit__ not fixed"
             assert results[str(dummy_file)] is False
+
+        stop_event.set()
 
 
 # ── whatsapp.py _resolve_uncached ────────────────────────────────────────────
@@ -125,6 +126,7 @@ class TestWhatsAppPrefetchLidsTimeout:
         ch._lid_cache = {}
         ch._lid_cache_lock = threading.Lock()
         ch._client = MagicMock()
+        stop_event = threading.Event()
 
         call_count = 0
 
@@ -132,7 +134,7 @@ class TestWhatsAppPrefetchLidsTimeout:
             nonlocal call_count
             call_count += 1
             if number == "slow@lid":
-                threading.Event().wait()
+                stop_event.wait(timeout=60)
             ch._lid_cache[number] = ("resolved", 9999999999)
 
         ch._resolve_lid = _slow_lid
@@ -149,3 +151,5 @@ class TestWhatsAppPrefetchLidsTimeout:
         assert elapsed < 15, f"Blocked for {elapsed:.1f}s — pool __exit__ not fixed"
         # Fast number should be resolved
         assert "fast@lid" in ch._lid_cache
+
+        stop_event.set()
