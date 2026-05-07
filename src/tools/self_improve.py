@@ -13,6 +13,7 @@ Configuration:
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import dataclasses
 import json
 import logging
@@ -48,6 +49,9 @@ _config: Config | None = None
 
 # Pre-compiled fence regex for stripping markdown code blocks from LLM output
 _FENCE_RE = re.compile(r"^```(?:python)?\s*\n?(.*?)```\s*$", re.DOTALL)
+
+# Timeout for LLM invoke calls during patch generation (seconds)
+_SELF_IMPROVE_LLM_TIMEOUT_SECONDS = 120
 
 
 # ── Configuration ─────────────────────────────────────────────────────────────
@@ -376,12 +380,20 @@ def self_improve(
 
         # Build LLM prompt and call
         prompt = _build_patch_prompt(finding, original_content)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
-            response = llm.invoke([_HumanMessage(content=prompt)])
+            future = pool.submit(llm.invoke, [_HumanMessage(content=prompt)])
+            response = future.result(timeout=_SELF_IMPROVE_LLM_TIMEOUT_SECONDS)
             raw = getattr(response, "content", str(response))
+        except concurrent.futures.TimeoutError:
+            pool.shutdown(wait=False)
+            skipped.append((finding, "LLM call timed out"))
+            continue
         except Exception as exc:
             skipped.append((finding, f"LLM call failed: {exc}"))
             continue
+        finally:
+            pool.shutdown(wait=False)
 
         patched_code = _extract_code(str(raw))
 
