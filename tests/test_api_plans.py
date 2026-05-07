@@ -279,6 +279,152 @@ class TestPlanAPI:
 
 
 # ---------------------------------------------------------------------------
+# Org-scoping regression tests (PR #1150)
+# ---------------------------------------------------------------------------
+
+
+class TestAssignOrgPlanOrgScoping:
+    """Test cross-org isolation in assign_org_plan endpoint (PR #1150)."""
+
+    def test_cross_org_admin_denied(self, engine):
+        """Admin from one org should be denied access when assigning to another org."""
+        # Set up two orgs with their own admins
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        org_a_id = _uid()
+        org_b_id = _uid()
+        admin_a_id = _uid()
+        admin_b_id = _uid()
+
+        async def _seed():
+            async with factory() as db:
+                org_repo = OrganizationRepository(db)
+                user_repo = UserRepository(db)
+
+                await org_repo.create(org_id=org_a_id, name="Org A", slug="org-a")
+                await org_repo.create(org_id=org_b_id, name="Org B", slug="org-b")
+
+                await user_repo.create(
+                    user_id=admin_a_id,
+                    username="admin_a",
+                    email="admin_a@test.example",
+                    password_hash="h",
+                    role="admin",
+                    org_id=org_a_id,
+                )
+                await user_repo.create(
+                    user_id=admin_b_id,
+                    username="admin_b",
+                    email="admin_b@test.example",
+                    password_hash="h",
+                    role="admin",
+                    org_id=org_b_id,
+                )
+                await db.commit()
+
+        asyncio.run(_seed())
+
+        from src.api.app import create_app
+
+        with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": _TEST_JWT_SECRET}):
+            app = create_app()
+
+            async def _override():
+                async with factory() as session:
+                    try:
+                        yield session
+                        await session.commit()
+                    except Exception:
+                        await session.rollback()
+                        raise
+
+            app.dependency_overrides[get_db] = _override
+            with TestClient(app, raise_server_exceptions=False) as client:
+                # Create plan as admin_a (org_a)
+                r = client.post(
+                    "/api/v1/plans",
+                    json={"name": "CrossOrgPlan", "slug": "cross-org-plan"},
+                    headers=_admin_header(admin_a_id),
+                )
+                assert r.status_code == 201
+                plan_id = r.json()["data"]["id"]
+
+                # Admin_b from org_b tries to assign plan to org_a (cross-org)
+                r = client.patch(
+                    f"/api/v1/organizations/{org_a_id}/plan",
+                    json={"plan_id": plan_id},
+                    headers=_admin_header(admin_b_id),
+                )
+                assert r.status_code == 403
+                # Check for either detail or error in response (varies by FastAPI version)
+                resp_data = r.json()
+                assert (
+                    "detail" in resp_data or "error" in resp_data
+                ), f"Unexpected response: {resp_data}"
+
+            app.dependency_overrides.clear()
+
+    def test_same_org_allowed(self, engine):
+        """Admin should be allowed to assign plan to their own org."""
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        org_id = _uid()
+        admin_id = _uid()
+
+        async def _seed():
+            async with factory() as db:
+                org_repo = OrganizationRepository(db)
+                user_repo = UserRepository(db)
+
+                await org_repo.create(org_id=org_id, name="Test Org", slug="test-org")
+                await user_repo.create(
+                    user_id=admin_id,
+                    username="admin_test",
+                    email="admin_test@test.example",
+                    password_hash="h",
+                    role="admin",
+                    org_id=org_id,
+                )
+                await db.commit()
+
+        asyncio.run(_seed())
+
+        from src.api.app import create_app
+
+        with patch.dict(os.environ, {"COGTRIX_JWT_SECRET": _TEST_JWT_SECRET}):
+            app = create_app()
+
+            async def _override():
+                async with factory() as session:
+                    try:
+                        yield session
+                        await session.commit()
+                    except Exception:
+                        await session.rollback()
+                        raise
+
+            app.dependency_overrides[get_db] = _override
+            with TestClient(app, raise_server_exceptions=False) as client:
+                # Create plan as admin
+                r = client.post(
+                    "/api/v1/plans",
+                    json={"name": "SameOrgPlan", "slug": "same-org-plan"},
+                    headers=_admin_header(admin_id),
+                )
+                assert r.status_code == 201
+                plan_id = r.json()["data"]["id"]
+
+                # Admin assigns plan to their own org
+                r = client.patch(
+                    f"/api/v1/organizations/{org_id}/plan",
+                    json={"plan_id": plan_id},
+                    headers=_admin_header(admin_id),
+                )
+                assert r.status_code == 200
+                assert r.json()["data"]["plan_id"] == plan_id
+
+            app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
 # Migration round-trip
 # ---------------------------------------------------------------------------
 
