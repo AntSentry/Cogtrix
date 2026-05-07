@@ -156,7 +156,7 @@ async def assign_org_plan(
     org_id: str,
     body: dict,
     db: AsyncSession = Depends(get_db),
-    current_user: TokenData = Depends(get_current_user),
+    _: TokenData = Depends(require_admin),
     ctx: OrgContext = Depends(get_org_context),
 ) -> APIResponse[dict]:
     """Assign a plan to an organization.  Body: ``{"plan_id": "<uuid>"}``."""
