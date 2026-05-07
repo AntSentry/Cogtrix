@@ -28,6 +28,7 @@ else:
         BaseModel = object  # type: ignore[assignment,misc]
         Field = lambda *a, **kw: None  # type: ignore[assignment]  # noqa: E731
 
+from src.logging_config import _scrub_secrets
 from src.providers import create_chat_model_from_configs
 
 if TYPE_CHECKING:
@@ -141,11 +142,13 @@ Respond with ONLY the complete test file content, no explanation."""
 
 
 def _build_prompt(source_file: str, source_content: str, focus: str) -> str:
+    # Scrub secrets from source content before sending to LLM
+    scrubbed_content = _scrub_secrets(source_content)
     focus_line = f"- Focus on: {focus}\n" if focus.strip() else ""
     return _PROMPT_TEMPLATE.format(
         focus_line=focus_line,
         source_file=source_file,
-        source_content=source_content,
+        source_content=scrubbed_content,
     )
 
 

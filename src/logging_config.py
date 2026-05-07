@@ -73,6 +73,8 @@ _KEY_NAME_RE = _re.compile(r"\b(api[_-]?key|secret|token|password|authorization)
 _BEARER_RE = _re.compile(r"Bearer\s+[A-Za-z0-9_\-/.]{8,}", _re.IGNORECASE)
 # Match sk-xxx patterns including those with hyphens
 _SK_RE = _re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
+# Match cgx_live- patterns (Cogtrix API keys)
+_CGX_LIVE_RE = _re.compile(r"cgx_live_[A-Za-z0-9_\-]{8,}")
 _KEY_LIKE_RE = _re.compile(r"(?:xai-|exa-|tvly-|BSA)[A-Za-z0-9_\-]{6,}")
 
 
@@ -86,6 +88,8 @@ def _scrub_secrets(text: str) -> str:
     text = _BEARER_RE.sub("Bearer ***", text)
     # Replace sk-xxx patterns (including those with hyphens)
     text = _SK_RE.sub("sk-***", text)
+    # Replace cgx_live- patterns (Cogtrix live keys)
+    text = _CGX_LIVE_RE.sub("cgx_live_***", text)
     # Replace other key-like patterns
     text = _KEY_LIKE_RE.sub("***REDACTED***", text)
     return text

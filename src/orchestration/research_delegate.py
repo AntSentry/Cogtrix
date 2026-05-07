@@ -194,6 +194,21 @@ class SourceTracker:
             "origins": list(self.origins.keys()),
         }
 
+    def count_unique_origins(self, source_ids: list[str]) -> int:
+        """Count unique origins for a list of source IDs.
+
+        Args:
+            source_ids: List of source IDs to count unique origins for
+
+        Returns:
+            Number of unique origins
+        """
+        origins = set()
+        for s in self.sources:
+            if s["source_id"] in source_ids:
+                origins.add(s["origin"])
+        return len(origins)
+
 
 class ContradictionDetector:
     """Detect contradictions and lack of independent confirmation.
@@ -202,9 +217,14 @@ class ContradictionDetector:
     confirmation by analyzing the diversity of supporting sources.
     """
 
-    def __init__(self) -> None:
-        """Initialize the contradiction detector."""
+    def __init__(self, source_tracker: SourceTracker | None = None) -> None:
+        """Initialize the contradiction detector.
+
+        Args:
+            source_tracker: Optional SourceTracker to count unique origins for confidence scoring
+        """
         self.claims: list[dict[str, Any]] = []
+        self._source_tracker = source_tracker
 
     def add_claim(self, claim: str, supporting_sources: list[str]) -> None:
         """Add a claim with its supporting sources.
@@ -213,11 +233,18 @@ class ContradictionDetector:
             claim: The claim statement
             supporting_sources: List of source IDs supporting this claim
         """
+        # Count unique origins if source_tracker is available
+        if self._source_tracker is not None:
+            origin_count = self._source_tracker.count_unique_origins(supporting_sources)
+        else:
+            # Fallback to source count if no tracker (backward compatible)
+            origin_count = len(supporting_sources)
+
         self.claims.append(
             {
                 "claim": claim,
                 "supporting_sources": supporting_sources,
-                "origin_count": len(set(supporting_sources)),
+                "origin_count": origin_count,
             }
         )
 

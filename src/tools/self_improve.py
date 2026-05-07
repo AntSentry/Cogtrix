@@ -35,6 +35,7 @@ else:
         BaseModel = object  # type: ignore[assignment,misc]
         Field = lambda *a, **kw: None  # type: ignore[assignment]  # noqa: E731
 
+from src.logging_config import _scrub_secrets
 from src.providers import create_chat_model_from_configs
 
 if TYPE_CHECKING:
@@ -228,13 +229,15 @@ Return ONLY the complete corrected file content, no explanation."""
 
 
 def _build_patch_prompt(finding: _Finding, file_content: str) -> str:
+    # Scrub secrets from file content before sending to LLM
+    scrubbed_content = _scrub_secrets(file_content)
     return _PATCH_PROMPT.format(
         linter=finding.linter,
         code=finding.code,
         line=finding.line,
         message=finding.message,
         filepath=finding.file,
-        file_content=file_content,
+        file_content=scrubbed_content,
     )
 
 
