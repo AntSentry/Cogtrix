@@ -803,6 +803,8 @@ class TestSessionCreateWithTools:
         ss.approvals = set()
         ss.all_tool_originals = {}
         ss.denials = set()
+        # PR #1208: use lock-protected methods instead of direct set mutation
+        ss.get_approvals_snapshot = MagicMock(return_value=set())
 
         live = _make_live_session()
         live.session_state = ss
@@ -832,8 +834,8 @@ class TestSessionCreateWithTools:
         # read_file moved from available to active_tools_list.
         assert mock_tool in rc.active_tools_list
         assert "read_file" not in rc.available_tools
-        # auto_approve applied.
-        assert "git_add" in ss.approvals
+        # auto_approve applied via lock-protected add_approval method (PR #1208)
+        ss.add_approval.assert_called_once_with("git_add")
 
     def test_unknown_initial_tool_is_skipped(self, client, app):
         """Tools not in the registry are skipped without error."""
@@ -881,6 +883,8 @@ class TestSessionCreateWithTools:
         ss.approvals = set()
         ss.all_tool_originals = {}
         ss.denials = set()
+        # PR #1208: use lock-protected methods instead of direct set mutation
+        ss.get_approvals_snapshot = MagicMock(return_value=set())
 
         live = _make_live_session()
         live.session_state = ss
@@ -896,8 +900,9 @@ class TestSessionCreateWithTools:
             )
 
         assert r.status_code == 201
-        assert "git_commit" in ss.approvals
-        assert "git_add" in ss.approvals
+        # auto_approve_tools applied via lock-protected add_approval (PR #1208)
+        ss.add_approval.assert_any_call("git_commit")
+        ss.add_approval.assert_any_call("git_add")
 
 
 # ===========================================================================
@@ -961,7 +966,7 @@ class TestExtractFinalSolution:
         """BUG-244: header with extra info after 'Final Solution' must still match."""
         from src.api.turn_runner import _extract_final_solution
 
-        report = "## Final Solution — Best Approach (confidence: 9.0/10)\n\n" "The robust answer.\n"
+        report = "## Final Solution — Best Approach (confidence: 9.0/10)\n\nThe robust answer.\n"
         assert _extract_final_solution(report) == "The robust answer."
 
     def test_empty_best_solution_falls_back_to_report(self):
