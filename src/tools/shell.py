@@ -141,7 +141,7 @@ def execute_shell_command(
     try:
         # Detect shell metacharacters that require a real shell to interpret
         # (pipes, redirects, chaining, subshells, globs, env vars, etc.)
-        _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?"}
+        _shell_meta = {"|", ">", "<", "&", ";", "`", "$", "(", ")", "*", "?", "~", "\\", "!", "#"}
         needs_shell = any(ch in command for ch in _shell_meta) or bool(
             re.search(r"\{[^}]*,[^}]*\}", command)
         )

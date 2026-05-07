@@ -324,6 +324,34 @@ class TestShellMetaCharacterDetection:
         assert "c" in result
 
 
+class TestMissingShellMetaCharacters:
+    """Regression tests for issue #1074 — missing shell metacharacters."""
+
+    def test_tilde_expansion_uses_shell_true(self) -> None:
+        """Tilde ~ should trigger shell=True and expand to home directory."""
+        result = shell.execute_shell_command("echo ~")
+        # shell=True expands ~ to home path; shell=False would output literal ~
+        assert "~" not in result.splitlines()[0] if result.splitlines() else True
+        assert "/" in result
+
+    def test_hash_comment_uses_shell_true(self) -> None:
+        """Hash # should trigger shell=True and be treated as a comment."""
+        result = shell.execute_shell_command("echo test # this is a comment")
+        # shell=True strips the comment; shell=False would echo the whole string
+        assert "test" in result
+        assert "comment" not in result
+
+    def test_backslash_in_command_uses_shell_true(self) -> None:
+        """Backslash should trigger shell=True without errors."""
+        result = shell.execute_shell_command("echo 'hello\\world'")
+        assert "hello" in result and "world" in result
+
+    def test_bang_in_command_uses_shell_true(self) -> None:
+        """Bang ! should trigger shell=True without errors."""
+        result = shell.execute_shell_command("echo '!'")
+        assert "!" in result
+
+
 class TestShellToolAllExport:
     """Test the __all__ export list."""
 
