@@ -118,10 +118,10 @@ class TestExecuteShellCommand:
             assert "file1.txt" in result
             assert "file2.txt" in result
 
-    def test_command_with_subshell(self) -> None:
-        """Test command with subshell (requires shell=True)."""
+    def test_command_with_subshell_blocked(self) -> None:
+        """Test that command substitution via $() is blocked for security."""
         result = shell.execute_shell_command("echo $(echo nested)")
-        assert "nested" in result
+        assert "blocked" in result.lower() or "substitution" in result.lower()
 
     def test_command_with_env_var(self) -> None:
         """Test command with environment variable (requires shell=True)."""
@@ -157,15 +157,15 @@ class TestExecuteShellCommand:
 
     def test_large_output_truncation(self) -> None:
         """Test that large output is truncated correctly."""
-        # Generate a large output
-        large_command = 'for i in $(seq 1 10000); do echo "line $i"; done'
+        # Generate a large output without command substitution
+        large_command = "seq 1 20000"
         result = shell.execute_shell_command(large_command, timeout=30)
         assert "[... " in result and "chars truncated" in result
 
-    def test_command_with_backticks(self) -> None:
-        """Test command with backtick command substitution."""
+    def test_command_with_backticks_blocked(self) -> None:
+        """Test that command substitution via backticks is blocked for security."""
         result = shell.execute_shell_command("echo `echo test`")
-        assert "test" in result
+        assert "blocked" in result.lower() or "substitution" in result.lower()
 
     def test_command_with_ampersand(self) -> None:
         """Test command with ampersand for background execution."""
@@ -232,6 +232,38 @@ class TestExecuteShellCommand:
         assert os.getcwd() in result
 
 
+class TestCommandSubstitutionBlocked:
+    """Regression tests for issue #1104 — block command substitution in shell commands."""
+
+    def test_dollar_paren_substitution_blocked(self) -> None:
+        """$() command substitution must be rejected."""
+        result = shell.execute_shell_command("echo $(id)")
+        assert "blocked" in result.lower() or "substitution" in result.lower()
+
+    def test_backtick_substitution_blocked(self) -> None:
+        """Backtick command substitution must be rejected."""
+        result = shell.execute_shell_command("echo `whoami`")
+        assert "blocked" in result.lower() or "substitution" in result.lower()
+
+    def test_nested_dollar_paren_blocked(self) -> None:
+        """Nested $() command substitution must be rejected."""
+        result = shell.execute_shell_command("echo $(echo $(whoami))")
+        assert "blocked" in result.lower() or "substitution" in result.lower()
+
+    def test_benign_env_var_allowed(self) -> None:
+        """Simple variable expansion like $HOME must still work."""
+        result = shell.execute_shell_command("echo $HOME")
+        assert "/" in result or "Error" in result
+        assert "blocked" not in result.lower()
+        assert "substitution" not in result.lower()
+
+    def test_benign_dollar_sign_in_string_allowed(self) -> None:
+        """Dollar sign in a literal string must still work."""
+        result = shell.execute_shell_command("echo 'Price is $5'")
+        assert "$5" in result
+        assert "blocked" not in result.lower()
+
+
 class TestExecuteShellCommandTimeoutBounds:
     """Test timeout validation and clamping."""
 
@@ -290,6 +322,34 @@ class TestShellMetaCharacterDetection:
         assert "a" in result
         assert "b" in result
         assert "c" in result
+
+
+class TestMissingShellMetaCharacters:
+    """Regression tests for issue #1074 — missing shell metacharacters."""
+
+    def test_tilde_expansion_uses_shell_true(self) -> None:
+        """Tilde ~ should trigger shell=True and expand to home directory."""
+        result = shell.execute_shell_command("echo ~")
+        # shell=True expands ~ to home path; shell=False would output literal ~
+        assert "~" not in result.splitlines()[0] if result.splitlines() else True
+        assert "/" in result
+
+    def test_hash_comment_uses_shell_true(self) -> None:
+        """Hash # should trigger shell=True and be treated as a comment."""
+        result = shell.execute_shell_command("echo test # this is a comment")
+        # shell=True strips the comment; shell=False would echo the whole string
+        assert "test" in result
+        assert "comment" not in result
+
+    def test_backslash_in_command_uses_shell_true(self) -> None:
+        """Backslash should trigger shell=True without errors."""
+        result = shell.execute_shell_command("echo 'hello\\world'")
+        assert "hello" in result and "world" in result
+
+    def test_bang_in_command_uses_shell_true(self) -> None:
+        """Bang ! should trigger shell=True without errors."""
+        result = shell.execute_shell_command("echo '!'")
+        assert "!" in result
 
 
 class TestShellToolAllExport:

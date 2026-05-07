@@ -6,6 +6,7 @@ prompts via regex and LLM classification.
 
 from __future__ import annotations
 
+import concurrent.futures
 import re
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -14,6 +15,11 @@ from typing import Any
 from src.logging_config import get_logger
 
 log = get_logger()
+
+# Seconds to wait for the LLM classification call before treating it as hung.
+# A hung call would block the agent's think-category classification step,
+# which runs on every agent turn.  This timeout prevents indefinite blocking.
+_CLASSIFY_TIMEOUT_SECONDS: int = 60
 
 # ── /think task categories & prompt templates ────────────────────────────
 #
@@ -1139,7 +1145,22 @@ def classify_think_task(task: str, llm: Any) -> ThinkCategory:
             f"<task_text>{sanitized}</task_text>\n\n"
             "Reply with ONLY the single category name."
         )
-        response = llm.invoke(classify_prompt)
+        # Wrap the LLM call in a temporary executor so we can enforce a timeout.
+        # Python threads cannot be cancelled; shutdown(wait=False) lets the
+        # hung thread die in the background without blocking the caller.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(llm.invoke, classify_prompt)
+            try:
+                response = future.result(timeout=_CLASSIFY_TIMEOUT_SECONDS)
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                pool.shutdown(wait=False)
+                log.warning(
+                    "classify_think_task: LLM call timed out after %ds — "
+                    "falling back to default category",
+                    _CLASSIFY_TIMEOUT_SECONDS,
+                )
+                return THINK_DEFAULT_CATEGORY
         raw_label = getattr(response, "content", str(response))
         if isinstance(raw_label, list):
             raw_label = " ".join(
