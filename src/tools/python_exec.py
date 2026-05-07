@@ -1050,7 +1050,12 @@ def _execute_code_internal(
     try:
         transformed_code = _add_loop_limits(transformed_code)
     except Exception:  # noqa: BLE001  # nosec B110
-        pass  # If AST transformation fails, continue with original code
+        import logging as _lg
+
+        _lg.getLogger("cogtrix.python_exec").warning(
+            "Loop limiter AST transformation failed, code will run without iteration limits"
+        )
+        # If AST transformation fails, continue with original code
 
     # Create restricted globals with context
     restricted_globals: dict[str, Any] = {

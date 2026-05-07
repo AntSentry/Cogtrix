@@ -457,3 +457,52 @@ class TestDefaultSessionContextIsolation:
         reset_default_session()
         state_second = _get_session_state(None)
         assert state_first is not state_second
+
+
+class TestLoopLimiterASTFailure:
+    """Test that loop limiter AST transformation failures are logged."""
+
+    def setup_method(self) -> None:
+        """Clear all session state before each test."""
+        _session_states.clear()
+
+    def test_loop_limiter_failure_logs_warning(self, caplog) -> None:
+        """When AST transformation fails, a warning should be logged and code runs without limits."""
+        import src.tools.python_exec as mod
+
+        # Patch _add_loop_limits to raise an exception
+        original_add_loop_limits = mod._add_loop_limits
+
+        def failing_add_loop_limits(code: str) -> str:
+            raise RuntimeError("Simulated AST transformation failure")
+
+        mod._add_loop_limits = failing_add_loop_limits
+
+        try:
+            code = "x = 1\nresult = x * 2"
+            result = _execute_code_internal(code, {})
+            assert result["success"]
+            assert "Loop limiter AST transformation failed" in caplog.text
+        finally:
+            mod._add_loop_limits = original_add_loop_limits
+
+    def test_loop_limiter_failure_code_runs_without_limits(self, caplog) -> None:
+        """When loop limiter fails, code still runs without iteration limits."""
+        import src.tools.python_exec as mod
+
+        # Patch _add_loop_limits to raise an exception
+        original_add_loop_limits = mod._add_loop_limits
+
+        def failing_add_loop_limits(code: str) -> str:
+            raise RuntimeError("Simulated AST transformation failure")
+
+        mod._add_loop_limits = failing_add_loop_limits
+
+        try:
+            code = "x = 1\nwhile x < 5:\n    x += 1\nprint(x)"
+            result = _execute_code_internal(code, {})
+            assert result["success"]
+            assert "Loop limiter AST transformation failed" in caplog.text
+            assert "5" in result.get("stdout", "")
+        finally:
+            mod._add_loop_limits = original_add_loop_limits
