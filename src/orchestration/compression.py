@@ -46,6 +46,7 @@ _EMERGENCY_TOKEN_THRESHOLD_RATIO = (
 _DEFAULT_HUMAN_MSG_MAX_CHARS = 20_000  # HumanMessage cap; 0 = disabled
 _COMPRESSION_TOTAL_TIMEOUT_SECS: int = 120  # 2-minute hard deadline for entire compression pass
 _COMPRESSION_PER_CALL_TIMEOUT_SECS: int = 30  # 30-second per-LLM-call timeout
+_COMPRESS_INVOKE_TIMEOUT_SECONDS: int = 60  # internal timeout for individual LLM.invoke() calls
 
 _COMPRESSION_POOL: concurrent.futures.ThreadPoolExecutor | None = None
 _COMPRESSION_POOL_LOCK = threading.Lock()
@@ -115,7 +116,22 @@ def compress_tool_message(content: str, tool_name: str, llm: Any) -> str:
             f"{content}\n"
             f"<<<END_{nonce}>>>"
         )
-        response = llm.invoke(compress_prompt)
+        # Wrap the LLM call in a temporary executor so we can enforce a timeout.
+        # Python threads cannot be cancelled; shutdown(wait=False) lets the
+        # hung thread die in the background without blocking the caller.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(llm.invoke, compress_prompt)
+            try:
+                response = future.result(timeout=_COMPRESS_INVOKE_TIMEOUT_SECONDS)
+            except concurrent.futures.TimeoutError:
+                future.cancel()
+                pool.shutdown(wait=False)
+                log.warning(
+                    "compress_tool_message: LLM call timed out after %ds — falling back to truncation",
+                    _COMPRESS_INVOKE_TIMEOUT_SECONDS,
+                )
+                fallback_len = max(len(content) * 3 // 4, min(len(content), 200))
+                return truncate_tool_output(content, min(fallback_len, _FALLBACK_MAX_CHARS))
         raw = getattr(response, "content", str(response))
         if isinstance(raw, list):
             raw = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in raw)
@@ -440,16 +456,32 @@ def apply_message_compression(
     def _compress_ai_one(idx: int, content: str) -> tuple[int, str | None]:
         """Compress one AIMessage via LLM; returns (idx, summary) or (idx, None)."""
         try:
-            resp = llm.invoke(
-                [
-                    HumanMessage(
-                        content=(
-                            f"Summarise this assistant response concisely, preserving all "
-                            f"key facts, conclusions, and data:\n\n{content[:8000]}"
+            # Wrap the LLM call in a temporary executor so we can enforce a timeout.
+            # Python threads cannot be cancelled; shutdown(wait=False) lets the
+            # hung thread die in the background without blocking the caller.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(
+                    llm.invoke,
+                    [
+                        HumanMessage(
+                            content=(
+                                f"Summarise this assistant response concisely, preserving all "
+                                f"key facts, conclusions, and data:\n\n{content[:8000]}"
+                            )
                         )
+                    ],
+                )
+                try:
+                    resp = future.result(timeout=_COMPRESS_INVOKE_TIMEOUT_SECONDS)
+                except concurrent.futures.TimeoutError:
+                    future.cancel()
+                    pool.shutdown(wait=False)
+                    log.warning(
+                        "AIMessage compression timed out after %ds at index %d",
+                        _COMPRESS_INVOKE_TIMEOUT_SECONDS,
+                        idx,
                     )
-                ]
-            )
+                    return idx, None
             summary = getattr(resp, "content", "").strip()
             return idx, summary if summary else None
         except Exception as exc:
