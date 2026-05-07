@@ -7,6 +7,7 @@ step-limit recovery.
 
 from __future__ import annotations
 
+import concurrent.futures
 import re
 import secrets
 import unicodedata
@@ -251,7 +252,16 @@ def force_delegation(
             log.warning("Cannot build LLM for task decomposition")
             return agent_response
 
-        response = llm.invoke([_HM(content=decompose_prompt)])
+        # Wrap llm.invoke in a ThreadPoolExecutor to prevent indefinite blocking
+        # on hung LLM calls (same pattern as PR #1109, #1129, #1122)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(llm.invoke, [_HM(content=decompose_prompt)])
+            try:
+                response = future.result(timeout=60)
+            except (concurrent.futures.TimeoutError, TimeoutError):
+                log.warning("Forced delegation decomposition timed out after 60s")
+                return agent_response
+
         raw_content = getattr(response, "content", str(response))
         if isinstance(raw_content, list):
             raw_content = " ".join(
@@ -1048,7 +1058,7 @@ def extract_partial_results(messages: list) -> str | None:
     # the agent iterates on a complex task across multiple turns —
     # discarding partial progress would force it to restart from
     # scratch every time.
-    parts = ["The task could not be completed in one pass. " "Here is the progress so far:\n\n"]
+    parts = ["The task could not be completed in one pass. Here is the progress so far:\n\n"]
 
     if tool_results:
         parts.append("*Information gathered:*\n")

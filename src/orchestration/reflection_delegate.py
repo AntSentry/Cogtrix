@@ -13,6 +13,7 @@ Milestone 2 integration points (graph.py):
 
 from __future__ import annotations
 
+import concurrent.futures
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -91,7 +92,15 @@ def _call_llm(llm: Any, prompt: str) -> str:
     from langchain_core.messages import HumanMessage
 
     try:
-        result = llm.invoke([HumanMessage(content=prompt)])
+        # Wrap llm.invoke in a ThreadPoolExecutor to prevent indefinite blocking
+        # on hung LLM calls (same pattern as PR #1109, #1129, #1122)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(llm.invoke, [HumanMessage(content=prompt)])
+            try:
+                result = future.result(timeout=60)
+            except (concurrent.futures.TimeoutError, TimeoutError):
+                log.warning("reflection_delegate LLM call timed out after 60s")
+                return ""
         content = result.content
         if isinstance(content, list):
             content = " ".join(str(c.get("text", c) if isinstance(c, dict) else c) for c in content)
